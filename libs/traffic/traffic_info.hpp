@@ -5,13 +5,11 @@
 #include "indexer/mwm_set.hpp"
 
 #include <cstdint>
-#include <list>
 #include <map>
-#include <memory>
-#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace platform
@@ -28,8 +26,6 @@ inline constexpr std::string_view kBaseUrlSettingsKey = "TrafficBaseUrl";
 std::string GetBaseUrl();
 // Sets the runtime override of the traffic data URL. An empty |url| removes the override.
 void SetBaseUrl(std::string const & url);
-// Frees the traffic keys kept in memory. They are downloaded again when they are needed.
-void ClearKeysCache();
 
 // Where the information about a road segment comes from.
 enum class Provenance : uint8_t
@@ -55,8 +51,11 @@ class TrafficInfo
 public:
   static uint8_t const kLatestKeysVersion;
   static uint8_t const kLatestValuesVersion;
-  // No map has more road segments than this; anything above it is not traffic data.
+  // No map has more road segments than this; anything above it is not traffic keys.
   static size_t constexpr kMaxKeysCount = size_t{1} << 25;
+  // Traffic values for more road segments than this are not accepted: every segment with
+  // traffic takes memory in the coloring, and real traffic covers a small share of the roads.
+  static size_t constexpr kMaxSegmentsCount = size_t{1} << 20;
 
   enum class Availability
   {
@@ -106,6 +105,10 @@ public:
   // todo(@m) unordered_map?
   using Coloring = std::map<RoadSegmentId, SpeedGroup>;
 
+  // The traffic on one road segment, and the traffic of a map: the segments that are not listed have none.
+  using SegmentValue = std::pair<RoadSegmentId, TrafficValue>;
+  using SegmentValues = std::vector<SegmentValue>;
+
   TrafficInfo() = default;
 
   TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion);
@@ -118,7 +121,6 @@ public:
   static Availability AvailabilityFor404(std::string const & body, int64_t mwmVersion, int64_t currentDataVersion);
 
   static TrafficInfo BuildForTesting(Coloring && coloring);
-  void SetTrafficKeysForTesting(std::vector<RoadSegmentId> const & keys);
 
   // Fetches the latest traffic data from the server and updates the coloring and ETag.
   // Construct the url by passing an MwmId.
@@ -156,19 +158,19 @@ public:
   // Throws Reader::Exception if |data| is not a complete set of keys of the latest version.
   static void DeserializeTrafficKeys(std::vector<uint8_t> const & data, std::vector<RoadSegmentId> & result);
 
-  // The values are stored as a version byte, the number of values and 4 bits per value:
-  // the speed group in the lower 3 bits and the provenance in the upper bit. All of it is zlib-compressed.
-  static void SerializeTrafficValues(std::vector<TrafficValue> const & values, std::vector<uint8_t> & result);
-
-  // Writes |version| and |declaredCount| as given, to make data that the deserializer must reject.
-  static void SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
-                                               std::vector<uint8_t> & result);
-  static void SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
-                                               std::vector<uint8_t> & result, uint64_t declaredCount);
+  // The traffic values name the road segments they are for, so no keys are needed to read them.
+  // A version byte and the number of runs are followed by the runs, all of it zlib-compressed.
+  // A run is a stretch of consecutive segments of one feature in one direction with one value:
+  //   varuint  the feature id minus the feature id of the previous run
+  //   varuint  the index of the first segment
+  //   varuint  the number of segments minus one
+  //   byte     bits 0-2 the speed group, bit 3 the provenance, bit 4 the direction, bits 5-7 zero
+  // The segments of |values| may come in any order but each of them only once.
+  static void SerializeTrafficValues(SegmentValues const & values, std::vector<uint8_t> & result);
 
   // Throws Reader::Exception if |data| is not a complete set of values of the latest version.
   // The data comes from the network, so nothing about it is assumed.
-  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, std::vector<TrafficValue> & result);
+  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result);
 
 private:
   enum class ServerDataStatus
@@ -180,24 +182,14 @@ private:
   };
 
   friend void UnitTest_TrafficInfo_UpdateTrafficData();
-  friend void UnitTest_TrafficInfo_CountMismatchIsNoData();
-  friend void UnitTest_TrafficInfo_ValuesWithoutKeysAreNoData();
-  friend void UnitTest_TrafficInfo_ETagIsKeptOnlyForUsedValues();
+  friend void UnitTest_TrafficInfo_UpdateTrafficData_LastValueOfSegmentWins();
 
-  // todo(@m) A temporary method. Remove it once the keys are added
-  // to the generator and the data is regenerated.
-  bool ReceiveTrafficKeys();
+  // Tries to read the traffic values from server into |values|.
+  // |etag| is changed only if new values were read.
+  ServerDataStatus ReceiveTrafficValues(std::string & etag, SegmentValues & values);
 
-  // Tries to read the values of the Coloring map from server into |values|.
-  // Returns result of communicating with server as ServerDataStatus.
-  // Otherwise, returns false and does not change m_coloring.
-  ServerDataStatus ReceiveTrafficValues(std::string & etag, std::vector<TrafficValue> & values);
-
-  // Updates the coloring and changes the availability status if needed.
-  bool UpdateTrafficData(std::vector<TrafficValue> const & values);
-
-  // Applies |values| received with |newEtag|. |etag| is changed only if the values were applied.
-  bool CommitValues(std::vector<TrafficValue> const & values, std::string const & newEtag, std::string & etag);
+  // Replaces the coloring with |values|. If a segment is there twice, its last value is used.
+  void UpdateTrafficData(SegmentValues const & values);
 
   ServerDataStatus ProcessFailure(platform::HttpClient const & request, int64_t const mwmVersion);
 
@@ -207,45 +199,9 @@ private:
   // The segments of |m_coloring| whose speed groups are crowd-sourced.
   std::set<RoadSegmentId> m_crowdSourced;
 
-  // The keys of the coloring map. The values are downloaded periodically
-  // and combined with the keys to form m_coloring.
-  // *NOTE* The values must be received in the exact same order that the
-  // keys are saved in.
-  std::shared_ptr<std::vector<RoadSegmentId> const> m_keys;
-
   MwmSet::MwmId m_mwmId;
   Availability m_availability = Availability::Unknown;
   int64_t m_currentDataVersion = 0;
-};
-
-// Keeps the traffic keys of the most recently used maps, so they are downloaded once per app run
-// and not with every traffic update. The keys of a map take about 8 bytes per road segment.
-// Thread-safe.
-class TrafficKeysCache
-{
-public:
-  using Keys = std::shared_ptr<std::vector<TrafficInfo::RoadSegmentId> const>;
-
-  explicit TrafficKeysCache(size_t capacity);
-
-  // Returns nullptr if there are no keys for the map.
-  Keys Get(std::string const & countryName, int64_t version);
-  void Put(std::string const & countryName, int64_t version, Keys keys);
-  void Remove(std::string const & countryName, int64_t version);
-  void Clear();
-
-private:
-  struct Entry
-  {
-    std::string m_countryName;
-    int64_t m_version;
-    Keys m_keys;
-  };
-
-  size_t const m_capacity;
-  std::mutex m_mutex;
-  // The most recently used entry is the first one.
-  std::list<Entry> m_entries;
 };
 
 class TrafficObserver

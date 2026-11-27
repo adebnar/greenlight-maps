@@ -75,7 +75,7 @@ All the following commands require an app restart:
 - `?traffic-layer`: Enable the traffic layer and traffic-aware car routing. This setting persists across restarts.
 - `?no-traffic-layer`: Disable the traffic layer. No traffic data is requested while it is disabled.
 - `?traffic-server`: Shows the currently configured traffic data server, or `none`.
-- `?traffic-server:https://example.com/`: Downloads traffic data from the specified HTTP(S) server. The server must use the layout `<version>/<Region>.traffic` and `<version>/<Region>.traffic.keys` under the configured base URL, see [TRAFFIC.md](TRAFFIC.md). This setting persists across restarts.
+- `?traffic-server:https://example.com/`: Downloads traffic data from the specified HTTP(S) server. The server must use the layout `<version>/<Region>.traffic` under the configured base URL, see [TRAFFIC.md](TRAFFIC.md). This setting persists across restarts.
 - `?no-traffic-server`: Removes the custom traffic data server.
 
 ## GPS

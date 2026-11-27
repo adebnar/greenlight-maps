@@ -5,8 +5,8 @@ Traffic is a map layer and an input to car routing. It is off by default.
 ## What leaves the device
 
 Nothing that the app adds about the user: no position, no route, no account and no device or
-install identifier. While the traffic layer is on, the app downloads small static files for the map
-regions on the screen and around the current position, the same way it downloads maps.
+install identifier. While the traffic layer is on, the app downloads one small static file for each map
+region on the screen and around the current position, the same way it downloads maps.
 
 What a traffic server can still see is what any web server sees: the IP address and the user agent
 of the request, which region files were asked for (so, roughly, where the map is being looked at
@@ -45,7 +45,6 @@ Each value also says where it comes from: an official feed, or reports of the ap
 A traffic server is a static file server. For the base URL `https://example.com/traffic/`:
 
 ```
-https://example.com/traffic/<map version>/<Region>.traffic.keys
 https://example.com/traffic/<map version>/<Region>.traffic
 ```
 
@@ -58,43 +57,49 @@ means "no traffic for this region".
 
 The app sends `If-None-Match` with the `ETag` of the previous `.traffic` response.
 
-### Keys: `<Region>.traffic.keys`
+### The file: `<Region>.traffic`
 
-The list of the road segments of the map file: feature id, segment index in the feature, direction.
-It never changes for a map file, so it is downloaded once per app run and kept in memory for the
-four most recently used regions. A map file may carry the keys in its `traffic` section instead.
+The file lists the road segments that have traffic; all other segments have none. A road segment is
+named as the map file names it: the feature id, the index of the segment in the feature and the direction.
 
-Layout: a version byte (0), the number of features as a varuint, then bit-packed: the gamma-coded
-differences of the feature ids, the gamma-coded numbers of segments, one one-way bit per feature.
+Layout, zlib-compressed: a version byte (2), the number of runs as a varuint, then the runs. A run is a
+stretch of consecutive segments of one feature in one direction with one value:
 
-### Values: `<Region>.traffic`
+| Field | Encoding |
+| --- | --- |
+| Feature id, minus the feature id of the previous run | varuint |
+| Index of the first segment | varuint |
+| Number of segments minus one | varuint |
+| Flags | one byte: bits 0–2 the speed group, bit 3 the provenance (0 official, 1 crowd), bit 4 the direction (0 forward, 1 reverse), bits 5–7 zero |
 
-One value per key, in the order of the keys.
+Runs are ordered by feature id. If a segment is in two runs, the later one counts.
 
-Layout, zlib-compressed: a version byte (1), the number of values as a varuint, then 4 bits per value:
-the speed group in the lower 3 bits and the provenance in the upper bit (0 official, 1 crowd).
+The file comes from the network, so the decoder rejects anything that is not a complete file of this
+version, and a file with traffic for more than 2^20 segments.
 
-Both files come from the network, so the decoders reject anything that is not a complete file of
-the expected version, and the number of values must match the number of keys.
+The app cannot tell whether a file was made for its build of the map: feature ids of another build
+would colour the wrong roads. The server must publish a file only under the map version it was made for.
+
+Earlier versions (0 and 1) had one value for every road segment of the map and needed a second file,
+`<Region>.traffic.keys`, with the list of all segments: about 400 KB per region. The app no longer
+requests it.
 
 ### Measured sizes
 
-`US_Minnesota_Minneapolis`, map version 261110, 4,058,460 keys:
+`US_Minnesota_Minneapolis`, map version 261110, 4,058,460 road segments:
 
 | File | Size |
 | --- | --- |
-| `.traffic.keys` | 397,532 bytes |
-| `.traffic`, no traffic | 1,996 bytes |
-| `.traffic`, 20 jams of 300 m | 3,422 bytes |
-| `.traffic`, all 80,233 motorway and trunk segments slowed down | 4,999 bytes |
+| No traffic | 10 bytes |
+| Two jams, 1,110 segments | 410 bytes |
+| All 80,233 motorway and trunk segments slowed down | 11,158 bytes |
 
-One region on the screen for an hour is about 0.2 MB of values plus the keys once. The keys are the
-expensive part, in download and in memory (about 8 bytes per segment while the region is in use).
-A values format that lists the affected segments themselves would need no keys.
+One region on the screen for an hour is 60 requests of this size at most; with an `ETag` an unchanged
+file is not sent again.
 
 ## Trying it without a traffic server
 
-`traffic_tool` writes the two files for a map file:
+`traffic_tool` writes the traffic file for a map file:
 
 ```bash
 cmake --build --preset debug --target traffic_tool

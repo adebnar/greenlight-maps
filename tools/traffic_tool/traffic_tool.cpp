@@ -2,7 +2,6 @@
 // traffic-aware routing without a traffic server.
 //
 // The output is laid out as the app requests it:
-//   <out>/<map version>/<Region>.traffic.keys
 //   <out>/<map version>/<Region>.traffic
 #include "traffic_tool/jam_spec.hpp"
 
@@ -63,8 +62,7 @@ struct SegmentEnds
   bool m_isMajorRoad = false;
 };
 
-// Collects the ends of the road segments in the order of the traffic keys of the map file.
-// The traversal must match TrafficInfo::ExtractTrafficKeys().
+// Collects the road segments of the map file and their ends.
 void ExtractSegments(std::string const & mwmPath, std::vector<TrafficInfo::RoadSegmentId> & keys,
                      std::vector<SegmentEnds> & ends)
 {
@@ -178,10 +176,6 @@ int main(int argc, char ** argv)
     return 1;
   }
 
-  std::vector<TrafficInfo::RoadSegmentId> expectedKeys;
-  TrafficInfo::ExtractTrafficKeys(FLAGS_mwm, expectedKeys);
-  CHECK(keys == expectedKeys, ("The tool and the traffic library disagree on the traffic keys of", FLAGS_mwm));
-
   std::vector<m2::PointD> centers;
   std::vector<size_t> marked(jams.size());
   for (auto const & jam : jams)
@@ -222,16 +216,19 @@ int main(int argc, char ** argv)
     return 1;
   }
 
-  std::cout << "Region: " << region << ", map version: " << version << ", keys: " << keys.size() << std::endl;
+  std::cout << "Region: " << region << ", map version: " << version << ", road segments: " << keys.size() << std::endl;
   for (size_t i = 0; i < jams.size(); ++i)
     std::cout << "Jam " << i + 1 << " (" << DebugPrint(jams[i].m_value.m_group) << "): " << marked[i]
               << " segments" << std::endl;
 
-  std::vector<uint8_t> keysData;
-  TrafficInfo::SerializeTrafficKeys(keys, keysData);
-  std::vector<uint8_t> valuesData;
-  TrafficInfo::SerializeTrafficValues(values, valuesData);
+  TrafficInfo::SegmentValues segmentValues;
+  for (size_t i = 0; i < keys.size(); ++i)
+    if (values[i].m_group != traffic::SpeedGroup::Unknown)
+      segmentValues.emplace_back(keys[i], values[i]);
+  std::cout << "Segments with traffic: " << segmentValues.size() << std::endl;
 
-  std::string const base = base::JoinPath(dir, region + TRAFFIC_FILE_EXTENSION);
-  return WriteFile(base + ".keys", keysData) && WriteFile(base, valuesData) ? 0 : 1;
+  std::vector<uint8_t> valuesData;
+  TrafficInfo::SerializeTrafficValues(segmentValues, valuesData);
+
+  return WriteFile(base::JoinPath(dir, region + TRAFFIC_FILE_EXTENSION), valuesData) ? 0 : 1;
 }

@@ -11,7 +11,6 @@
 
 #include "coding/bit_streams.hpp"
 #include "coding/elias_coder.hpp"
-#include "coding/files_container.hpp"
 #include "coding/reader.hpp"
 #include "coding/url.hpp"
 #include "coding/varint.hpp"
@@ -26,6 +25,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -63,8 +63,18 @@ bool ReadRemoteFile(std::string const & url, std::vector<uint8_t> & contents, in
 
 char const kETag[] = "etag";
 
-// The speed group takes the lower 3 bits of a traffic value, the provenance takes the upper one.
-uint8_t constexpr kBitsPerValue = 4;
+// A run of traffic values ends with a byte of flags.
+uint8_t constexpr kGroupMask = 0x07;
+uint8_t constexpr kCrowdFlag = 0x08;
+uint8_t constexpr kReverseFlag = 0x10;
+uint8_t constexpr kKnownFlags = kGroupMask | kCrowdFlag | kReverseFlag;
+// The feature id, the first segment, the length and the flags take a byte each at least.
+size_t constexpr kMinRunSize = 4;
+// A feature id takes up to 5 bytes, a segment index and a length up to 3 bytes.
+size_t constexpr kMaxRunSize = 5 + 3 + 3 + 1;
+// The segment index of a road segment id takes 15 bits.
+uint64_t constexpr kMaxSegmentsInFeature = uint64_t{1} << 15;
+
 // Reads a varuint that takes at most 10 bytes, as any uint64_t does.
 template <typename Source>
 uint64_t ReadVarUintChecked(Source & src)
@@ -122,14 +132,6 @@ private:
   size_t m_maxSize;
 };
 
-// The keys of a large region take tens of megabytes, so only a few maps are kept.
-size_t constexpr kKeysCacheCapacity = 4;
-
-TrafficKeysCache & GetKeysCache()
-{
-  static TrafficKeysCache cache(kKeysCacheCapacity);
-  return cache;
-}
 }  // namespace
 
 std::string GetBaseUrl()
@@ -140,16 +142,8 @@ std::string GetBaseUrl()
   return TRAFFIC_DATA_BASE_URL;
 }
 
-void ClearKeysCache()
-{
-  GetKeysCache().Clear();
-}
-
 void SetBaseUrl(std::string const & url)
 {
-  // Another server may have keys of another build of the same map.
-  GetKeysCache().Clear();
-
   if (url.empty())
     settings::Delete(kBaseUrlSettingsKey);
   else
@@ -166,50 +160,14 @@ TrafficInfo::RoadSegmentId::RoadSegmentId(uint32_t fid, uint16_t idx, uint8_t di
 
 // static
 uint8_t const TrafficInfo::kLatestKeysVersion = 0;
-uint8_t const TrafficInfo::kLatestValuesVersion = 1;
+uint8_t const TrafficInfo::kLatestValuesVersion = 2;
 
 TrafficInfo::TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion)
   : m_mwmId(mwmId)
   , m_currentDataVersion(currentDataVersion)
 {
   if (!mwmId.IsAlive())
-  {
     LOG(LWARNING, ("Attempt to create a traffic info for dead mwm."));
-    return;
-  }
-  std::string const mwmPath = mwmId.GetInfo()->GetLocalFile().GetPath(MapFileType::Map);
-  try
-  {
-    FilesContainerR rcont(mwmPath);
-    if (rcont.IsExist(TRAFFIC_KEYS_FILE_TAG))
-    {
-      auto reader = rcont.GetReader(TRAFFIC_KEYS_FILE_TAG);
-      std::vector<uint8_t> buf(static_cast<size_t>(reader.Size()));
-      reader.Read(0, buf.data(), buf.size());
-      LOG(LINFO, ("Reading keys for", mwmId, "from section"));
-      try
-      {
-        std::vector<RoadSegmentId> keys;
-        DeserializeTrafficKeys(buf, keys);
-        m_keys = std::make_shared<std::vector<RoadSegmentId> const>(std::move(keys));
-      }
-      catch (Reader::Exception const & e)
-      {
-        auto const info = mwmId.GetInfo();
-        LOG(LINFO,
-            ("Could not read traffic keys from section. MWM:", info->GetCountryName(), "Version:", info->GetVersion()));
-      }
-    }
-    else
-    {
-      LOG(LINFO, ("Reading traffic keys for", mwmId, "from the web"));
-      ReceiveTrafficKeys();
-    }
-  }
-  catch (RootException const & e)
-  {
-    LOG(LWARNING, ("Could not initialize traffic keys"));
-  }
 }
 
 // static
@@ -249,12 +207,6 @@ TrafficInfo TrafficInfo::BuildForTesting(Coloring && coloring)
   return info;
 }
 
-void TrafficInfo::SetTrafficKeysForTesting(std::vector<RoadSegmentId> const & keys)
-{
-  m_keys = std::make_shared<std::vector<RoadSegmentId> const>(keys);
-  m_availability = Availability::IsAvailable;
-}
-
 bool TrafficInfo::ReceiveTrafficData(std::string & etag)
 {
   // Without a data source there is nothing to request and nothing to report as an error.
@@ -264,11 +216,12 @@ bool TrafficInfo::ReceiveTrafficData(std::string & etag)
     return false;
   }
 
-  std::vector<TrafficValue> values;
-  std::string newEtag = etag;
-  switch (ReceiveTrafficValues(newEtag, values))
+  SegmentValues values;
+  switch (ReceiveTrafficValues(etag, values))
   {
-  case ServerDataStatus::New: return CommitValues(values, newEtag, etag);
+  case ServerDataStatus::New:
+    UpdateTrafficData(values);
+    return true;
   case ServerDataStatus::NotChanged: return true;
   case ServerDataStatus::NotFound:
   case ServerDataStatus::Error: return false;
@@ -472,38 +425,65 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
 }
 
 // static
-void TrafficInfo::SerializeTrafficValues(std::vector<TrafficValue> const & values, std::vector<uint8_t> & result)
+void TrafficInfo::SerializeTrafficValues(SegmentValues const & values, std::vector<uint8_t> & result)
 {
-  SerializeTrafficValuesForTesting(kLatestValuesVersion, values, result, values.size());
-}
+  // Consecutive segments of one direction of a feature follow each other in this order.
+  SegmentValues sorted = values;
+  std::sort(sorted.begin(), sorted.end(), [](SegmentValue const & a, SegmentValue const & b)
+  {
+    auto const & l = a.first;
+    auto const & r = b.first;
+    if (l.m_fid != r.m_fid)
+      return l.m_fid < r.m_fid;
+    if (l.m_dir != r.m_dir)
+      return l.m_dir < r.m_dir;
+    return l.m_idx < r.m_idx;
+  });
 
-// static
-void TrafficInfo::SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
-                                                   std::vector<uint8_t> & result)
-{
-  SerializeTrafficValuesForTesting(version, values, result, values.size());
-}
+  std::vector<uint8_t> runs;
+  MemWriter<std::vector<uint8_t>> runsWriter(runs);
+  uint64_t numRuns = 0;
+  uint32_t prevFid = 0;
+  for (size_t i = 0; i < sorted.size();)
+  {
+    auto const & first = sorted[i].first;
+    auto const & value = sorted[i].second;
+    size_t j = i + 1;
+    for (; j < sorted.size(); ++j)
+    {
+      auto const & id = sorted[j].first;
+      CHECK(!(id == sorted[j - 1].first), ("A road segment has two traffic values:", id));
+      if (id.m_fid != first.m_fid || id.m_dir != first.m_dir || id.m_idx != first.m_idx + (j - i) ||
+          sorted[j].second != value)
+      {
+        break;
+      }
+    }
 
-// static
-void TrafficInfo::SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
-                                                   std::vector<uint8_t> & result, uint64_t declaredCount)
-{
+    auto const group = static_cast<uint8_t>(value.m_group);
+    CHECK_LESS(group, static_cast<uint8_t>(SpeedGroup::Count), ());
+    static_assert(static_cast<uint8_t>(SpeedGroup::Count) <= kGroupMask + 1, "A speed group must fit into 3 bits");
+    uint8_t flags = group;
+    if (value.m_provenance == Provenance::Crowd)
+      flags |= kCrowdFlag;
+    if (first.m_dir == RoadSegmentId::kReverseDirection)
+      flags |= kReverseFlag;
+
+    WriteVarUint(runsWriter, first.m_fid - prevFid);
+    WriteVarUint(runsWriter, static_cast<uint32_t>(first.m_idx));
+    WriteVarUint(runsWriter, static_cast<uint32_t>(j - i - 1));
+    WriteToSink(runsWriter, flags);
+
+    prevFid = first.m_fid;
+    ++numRuns;
+    i = j;
+  }
+
   std::vector<uint8_t> buf;
   MemWriter<std::vector<uint8_t>> memWriter(buf);
-  WriteToSink(memWriter, version);
-  WriteVarUint(memWriter, declaredCount);
-  {
-    BitWriter<decltype(memWriter)> bitWriter(memWriter);
-    auto const numSpeedGroups = static_cast<uint8_t>(SpeedGroup::Count);
-    static_assert(numSpeedGroups <= 8, "A speed group's value may not fit into 3 bits");
-    for (auto const & v : values)
-    {
-      uint8_t const group = static_cast<uint8_t>(v.m_group);
-      CHECK_LESS(group, numSpeedGroups, ());
-      uint8_t const provenance = v.m_provenance == Provenance::Crowd ? 1 : 0;
-      bitWriter.Write(static_cast<uint8_t>(group | (provenance << 3)), kBitsPerValue);
-    }
-  }
+  WriteToSink(memWriter, kLatestValuesVersion);
+  WriteVarUint(memWriter, numRuns);
+  memWriter.Write(runs.data(), runs.size());
 
   using Deflate = coding::ZLib::Deflate;
   Deflate deflate(Deflate::Format::ZLib, Deflate::Level::BestCompression);
@@ -512,7 +492,7 @@ void TrafficInfo::SerializeTrafficValuesForTesting(uint8_t version, std::vector<
 }
 
 // static
-void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, std::vector<TrafficValue> & result)
+void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result)
 {
   using Inflate = coding::ZLib::Inflate;
 
@@ -521,8 +501,8 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, st
 
   std::vector<uint8_t> decompressedData;
 
-  // A version byte, the number of values and the values themselves.
-  size_t constexpr kMaxDecompressedSize = 1 + 10 + kMaxKeysCount * kBitsPerValue / 8;
+  // A version byte, the number of runs and the runs themselves.
+  size_t constexpr kMaxDecompressedSize = 1 + 10 + kMaxSegmentsCount * kMaxRunSize;
   Inflate inflate(Inflate::Format::ZLib);
   if (!inflate(data.data(), data.size(), BoundedInserter(decompressedData, kMaxDecompressedSize)))
     MYTHROW(Reader::Exception, ("Traffic values are not a complete zlib stream."));
@@ -534,75 +514,48 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, st
   if (version != kLatestValuesVersion)
     MYTHROW(Reader::Exception, ("Unsupported version of traffic values:", version));
 
-  auto const n = ReadVarUintChecked(src);
-  if (n > kMaxKeysCount)
-    MYTHROW(Reader::Exception, ("Traffic values declare more than", kMaxKeysCount, "values."));
-  uint64_t const valuesPerByte = 8 / kBitsPerValue;
-  if (n > src.Size() * valuesPerByte)
-    MYTHROW(Reader::Exception, ("Traffic values declare", n, "values in", src.Size(), "bytes."));
+  auto const numRuns = ReadVarUintChecked(src);
+  if (numRuns > src.Size() / kMinRunSize)
+    MYTHROW(Reader::Exception, ("Traffic values declare", numRuns, "runs in", src.Size(), "bytes."));
 
-  result.resize(static_cast<size_t>(n));
+  SegmentValues values;
+  uint64_t fid = 0;
+  for (uint64_t i = 0; i < numRuns; ++i)
   {
-    BitReader<decltype(src)> bitReader(src);
-    for (auto & value : result)
-    {
-      uint8_t const bits = bitReader.Read(kBitsPerValue);
-      value.m_group = static_cast<SpeedGroup>(bits & 0x7);
-      value.m_provenance = (bits >> 3) != 0 ? Provenance::Crowd : Provenance::Official;
-    }
+    // The checks come before the sums, so a sum cannot overflow.
+    auto const fidDiff = ReadVarUintChecked(src);
+    if (fidDiff > std::numeric_limits<uint32_t>::max() - fid)
+      MYTHROW(Reader::Exception, ("A feature id in traffic values does not fit 32 bits."));
+    fid += fidDiff;
+
+    auto const firstIdx = ReadVarUintChecked(src);
+    auto const lastIdxDiff = ReadVarUintChecked(src);
+    if (firstIdx >= kMaxSegmentsInFeature || lastIdxDiff >= kMaxSegmentsInFeature - firstIdx)
+      MYTHROW(Reader::Exception, ("Traffic values go beyond the last segment of feature", fid));
+    auto const count = lastIdxDiff + 1;
+
+    auto const flags = ReadPrimitiveFromSource<uint8_t>(src);
+    if ((flags & ~kKnownFlags) != 0)
+      MYTHROW(Reader::Exception, ("Unknown flags in traffic values:", flags));
+
+    if (values.size() + count > kMaxSegmentsCount)
+      MYTHROW(Reader::Exception, ("Traffic values are for more than", kMaxSegmentsCount, "segments."));
+
+    TrafficValue const value{static_cast<SpeedGroup>(flags & kGroupMask),
+                             (flags & kCrowdFlag) != 0 ? Provenance::Crowd : Provenance::Official};
+    uint8_t const dir = (flags & kReverseFlag) != 0 ? RoadSegmentId::kReverseDirection
+                                                    : RoadSegmentId::kForwardDirection;
+    for (uint64_t idx = firstIdx; idx < firstIdx + count; ++idx)
+      values.emplace_back(RoadSegmentId(static_cast<uint32_t>(fid), static_cast<uint16_t>(idx), dir), value);
   }
 
   if (src.Size() != 0)
     MYTHROW(Reader::Exception, ("Unexpected", src.Size(), "bytes after traffic values."));
+
+  result = std::move(values);
 }
 
-// todo(@m) This is a temporary method. Do not refactor it.
-bool TrafficInfo::ReceiveTrafficKeys()
-{
-  if (!m_mwmId.IsAlive())
-    return false;
-  auto const & info = m_mwmId.GetInfo();
-  if (!info)
-    return false;
-
-  if (auto cached = GetKeysCache().Get(info->GetCountryName(), info->GetVersion()))
-  {
-    m_keys = std::move(cached);
-    return true;
-  }
-
-  std::string const url = MakeRemoteURL(GetBaseUrl(), info->GetCountryName(), info->GetVersion());
-
-  if (url.empty())
-    return false;
-
-  std::vector<uint8_t> contents;
-  int errorCode;
-  if (!ReadRemoteFile(url + ".keys", contents, errorCode))
-    return false;
-  if (errorCode != 200)
-  {
-    LOG(LWARNING, ("Network error when reading keys"));
-    return false;
-  }
-
-  std::vector<RoadSegmentId> keys;
-  try
-  {
-    DeserializeTrafficKeys(contents, keys);
-  }
-  catch (Reader::Exception const & e)
-  {
-    LOG(LINFO, ("Could not read traffic keys received from server. MWM:", info->GetCountryName(),
-                "Version:", info->GetVersion()));
-    return false;
-  }
-  m_keys = std::make_shared<std::vector<RoadSegmentId> const>(std::move(keys));
-  GetKeysCache().Put(info->GetCountryName(), info->GetVersion(), m_keys);
-  return true;
-}
-
-TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, std::vector<TrafficValue> & values)
+TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, SegmentValues & values)
 {
   if (!m_mwmId.IsAlive())
     return ServerDataStatus::Error;
@@ -646,43 +599,21 @@ TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & et
   return ServerDataStatus::New;
 }
 
-bool TrafficInfo::CommitValues(std::vector<TrafficValue> const & values, std::string const & newEtag,
-                               std::string & etag)
-{
-  if (!UpdateTrafficData(values))
-    return false;
-  etag = newEtag;
-  return true;
-}
-
-bool TrafficInfo::UpdateTrafficData(std::vector<TrafficValue> const & values)
+void TrafficInfo::UpdateTrafficData(SegmentValues const & values)
 {
   m_coloring.clear();
   m_crowdSourced.clear();
 
-  size_t const numKeys = m_keys ? m_keys->size() : 0;
-  if (!m_keys || numKeys != values.size())
+  for (auto const & [id, value] : values)
   {
-    // Keys that do not fit the values of the server are of no use; they are requested again.
-    if (m_mwmId.IsAlive())
-      GetKeysCache().Remove(m_mwmId.GetInfo()->GetCountryName(), m_mwmId.GetInfo()->GetVersion());
-    LOG(LWARNING, ("The number of received traffic values does not correspond to the number of keys:", numKeys,
-                   "keys", values.size(), "values."));
-    m_availability = Availability::NoData;
-    return false;
-  }
-
-  auto const & keys = *m_keys;
-  for (size_t i = 0; i < numKeys; ++i)
-  {
-    if (values[i].m_group == SpeedGroup::Unknown)
+    m_coloring.erase(id);
+    m_crowdSourced.erase(id);
+    if (value.m_group == SpeedGroup::Unknown)
       continue;
-    m_coloring.emplace(keys[i], values[i].m_group);
-    if (values[i].m_provenance == Provenance::Crowd)
-      m_crowdSourced.insert(keys[i]);
+    m_coloring.emplace(id, value.m_group);
+    if (value.m_provenance == Provenance::Crowd)
+      m_crowdSourced.insert(id);
   }
-
-  return true;
 }
 
 TrafficInfo::ServerDataStatus TrafficInfo::ProcessFailure(platform::HttpClient const & request,
@@ -727,47 +658,6 @@ std::string DebugPrint(TrafficInfo::Availability availability)
   }
   UNREACHABLE();
 }
-// TrafficKeysCache -----------------------------------------------------------------------------
-TrafficKeysCache::TrafficKeysCache(size_t capacity) : m_capacity(capacity)
-{
-  CHECK_GREATER(capacity, 0, ());
-}
-
-TrafficKeysCache::Keys TrafficKeysCache::Get(std::string const & countryName, int64_t version)
-{
-  std::lock_guard<std::mutex> lock(m_mutex);
-  for (auto it = m_entries.begin(); it != m_entries.end(); ++it)
-  {
-    if (it->m_version == version && it->m_countryName == countryName)
-    {
-      m_entries.splice(m_entries.begin(), m_entries, it);
-      return m_entries.front().m_keys;
-    }
-  }
-  return nullptr;
-}
-
-void TrafficKeysCache::Put(std::string const & countryName, int64_t version, Keys keys)
-{
-  std::lock_guard<std::mutex> lock(m_mutex);
-  m_entries.remove_if([&](Entry const & e) { return e.m_version == version && e.m_countryName == countryName; });
-  m_entries.push_front({countryName, version, std::move(keys)});
-  if (m_entries.size() > m_capacity)
-    m_entries.pop_back();
-}
-
-void TrafficKeysCache::Remove(std::string const & countryName, int64_t version)
-{
-  std::lock_guard<std::mutex> lock(m_mutex);
-  m_entries.remove_if([&](Entry const & e) { return e.m_version == version && e.m_countryName == countryName; });
-}
-
-void TrafficKeysCache::Clear()
-{
-  std::lock_guard<std::mutex> lock(m_mutex);
-  m_entries.clear();
-}
-
 std::string DebugPrint(Provenance provenance)
 {
   switch (provenance)

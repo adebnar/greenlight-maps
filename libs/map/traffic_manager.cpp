@@ -93,14 +93,9 @@ void TrafficManager::SetEnabled(bool enabled)
   m_drapeEngine.SafeCall(&df::DrapeEngine::EnableTraffic, enabled);
 
   if (enabled)
-  {
     Invalidate();
-  }
   else
-  {
     m_observer.OnTrafficInfoClear();
-    traffic::ClearKeysCache();
-  }
 }
 
 void TrafficManager::Clear()

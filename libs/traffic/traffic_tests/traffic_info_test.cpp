@@ -14,9 +14,11 @@
 #include "coding/varint.hpp"
 #include "coding/write_to_sink.hpp"
 #include "coding/writer.hpp"
+#include "coding/zlib.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -79,6 +81,26 @@ std::vector<uint8_t> MakeKeysData(uint64_t numFeatures, uint64_t numSegs)
   }
   return data;
 }
+std::vector<uint8_t> Deflated(std::vector<uint8_t> const & raw)
+{
+  using Deflate = coding::ZLib::Deflate;
+  std::vector<uint8_t> result;
+  Deflate deflate(Deflate::Format::ZLib, Deflate::Level::BestCompression);
+  deflate(raw.data(), raw.size(), std::back_inserter(result));
+  return result;
+}
+
+// The traffic values of |values| as they are before the compression.
+std::vector<uint8_t> SerializeUncompressed(TrafficInfo::SegmentValues const & values)
+{
+  using Inflate = coding::ZLib::Inflate;
+  std::vector<uint8_t> compressed;
+  TrafficInfo::SerializeTrafficValues(values, compressed);
+  std::vector<uint8_t> raw;
+  Inflate inflate(Inflate::Format::ZLib);
+  CHECK(inflate(compressed.data(), compressed.size(), std::back_inserter(raw)), ());
+  return raw;
+}
 }  // namespace
 
 /// @todo Need TRAFFIC_DATA_BASE_URL for this test.
@@ -116,137 +138,182 @@ UNIT_TEST(TrafficInfo_RemoteFile)
 
 UNIT_TEST(TrafficInfo_Serialization)
 {
-  TrafficInfo::Coloring coloring = {
-      {TrafficInfo::RoadSegmentId(0, 0, 0), SpeedGroup::G0},
-
-      {TrafficInfo::RoadSegmentId(1, 0, 0), SpeedGroup::G1},
-      {TrafficInfo::RoadSegmentId(1, 0, 1), SpeedGroup::G3},
-
-      {TrafficInfo::RoadSegmentId(5, 0, 0), SpeedGroup::G2},
-      {TrafficInfo::RoadSegmentId(5, 0, 1), SpeedGroup::G2},
-      {TrafficInfo::RoadSegmentId(5, 1, 0), SpeedGroup::G2},
-      {TrafficInfo::RoadSegmentId(5, 1, 1), SpeedGroup::G5},
-
-      {TrafficInfo::RoadSegmentId(4294967295, 0, 0), SpeedGroup::TempBlock},
+  std::vector<TrafficInfo::RoadSegmentId> const keys = {
+      TrafficInfo::RoadSegmentId(0, 0, 0),    TrafficInfo::RoadSegmentId(1, 0, 0),
+      TrafficInfo::RoadSegmentId(1, 0, 1),    TrafficInfo::RoadSegmentId(5, 0, 0),
+      TrafficInfo::RoadSegmentId(5, 0, 1),    TrafficInfo::RoadSegmentId(5, 1, 0),
+      TrafficInfo::RoadSegmentId(5, 1, 1),    TrafficInfo::RoadSegmentId(4294967295, 0, 0),
   };
 
-  std::vector<TrafficInfo::RoadSegmentId> keys;
-  std::vector<TrafficValue> values;
-  for (auto const & kv : coloring)
-  {
-    keys.push_back(kv.first);
-    values.push_back({kv.second, Provenance::Official});
-  }
+  std::vector<uint8_t> buf;
+  TrafficInfo::SerializeTrafficKeys(keys, buf);
 
-  {
-    std::vector<uint8_t> buf;
-    TrafficInfo::SerializeTrafficKeys(keys, buf);
+  std::vector<TrafficInfo::RoadSegmentId> deserializedKeys;
+  TrafficInfo::DeserializeTrafficKeys(buf, deserializedKeys);
 
-    std::vector<TrafficInfo::RoadSegmentId> deserializedKeys;
-    TrafficInfo::DeserializeTrafficKeys(buf, deserializedKeys);
+  TEST(is_sorted(keys.begin(), keys.end()), ());
+  TEST(is_sorted(deserializedKeys.begin(), deserializedKeys.end()), ());
+  TEST_EQUAL(keys, deserializedKeys, ());
+}
 
-    TEST(is_sorted(keys.begin(), keys.end()), ());
-    TEST(is_sorted(deserializedKeys.begin(), deserializedKeys.end()), ());
-    TEST_EQUAL(keys, deserializedKeys, ());
-  }
+UNIT_TEST(TrafficInfo_Values_RoundTrip)
+{
+  TrafficInfo::SegmentValues values = {
+      {TrafficInfo::RoadSegmentId(0, 0, 0), {SpeedGroup::G0, Provenance::Official}},
+      {TrafficInfo::RoadSegmentId(1, 0, 0), {SpeedGroup::G1, Provenance::Crowd}},
+      {TrafficInfo::RoadSegmentId(1, 0, 1), {SpeedGroup::G3, Provenance::Official}},
+      {TrafficInfo::RoadSegmentId(5, 0, 0), {SpeedGroup::G2, Provenance::Official}},
+      {TrafficInfo::RoadSegmentId(5, 0, 1), {SpeedGroup::G2, Provenance::Official}},
+      {TrafficInfo::RoadSegmentId(5, 1, 0), {SpeedGroup::G2, Provenance::Official}},
+      {TrafficInfo::RoadSegmentId(5, 1, 1), {SpeedGroup::G5, Provenance::Crowd}},
+      {TrafficInfo::RoadSegmentId(5, 32767, 1), {SpeedGroup::G4, Provenance::Official}},
+      {TrafficInfo::RoadSegmentId(4294967295, 7, 0), {SpeedGroup::TempBlock, Provenance::Official}},
+  };
 
-  {
-    std::vector<uint8_t> buf;
-    TrafficInfo::SerializeTrafficValues(values, buf);
+  std::vector<uint8_t> buf;
+  TrafficInfo::SerializeTrafficValues(values, buf);
 
-    std::vector<TrafficValue> deserializedValues;
-    TrafficInfo::DeserializeTrafficValues(buf, deserializedValues);
-    TEST_EQUAL(values, deserializedValues, ());
-  }
+  TrafficInfo::SegmentValues out;
+  TrafficInfo::DeserializeTrafficValues(buf, out);
+  std::sort(out.begin(), out.end(), [](auto const & a, auto const & b) { return a.first < b.first; });
+  TEST_EQUAL(values, out, ());
+}
+
+UNIT_TEST(TrafficInfo_Values_EmptyRoundTrip)
+{
+  std::vector<uint8_t> buf;
+  TrafficInfo::SerializeTrafficValues({}, buf);
+  TrafficInfo::SegmentValues out = {{TrafficInfo::RoadSegmentId(1, 0, 0), {}}};
+  TrafficInfo::DeserializeTrafficValues(buf, out);
+  TEST(out.empty(), ());
+}
+
+// A jam is a stretch of consecutive segments with one value; it must cost a few bytes, not a few per segment.
+UNIT_TEST(TrafficInfo_Values_StretchIsStoredAsOneRun)
+{
+  TrafficInfo::SegmentValues values;
+  for (uint16_t i = 100; i < 1100; ++i)
+    values.push_back({TrafficInfo::RoadSegmentId(777777, i, 1), {SpeedGroup::G1, Provenance::Official}});
+
+  std::vector<uint8_t> const raw = SerializeUncompressed(values);
+  // Version, one run: feature id (3 bytes), first segment (1), length (2), flags (1).
+  TEST_EQUAL(raw.size(), 1 + 1 + 3 + 1 + 2 + 1, ());
+
+  TrafficInfo::SegmentValues out;
+  TrafficInfo::DeserializeTrafficValues(Deflated(raw), out);
+  TEST_EQUAL(values, out, ());
 }
 
 UNIT_TEST(TrafficInfo_UpdateTrafficData)
 {
-  std::vector<TrafficInfo::RoadSegmentId> const keys = {
-      TrafficInfo::RoadSegmentId(0, 0, 0),
-
-      TrafficInfo::RoadSegmentId(1, 0, 0),
-      TrafficInfo::RoadSegmentId(1, 0, 1),
-  };
-
-  std::vector<TrafficValue> const values1 = {
-      {SpeedGroup::G1, Provenance::Official},
-      {SpeedGroup::G2, Provenance::Crowd},
-      {SpeedGroup::G3, Provenance::Official},
-  };
-
-  std::vector<TrafficValue> const values2 = {
-      {SpeedGroup::G4, Provenance::Crowd},
-      {SpeedGroup::G5, Provenance::Official},
-      {SpeedGroup::Unknown, Provenance::Crowd},
-  };
+  TrafficInfo::RoadSegmentId const a(0, 0, 0);
+  TrafficInfo::RoadSegmentId const b(1, 0, 0);
+  TrafficInfo::RoadSegmentId const c(1, 0, 1);
 
   TrafficInfo info;
-  info.SetTrafficKeysForTesting(keys);
+  info.UpdateTrafficData({{a, {SpeedGroup::G1, Provenance::Official}},
+                          {b, {SpeedGroup::G2, Provenance::Crowd}},
+                          {c, {SpeedGroup::G3, Provenance::Official}}});
+  TEST_EQUAL(info.GetSpeedGroup(a), SpeedGroup::G1, ());
+  TEST_EQUAL(info.GetSpeedGroup(b), SpeedGroup::G2, ());
+  TEST_EQUAL(info.GetSpeedGroup(c), SpeedGroup::G3, ());
+  TEST(!info.IsCrowdSourced(a), ());
+  TEST(info.IsCrowdSourced(b), ());
+  TEST(!info.IsCrowdSourced(c), ());
 
-  TEST(info.UpdateTrafficData(values1), ());
-  for (size_t i = 0; i < keys.size(); ++i)
-    TEST_EQUAL(info.GetSpeedGroup(keys[i]), values1[i].m_group, ());
-  TEST(!info.IsCrowdSourced(keys[0]), ());
-  TEST(info.IsCrowdSourced(keys[1]), ());
-  TEST(!info.IsCrowdSourced(keys[2]), ());
-
-  TEST(info.UpdateTrafficData(values2), ());
-  for (size_t i = 0; i < keys.size(); ++i)
-    TEST_EQUAL(info.GetSpeedGroup(keys[i]), values2[i].m_group, ());
-  TEST(info.IsCrowdSourced(keys[0]), ());
-  TEST(!info.IsCrowdSourced(keys[1]), ());
+  // What the new data does not mention has no traffic any more.
+  info.UpdateTrafficData({{a, {SpeedGroup::G4, Provenance::Crowd}}, {c, {SpeedGroup::Unknown, Provenance::Crowd}}});
+  TEST_EQUAL(info.GetSpeedGroup(a), SpeedGroup::G4, ());
+  TEST_EQUAL(info.GetSpeedGroup(b), SpeedGroup::Unknown, ());
+  TEST_EQUAL(info.GetSpeedGroup(c), SpeedGroup::Unknown, ());
+  TEST(info.IsCrowdSourced(a), ());
+  TEST(!info.IsCrowdSourced(b), ());
   // A segment without a known speed group carries no provenance.
-  TEST(!info.IsCrowdSourced(keys[2]), ());
+  TEST(!info.IsCrowdSourced(c), ());
+  TEST_EQUAL(info.GetColoring().size(), 1, ());
 }
 
-UNIT_TEST(TrafficInfo_ValuesV1_RoundTrip)
+UNIT_TEST(TrafficInfo_UpdateTrafficData_LastValueOfSegmentWins)
 {
-  std::vector<TrafficValue> const values = {{SpeedGroup::G0, Provenance::Official},
-                                            {SpeedGroup::G3, Provenance::Crowd},
-                                            {SpeedGroup::TempBlock, Provenance::Official},
-                                            {SpeedGroup::Unknown, Provenance::Official},
-                                            {SpeedGroup::G5, Provenance::Crowd}};
-  std::vector<uint8_t> buf;
-  TrafficInfo::SerializeTrafficValues(values, buf);
-  std::vector<TrafficValue> out;
-  TrafficInfo::DeserializeTrafficValues(buf, out);
-  TEST_EQUAL(values, out, ());
+  TrafficInfo::RoadSegmentId const a(3, 2, 0);
+  TrafficInfo info;
+  info.UpdateTrafficData({{a, {SpeedGroup::G1, Provenance::Crowd}}, {a, {SpeedGroup::G4, Provenance::Official}}});
+  TEST_EQUAL(info.GetSpeedGroup(a), SpeedGroup::G4, ());
+  TEST(!info.IsCrowdSourced(a), ());
 }
 
 UNIT_TEST(TrafficInfo_BadValuesThrow)
 {
-  std::vector<TrafficValue> out;
+  TrafficInfo::SegmentValues out;
   std::string const html = "<html>Sign in to Wi-Fi</html>";
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues({html.begin(), html.end()}, out); }), ());
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues({}, out); }), ());
 
+  TrafficInfo::SegmentValues values;
+  for (uint32_t fid = 0; fid < 1000; ++fid)
+    values.push_back({TrafficInfo::RoadSegmentId(fid * 7, fid % 5, fid % 2), {SpeedGroup::G2, Provenance::Crowd}});
   std::vector<uint8_t> good;
-  TrafficInfo::SerializeTrafficValues(std::vector<TrafficValue>(1000, {SpeedGroup::G2, Provenance::Crowd}), good);
+  TrafficInfo::SerializeTrafficValues(values, good);
   std::vector<uint8_t> truncated(good.begin(), good.begin() + good.size() / 2);
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(truncated, out); }), ());
 }
 
 UNIT_TEST(TrafficInfo_ValuesOfOtherVersionThrow)
 {
-  // A valid zlib stream with the version byte of the previous format.
-  std::vector<uint8_t> good;
-  TrafficInfo::SerializeTrafficValues({{SpeedGroup::G2, Provenance::Official}}, good);
-  std::vector<uint8_t> v0;
-  TrafficInfo::SerializeTrafficValuesForTesting(0 /* version */, {{SpeedGroup::G2, Provenance::Official}}, v0);
-  std::vector<TrafficValue> out;
-  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(v0, out); }), ());
+  TrafficInfo::SegmentValues out;
+  // The dense format that needed the keys: version 1, no values.
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated({1, 0}), out); }), ());
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated({3, 0}), out); }), ());
+  TrafficInfo::DeserializeTrafficValues(Deflated({TrafficInfo::kLatestValuesVersion, 0}), out);
 }
 
-UNIT_TEST(TrafficInfo_ValuesCountLargerThanPayloadThrows)
+UNIT_TEST(TrafficInfo_MalformedRunsThrow)
 {
-  // Claims 2^31 values but carries one: must be rejected before allocating.
-  std::vector<uint8_t> buf;
-  TrafficInfo::SerializeTrafficValuesForTesting(TrafficInfo::kLatestValuesVersion,
-                                                {{SpeedGroup::G2, Provenance::Official}}, buf,
-                                                uint64_t{1} << 31 /* declaredCount */);
-  std::vector<TrafficValue> out;
-  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(buf, out); }), ());
+  uint8_t const v = TrafficInfo::kLatestValuesVersion;
+  TrafficInfo::SegmentValues out;
+  auto const throws = [&](std::vector<uint8_t> const & raw)
+  { return ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated(raw), out); }); };
+
+  // One run: feature 5, first segment 2, three segments, G1 in the reverse direction.
+  TrafficInfo::DeserializeTrafficValues(Deflated({v, 1, 5, 2, 2, 0x11}), out);
+  TEST_EQUAL(out.size(), 3, ());
+  TEST_EQUAL(out.back().first, TrafficInfo::RoadSegmentId(5, 4, 1), ());
+  TEST_EQUAL(out.back().second, (TrafficValue{SpeedGroup::G1, Provenance::Official}), ());
+
+  // More runs declared than there are.
+  TEST(throws({v, 2, 5, 2, 2, 0x11}), ());
+  // 2^31 runs declared in a few bytes: rejected before anything is allocated.
+  TEST(throws({v, 0x80, 0x80, 0x80, 0x80, 0x08, 5, 2, 2, 0x11}), ());
+  // Bytes after the last run.
+  TEST(throws({v, 1, 5, 2, 2, 0x11, 0}), ());
+  // Unused bits of the flags are set.
+  TEST(throws({v, 1, 5, 2, 2, 0x31}), ());
+  // The run ends after the last segment index a feature can have (32767).
+  TEST(throws({v, 1, 5, 0xFF, 0xFF, 0x01, 1, 0x11}), ());
+  TEST(throws({v, 1, 5, 0, 0x80, 0x80, 0x02, 0x11}), ());
+  // The feature id does not fit 32 bits: one id of 2^32, and two ids that add up to it.
+  TEST(throws({v, 1, 0x80, 0x80, 0x80, 0x80, 0x10, 0, 0, 0x11}), ());
+  TEST(throws({v, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, 0, 0x11, 1, 0, 0, 0x11}), ());
+  // A number that never ends.
+  TEST(throws({v, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}), ());
+}
+
+// A small file must not be able to make the app allocate gigabytes.
+UNIT_TEST(TrafficInfo_TooManyValuesThrow)
+{
+  // Each run covers all 32768 segments a feature can have.
+  std::vector<uint8_t> raw = {TrafficInfo::kLatestValuesVersion, 40};
+  for (int i = 0; i < 40; ++i)
+    raw.insert(raw.end(), {1, 0, 0xFF, 0xFF, 0x01, 0x02});
+  TEST_GREATER(40 * 32768, TrafficInfo::kMaxSegmentsCount, ());
+
+  TrafficInfo::SegmentValues out;
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated(raw), out); }), ());
+
+  // A lot of zeros compress to almost nothing, and are not traffic either.
+  std::vector<uint8_t> bomb(64 << 20, 0);
+  bomb[0] = TrafficInfo::kLatestValuesVersion;
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated(bomb), out); }), ());
 }
 
 UNIT_TEST(TrafficInfo_BadKeysThrow)
@@ -258,16 +325,6 @@ UNIT_TEST(TrafficInfo_BadKeysThrow)
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({0x00, 0xFF, 0xFF, 0xFF, 0x7F, 0x00}, out); }), ());
 }
 
-UNIT_TEST(TrafficInfo_CountMismatchIsNoData)
-{
-  TrafficInfo info;
-  info.SetTrafficKeysForTesting({TrafficInfo::RoadSegmentId(1, 0, 0), TrafficInfo::RoadSegmentId(1, 1, 0)});
-  TEST(info.UpdateTrafficData(std::vector<TrafficValue>(2, {SpeedGroup::G1, Provenance::Crowd})), ());
-  TEST(!info.UpdateTrafficData(std::vector<TrafficValue>(3)), ());
-  TEST_EQUAL(info.GetAvailability(), TrafficInfo::Availability::NoData, ());
-  TEST(info.GetColoring().empty(), ());
-  TEST(!info.IsCrowdSourced(TrafficInfo::RoadSegmentId(1, 0, 0)), ());
-}
 UNIT_TEST(TrafficInfo_MakeRemoteURL)
 {
   TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "US_Minnesota_Minneapolis", 261115),
@@ -303,31 +360,6 @@ UNIT_TEST(TrafficInfo_404Bodies)
   TEST_EQUAL(TrafficInfo::AvailabilityFor404("261301", 261115, 261201), A::ExpiredApp, ());
 }
 
-UNIT_TEST(TrafficKeysCache_KeepsMostRecentlyUsed)
-{
-  using Keys = std::vector<TrafficInfo::RoadSegmentId>;
-  auto const make = [](uint32_t fid) { return std::make_shared<Keys const>(Keys{TrafficInfo::RoadSegmentId(fid, 0, 0)}); };
-
-  TrafficKeysCache cache(2 /* capacity */);
-  TEST(!cache.Get("A", 261110), ());
-
-  cache.Put("A", 261110, make(1));
-  cache.Put("B", 261110, make(2));
-  TEST_EQUAL(cache.Get("A", 261110)->front().GetFid(), 1, ());
-
-  // B is the least recently used entry now.
-  cache.Put("C", 261110, make(3));
-  TEST(!cache.Get("B", 261110), ());
-  TEST_EQUAL(cache.Get("A", 261110)->front().GetFid(), 1, ());
-  TEST_EQUAL(cache.Get("C", 261110)->front().GetFid(), 3, ());
-
-  // The keys of another version of the same region are different keys.
-  TEST(!cache.Get("A", 261201), ());
-
-  cache.Clear();
-  TEST(!cache.Get("A", 261110), ());
-}
-
 UNIT_TEST(TrafficInfo_KeysOfReasonableSizeAreRead)
 {
   std::vector<TrafficInfo::RoadSegmentId> keys;
@@ -359,45 +391,4 @@ UNIT_TEST(TrafficInfo_KeysWithBrokenCodesThrow)
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys(longVarint, keys); }), ());
 }
 
-UNIT_TEST(TrafficInfo_TooManyValuesThrow)
-{
-  std::vector<uint8_t> data;
-  TrafficInfo::SerializeTrafficValues(std::vector<TrafficValue>(TrafficInfo::kMaxKeysCount + 2), data);
-  std::vector<TrafficValue> values;
-  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(data, values); }), ());
-}
-
-UNIT_TEST(TrafficInfo_ValuesWithoutKeysAreNoData)
-{
-  TrafficInfo info;
-  TEST(!info.UpdateTrafficData({}), ());
-  TEST_EQUAL(info.GetAvailability(), TrafficInfo::Availability::NoData, ());
-}
-
-// The ETag of a response is kept only if the response was used: a later
-// "not modified" answer must mean that the traffic on the map is still valid.
-UNIT_TEST(TrafficInfo_ETagIsKeptOnlyForUsedValues)
-{
-  TrafficInfo info;
-  info.SetTrafficKeysForTesting({TrafficInfo::RoadSegmentId(1, 0, 0), TrafficInfo::RoadSegmentId(1, 1, 0)});
-
-  std::string etag = "old";
-  TEST(!info.CommitValues(std::vector<TrafficValue>(3), "mismatched", etag), ());
-  TEST_EQUAL(etag, "old", ());
-
-  TEST(info.CommitValues(std::vector<TrafficValue>(2, {SpeedGroup::G1, Provenance::Official}), "new", etag), ());
-  TEST_EQUAL(etag, "new", ());
-}
-
-UNIT_TEST(TrafficKeysCache_Remove)
-{
-  using Keys = std::vector<TrafficInfo::RoadSegmentId>;
-  TrafficKeysCache cache(2 /* capacity */);
-  cache.Put("A", 261110, std::make_shared<Keys const>());
-  cache.Put("B", 261110, std::make_shared<Keys const>());
-  cache.Remove("A", 261110);
-  TEST(!cache.Get("A", 261110), ());
-  TEST(cache.Get("B", 261110), ());
-  cache.Remove("A", 261110);
-}
 }  // namespace traffic
