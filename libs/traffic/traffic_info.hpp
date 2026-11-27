@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <map>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace platform
@@ -15,6 +17,14 @@ class HttpClient;
 
 namespace traffic
 {
+inline constexpr std::string_view kBaseUrlSettingsKey = "TrafficBaseUrl";
+
+// Returns the runtime override of the traffic data URL if it is set, TRAFFIC_DATA_BASE_URL otherwise.
+// An empty result means that there is no traffic data source.
+std::string GetBaseUrl();
+// Sets the runtime override of the traffic data URL. An empty |url| removes the override.
+void SetBaseUrl(std::string const & url);
+
 // This class is responsible for providing the real-time
 // information about road traffic for one mwm file.
 class TrafficInfo
@@ -74,6 +84,13 @@ public:
   TrafficInfo() = default;
 
   TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion);
+
+  // Returns an empty string if |baseUrl| is empty.
+  static std::string MakeRemoteURL(std::string const & baseUrl, std::string const & name, uint64_t version);
+
+  // Interprets the body of a 404 response, which is expected to hold the map data version
+  // the server has traffic for. Any other body means that there is no data.
+  static Availability AvailabilityFor404(std::string const & body, int64_t mwmVersion, int64_t currentDataVersion);
 
   static TrafficInfo BuildForTesting(Coloring && coloring);
   void SetTrafficKeysForTesting(std::vector<RoadSegmentId> const & keys);
@@ -164,4 +181,5 @@ public:
 };
 
 std::string DebugPrint(TrafficInfo::RoadSegmentId const & id);
+std::string DebugPrint(TrafficInfo::Availability availability);
 }  // namespace traffic

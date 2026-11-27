@@ -11,7 +11,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
+
+#include "private.h"
 
 // Needed to access private method TraffficInfo::UpdateTrafficData
 namespace traffic
@@ -147,5 +150,39 @@ UNIT_TEST(TrafficInfo_UpdateTrafficData)
   TEST(info.UpdateTrafficData(values2), ());
   for (size_t i = 0; i < keys.size(); ++i)
     TEST_EQUAL(info.GetSpeedGroup(keys[i]), values2[i], ());
+}
+UNIT_TEST(TrafficInfo_MakeRemoteURL)
+{
+  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "US_Minnesota_Minneapolis", 261115),
+             "http://h/t/261115/US_Minnesota_Minneapolis.traffic", ());
+  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "Cote d'Ivoire", 261115),
+             "http://h/t/261115/Cote%20d%27Ivoire.traffic", ());
+  TEST_EQUAL(TrafficInfo::MakeRemoteURL("", "US_Minnesota_Minneapolis", 261115), "", ());
+}
+
+UNIT_TEST(TrafficInfo_BaseUrlOverride)
+{
+  SetBaseUrl("http://127.0.0.1:8000/");
+  TEST_EQUAL(GetBaseUrl(), "http://127.0.0.1:8000/", ());
+  SetBaseUrl("");
+  TEST_EQUAL(GetBaseUrl(), std::string(TRAFFIC_DATA_BASE_URL), ());
+}
+
+UNIT_TEST(TrafficInfo_EmptyBaseUrlIsNoData)
+{
+  SetBaseUrl("");
+  TrafficInfo info = TrafficInfo::BuildForTesting({});
+  std::string etag;
+  TEST(!info.ReceiveTrafficData(etag), ());
+  TEST_EQUAL(info.GetAvailability(), TrafficInfo::Availability::NoData, ());
+}
+
+UNIT_TEST(TrafficInfo_404Bodies)
+{
+  using A = TrafficInfo::Availability;
+  TEST_EQUAL(TrafficInfo::AvailabilityFor404("<html>Not Found</html>", 261115, 261115), A::NoData, ());
+  TEST_EQUAL(TrafficInfo::AvailabilityFor404("", 261115, 261115), A::NoData, ());
+  TEST_EQUAL(TrafficInfo::AvailabilityFor404("261201", 261115, 261201), A::ExpiredData, ());
+  TEST_EQUAL(TrafficInfo::AvailabilityFor404("261301", 261115, 261201), A::ExpiredApp, ());
 }
 }  // namespace traffic

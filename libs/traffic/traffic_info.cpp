@@ -2,6 +2,7 @@
 
 #include "platform/http_client.hpp"
 #include "platform/platform.hpp"
+#include "platform/settings.hpp"
 
 #include "routing_common/car_model.hpp"
 
@@ -58,21 +59,24 @@ bool ReadRemoteFile(std::string const & url, std::vector<uint8_t> & contents, in
   return true;
 }
 
-std::string MakeRemoteURL(std::string const & name, uint64_t version)
-{
-  if (std::string(TRAFFIC_DATA_BASE_URL).empty())
-    return {};
-
-  std::stringstream ss;
-  ss << TRAFFIC_DATA_BASE_URL;
-  if (version != 0)
-    ss << version << "/";
-  ss << url::UrlEncode(name) << TRAFFIC_FILE_EXTENSION;
-  return ss.str();
-}
-
 char const kETag[] = "etag";
 }  // namespace
+
+std::string GetBaseUrl()
+{
+  std::string url;
+  if (settings::Get(kBaseUrlSettingsKey, url) && !url.empty())
+    return url;
+  return TRAFFIC_DATA_BASE_URL;
+}
+
+void SetBaseUrl(std::string const & url)
+{
+  if (url.empty())
+    settings::Delete(kBaseUrlSettingsKey);
+  else
+    settings::Set(kBaseUrlSettingsKey, url);
+}
 
 // TrafficInfo::RoadSegmentId -----------------------------------------------------------------
 TrafficInfo::RoadSegmentId::RoadSegmentId() : m_fid(0), m_idx(0), m_dir(0) {}
@@ -129,6 +133,35 @@ TrafficInfo::TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion
 }
 
 // static
+std::string TrafficInfo::MakeRemoteURL(std::string const & baseUrl, std::string const & name, uint64_t version)
+{
+  if (baseUrl.empty())
+    return {};
+
+  std::stringstream ss;
+  ss << baseUrl;
+  if (version != 0)
+    ss << version << "/";
+  ss << url::UrlEncode(name) << TRAFFIC_FILE_EXTENSION;
+  return ss.str();
+}
+
+// static
+TrafficInfo::Availability TrafficInfo::AvailabilityFor404(std::string const & body, int64_t mwmVersion,
+                                                          int64_t currentDataVersion)
+{
+  int64_t version = 0;
+  if (!strings::to_int(body.c_str(), version))
+    return Availability::NoData;
+
+  if (version > mwmVersion && version <= currentDataVersion)
+    return Availability::ExpiredData;
+  if (version > currentDataVersion)
+    return Availability::ExpiredApp;
+  return Availability::NoData;
+}
+
+// static
 TrafficInfo TrafficInfo::BuildForTesting(Coloring && coloring)
 {
   TrafficInfo info;
@@ -144,6 +177,13 @@ void TrafficInfo::SetTrafficKeysForTesting(std::vector<RoadSegmentId> const & ke
 
 bool TrafficInfo::ReceiveTrafficData(std::string & etag)
 {
+  // Without a data source there is nothing to request and nothing to report as an error.
+  if (GetBaseUrl().empty())
+  {
+    m_availability = Availability::NoData;
+    return false;
+  }
+
   std::vector<SpeedGroup> values;
   switch (ReceiveTrafficValues(etag, values))
   {
@@ -388,7 +428,7 @@ bool TrafficInfo::ReceiveTrafficKeys()
   if (!info)
     return false;
 
-  std::string const url = MakeRemoteURL(info->GetCountryName(), info->GetVersion());
+  std::string const url = MakeRemoteURL(GetBaseUrl(), info->GetCountryName(), info->GetVersion());
 
   if (url.empty())
     return false;
@@ -428,7 +468,7 @@ TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & et
     return ServerDataStatus::Error;
 
   auto const version = info->GetVersion();
-  std::string const url = MakeRemoteURL(info->GetCountryName(), version);
+  std::string const url = MakeRemoteURL(GetBaseUrl(), info->GetCountryName(), version);
 
   if (url.empty())
     return ServerDataStatus::Error;
@@ -488,15 +528,7 @@ TrafficInfo::ServerDataStatus TrafficInfo::ProcessFailure(platform::HttpClient c
   {
   case 404: /* Not Found */
   {
-    int64_t version = 0;
-    VERIFY(strings::to_int(request.ServerResponse().c_str(), version), ());
-
-    if (version > mwmVersion && version <= m_currentDataVersion)
-      m_availability = Availability::ExpiredData;
-    else if (version > m_currentDataVersion)
-      m_availability = Availability::ExpiredApp;
-    else
-      m_availability = Availability::NoData;
+    m_availability = AvailabilityFor404(request.ServerResponse(), mwmVersion, m_currentDataVersion);
     return ServerDataStatus::NotFound;
   }
   case 304: /* Not Modified */
@@ -518,5 +550,17 @@ std::string DebugPrint(TrafficInfo::RoadSegmentId const & id)
   oss << "RoadSegmentId ["
       << " fid = " << id.m_fid << " idx = " << id.m_idx << " dir = " << dir << " ]";
   return oss.str();
+}
+std::string DebugPrint(TrafficInfo::Availability availability)
+{
+  switch (availability)
+  {
+  case TrafficInfo::Availability::IsAvailable: return "IsAvailable";
+  case TrafficInfo::Availability::NoData: return "NoData";
+  case TrafficInfo::Availability::ExpiredData: return "ExpiredData";
+  case TrafficInfo::Availability::ExpiredApp: return "ExpiredApp";
+  case TrafficInfo::Availability::Unknown: return "Unknown";
+  }
+  UNREACHABLE();
 }
 }  // namespace traffic
