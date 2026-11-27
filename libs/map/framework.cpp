@@ -435,10 +435,9 @@ Framework::Framework(FrameworkParams const & params, bool loadMaps)
   editor.SetDelegate(std::make_unique<search::EditorDelegate>(m_featuresFetcher.GetDataSource()));
   editor.SetInvalidateFn([this]() { Invalidate(); });
 
-  /// @todo Uncomment when we will integrate a traffic provider.
-  // m_trafficManager.SetCurrentDataVersion(m_storage.GetCurrentDataVersion());
-  // m_trafficManager.SetSimplifiedColorScheme(LoadTrafficSimplifiedColors());
-  // m_trafficManager.SetEnabled(LoadTrafficEnabled());
+  m_trafficManager.SetCurrentDataVersion(m_storage.GetCurrentDataVersion());
+  m_trafficManager.SetSimplifiedColorScheme(LoadTrafficSimplifiedColors());
+  m_trafficManager.SetEnabled(LoadTrafficEnabled());
 
   SetIsolinesEnabled(LoadIsolinesEnabled());
 
@@ -3639,6 +3638,55 @@ bool Framework::ParseDownloaderDebugCommand(search::SearchParams const & params)
   return true;
 }
 
+bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
+{
+  char const kSetCommand[] = "?traffic-server:";
+  char const kStatusCommand[] = "?traffic-server";
+  char const kResetCommand[] = "?no-traffic-server";
+  char const kEnableCommand[] = "?traffic-layer";
+  char const kDisableCommand[] = "?no-traffic-layer";
+
+  if (params.m_query == kEnableCommand || params.m_query == kDisableCommand)
+  {
+    bool const enable = params.m_query == kEnableCommand;
+    m_trafficManager.SetEnabled(enable);
+    SaveTrafficEnabled(enable);
+    return true;
+  }
+
+  if (params.m_query == kStatusCommand)
+  {
+    auto const url = traffic::GetBaseUrl();
+    EmitDebugCommandResult(params, "Traffic server: " + (url.empty() ? "none" : url));
+    return true;
+  }
+
+  if (params.m_query == kResetCommand)
+  {
+    traffic::SetBaseUrl({});
+    m_trafficManager.Invalidate();
+    EmitDebugCommandResult(params, "Traffic server reset to default.");
+    return true;
+  }
+
+  if (!params.m_query.starts_with(kSetCommand))
+    return false;
+
+  // Traffic data is laid out like the maps: <base URL>/<version>/<file>, so the same URL rules apply.
+  std::string normalizedUrl;
+  if (storage::NormalizeDebugMapDownloadServer(params.m_query.substr(sizeof(kSetCommand) - 1), normalizedUrl))
+  {
+    traffic::SetBaseUrl(normalizedUrl);
+    m_trafficManager.Invalidate();
+    EmitDebugCommandResult(params, "Traffic server: " + normalizedUrl);
+  }
+  else
+  {
+    EmitDebugCommandResult(params, "Invalid traffic server URL. Use http:// or https:// without query.");
+  }
+  return true;
+}
+
 bool Framework::ParseAllTypesDebugCommand(search::SearchParams const & params)
 {
   if (params.m_query == "?all-types")
@@ -4054,6 +4102,8 @@ bool Framework::ParseSearchQueryCommand(search::SearchParams const & params)
   if (ParseRoutingDebugCommand(params))
     return true;
   if (ParseDownloaderDebugCommand(params))
+    return true;
+  if (ParseTrafficDebugCommand(params))
     return true;
   if (ParseAllTypesDebugCommand(params))
     return true;

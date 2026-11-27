@@ -42,6 +42,13 @@ namespace routing
 class IndexGraph;
 class IndexGraphStarter;
 
+class TrafficStash;
+
+// Returns the traffic information for the routes of |vehicleType|, or nullptr if the routes
+// of this vehicle type do not depend on traffic.
+std::shared_ptr<TrafficStash> CreateTrafficStash(VehicleType vehicleType, std::shared_ptr<NumMwmIds> numMwmIds,
+                                                 traffic::TrafficCache const & trafficCache);
+
 class IndexRouter : public IRouter
 {
 public:

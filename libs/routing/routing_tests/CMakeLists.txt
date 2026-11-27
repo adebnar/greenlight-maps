@@ -44,6 +44,7 @@ set(SRC
   tools.hpp
   track_router_tests.cpp
   track_voice_tests.cpp
+  traffic_stash_creation_test.cpp
   transit_graph_tests.cpp
   turn_penalty_tests.cpp
   turns_generator_test.cpp

@@ -70,6 +70,14 @@ All the following commands require an app restart:
 - `?map-download-server:https://example.com/`: Downloads maps from the specified HTTP(S) server instead of the server list from the metaserver/default configuration. The server must provide the same version of mwm map files as in data/countries.txt, and mush use the same path layout as the official CDN, for example `maps/<version>/<file>.mwm` under the configured base URL. This setting persists across restarts.
 - `?no-map-download-server`: Removes the custom map download server and falls back to the default server selection logic. Changing this setting is rejected while map downloads are active.
 
+## Traffic
+
+- `?traffic-layer`: Enable the traffic layer and traffic-aware car routing. This setting persists across restarts.
+- `?no-traffic-layer`: Disable the traffic layer. No traffic data is requested while it is disabled.
+- `?traffic-server`: Shows the currently configured traffic data server, or `none`.
+- `?traffic-server:https://example.com/`: Downloads traffic data from the specified HTTP(S) server. The server must use the layout `<version>/<Region>.traffic` and `<version>/<Region>.traffic.keys` under the configured base URL, see [TRAFFIC.md](TRAFFIC.md). This setting persists across restarts.
+- `?no-traffic-server`: Removes the custom traffic data server.
+
 ## GPS
 
 - `?gpstrackaccuracy:XXX`: Changes the accuracy of the GPS while recording tracks. Replace `XXX` by the desired horizontal accuracy. Works only on iOS for now.
