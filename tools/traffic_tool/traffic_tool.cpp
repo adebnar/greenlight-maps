@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -46,6 +48,11 @@ DEFINE_string(jams, "",
 DEFINE_string(major_roads, "",
               "Speed group for all motorways and trunk roads of the map. It is applied before the jams. "
               "It is meant for measuring the size of the files with a lot of traffic.");
+DEFINE_string(dump_roads, "",
+              "Writes the major roads of the map file to this path instead of traffic files, for matching traffic "
+              "feeds to the map: one line per feature with the tab-separated feature id, one-way flag (0 or 1), "
+              "class (trunk, primary or secondary), link flag (0 or 1), ref and points as <lat>,<lon> separated by "
+              "semicolons. Segment i of a feature goes from point i to point i + 1.");
 DEFINE_string(resources_path, "", "Path to the app resources (the data directory of the repository).");
 DEFINE_uint64(map_version, 0, "Map version to use in the output path. By default it is read from the map file.");
 
@@ -88,6 +95,52 @@ void ExtractSegments(std::string const & mwmPath, std::vector<TrafficInfo::RoadS
   });
 }
 
+// Writes the roads that traffic feeds report on. Returns false if the file cannot be written.
+bool DumpRoads(std::string const & mwmPath, std::string const & path)
+{
+  std::ofstream out(path);
+  out << std::setprecision(7) << std::fixed;
+  auto const & carModel = routing::CarModel::AllLimitsInstance();
+  size_t numFeatures = 0;
+  feature::ForEachFeature(mwmPath, [&](FeatureType & ft, uint32_t const fid)
+  {
+    feature::TypesHolder const types(ft);
+    if (!carModel.IsRoad(types))
+      return;
+
+    char const * cls = nullptr;
+    switch (ftypes::GetHighwayClass(types))
+    {
+    case ftypes::HighwayClass::Trunk: cls = "trunk"; break;
+    case ftypes::HighwayClass::Primary: cls = "primary"; break;
+    case ftypes::HighwayClass::Secondary: cls = "secondary"; break;
+    default: return;
+    }
+
+    ft.ParseGeometry(FeatureType::BEST_GEOMETRY);
+    std::string ref = ft.GetRef();
+    std::replace(ref.begin(), ref.end(), '\t', ' ');
+    std::replace(ref.begin(), ref.end(), '\n', ' ');
+    out << fid << '\t' << (carModel.IsOneWay(types) ? 1 : 0) << '\t' << cls << '\t'
+        << (ftypes::IsLinkChecker::Instance()(types) ? 1 : 0) << '\t' << ref << '\t';
+    for (size_t i = 0; i < ft.GetPointsCount(); ++i)
+    {
+      auto const ll = mercator::ToLatLon(ft.GetPoint(i));
+      out << (i == 0 ? "" : ";") << ll.m_lat << ',' << ll.m_lon;
+    }
+    out << '\n';
+    ++numFeatures;
+  });
+  out.close();
+  if (!out)
+  {
+    std::cerr << "Cannot write " << path << std::endl;
+    return false;
+  }
+  std::cout << path << ": " << numFeatures << " roads" << std::endl;
+  return true;
+}
+
 bool WriteFile(std::string const & path, std::vector<uint8_t> const & data)
 {
   try
@@ -126,9 +179,9 @@ int main(int argc, char ** argv)
   gflags::SetUsageMessage("Writes traffic data files for a map file. See docs/TRAFFIC.md.");
   gflags::ParseCommandLineFlags(&argc, &argv, true);
 
-  if (FLAGS_mwm.empty() || FLAGS_out.empty())
+  if (FLAGS_mwm.empty() || (FLAGS_out.empty() && FLAGS_dump_roads.empty()))
   {
-    std::cerr << "Both --mwm and --out are required." << std::endl;
+    std::cerr << "--mwm and one of --out and --dump_roads are required." << std::endl;
     return 1;
   }
 
@@ -166,6 +219,8 @@ int main(int argc, char ** argv)
   try
   {
     classificator::Load();
+    if (!FLAGS_dump_roads.empty())
+      return DumpRoads(FLAGS_mwm, FLAGS_dump_roads) ? 0 : 1;
     if (version == 0)
       version = version::ReadVersionDate(GetPlatform().GetReader(FLAGS_mwm, "f"));
     ExtractSegments(FLAGS_mwm, keys, ends);

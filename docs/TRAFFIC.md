@@ -97,6 +97,10 @@ requests it.
 One region on the screen for an hour is 60 requests of this size at most; with an `ETag` an unchanged
 file is not sent again.
 
+## Traffic server
+
+[TRAFFIC_SERVER.md](TRAFFIC_SERVER.md) describes the tools that make these files from an open traffic feed.
+
 ## Trying it without a traffic server
 
 `traffic_tool` writes the traffic file for a map file:
@@ -115,6 +119,7 @@ python3 -m http.server 8000 --directory /tmp/traffic
   with an end inside the circle gets the group; later entries win.
 - `--major_roads <group>` sets a group for all motorways and trunk roads.
 - `--map_version` overrides the version in the output path.
+- `--dump_roads <file>` writes the major roads of the map file instead, for the traffic server.
 
 Then point the app at the server with the [debug commands](DEBUG_COMMANDS.md#traffic), entered in the search field:
 
