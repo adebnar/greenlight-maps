@@ -1,9 +1,11 @@
 """Turns the speeds of a traffic feed into the traffic files the app downloads."""
 
+import logging
 import os
 import statistics
 import tempfile
-from typing import Dict, List, Optional, Tuple
+import time
+from typing import Callable, Dict, List, Optional, Tuple
 
 from traffic_server import matcher
 from traffic_server import traffic_format as tf
@@ -13,9 +15,21 @@ _THRESHOLDS = ((8, tf.G0), (16, tf.G1), (33, tf.G2), (58, tf.G3), (83, tf.G4))
 
 MATCH_SUFFIX = ".match.json"
 TRAFFIC_SUFFIX = ".traffic"
+# Touched by every cycle that left all files as they should be. The traffic files cannot tell a monitor
+# that the publisher is alive: one that did not change keeps its time.
+HEARTBEAT_FILE = ".heartbeat"
+_TMP_PREFIX = ".tmp-"
+
+# The clock of the feed may be this much ahead of ours. A time stamp further in the future is a mistake,
+# and accepting it would make every sample after it look old.
+MAX_AHEAD_S = 120
+
+log = logging.getLogger(__name__)
 
 # (map version, region name) -> the road segments of the stations.
 Regions = Dict[Tuple[int, str], Dict[str, matcher.Station]]
+# The time stamp of the feed and the speed in mph by station.
+Sample = Tuple[int, Dict[str, float]]
 
 
 def speed_group(speed_mph: float, limit_mph: float) -> Optional[int]:
@@ -55,14 +69,6 @@ class Smoother:
         return {station: statistics.median(values) for station, values in by_station.items()}
 
 
-def current_speeds(smoother: Smoother, now: int, max_age_s: int) -> Dict[str, float]:
-    """No speeds at all if the feed has stopped: old traffic is worse than no traffic."""
-    latest = smoother.latest
-    if latest is None or now - latest > max_age_s:
-        return {}
-    return smoother.speeds(latest)
-
-
 def build_runs(matching: Dict[str, matcher.Station], speeds: Dict[str, float]) -> List[tf.Run]:
     runs = []
     for station_id, station in matching.items():
@@ -89,33 +95,177 @@ def load_regions(match_dir: str) -> Regions:
     return regions
 
 
-def publish(regions: Regions, speeds: Dict[str, float], out_dir: str) -> int:
-    """Writes <out_dir>/<map version>/<Region>.traffic. Returns the number of files that changed.
+def _write_file(path: str, data: bytes, out_dir: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            if f.read() == data:
+                return False
+    except FileNotFoundError:
+        pass
+    # The temporary file is outside of what the web server serves by name.
+    fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=_TMP_PREFIX)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return True
+
+
+def write_files(regions: Regions, speeds: Dict[str, float], out_dir: str) -> Tuple[int, int]:
+    """Writes <out_dir>/<map version>/<Region>.traffic. Returns the numbers of files that changed and that failed.
 
     A file is replaced in one step, so a web server never sends half of it, and a file that
     did not change is left alone, so the web server keeps answering "not modified".
     """
-    changed = 0
+    changed = failed = 0
     for (version, region), matching in regions.items():
-        data = tf.encode(build_runs(matching, speeds))
-        version_dir = os.path.join(out_dir, str(version))
-        os.makedirs(version_dir, exist_ok=True)
-        path = os.path.join(version_dir, region + TRAFFIC_SUFFIX)
+        # A region that cannot be written must not keep the others from being written.
         try:
-            with open(path, "rb") as f:
-                if f.read() == data:
-                    continue
-        except FileNotFoundError:
+            data = tf.encode(build_runs(matching, speeds))
+            version_dir = os.path.join(out_dir, str(version))
+            os.makedirs(version_dir, exist_ok=True)
+            changed += _write_file(os.path.join(version_dir, region + TRAFFIC_SUFFIX), data, out_dir)
+        except Exception as e:
+            failed += 1
+            log.error("Cannot publish %d/%s: %s", version, region, e, exc_info=not isinstance(e, (OSError, ValueError)))
+    return changed, failed
+
+
+def publish(regions: Regions, speeds: Dict[str, float], out_dir: str) -> int:
+    """write_files() for those who only want the number of files that changed."""
+    return write_files(regions, speeds, out_dir)[0]
+
+
+def remove_leftovers(out_dir: str) -> None:
+    """Removes the temporary files of a publisher that was killed while it wrote."""
+    try:
+        names = os.listdir(out_dir)
+    except FileNotFoundError:
+        return
+    for name in names:
+        if name.startswith(_TMP_PREFIX):
+            try:
+                os.unlink(os.path.join(out_dir, name))
+            except OSError as e:
+                log.warning("Cannot remove %s: %s", name, e)
+
+
+def _touch(path: str) -> None:
+    try:
+        with open(path, "ab"):
             pass
-        # The temporary file is outside of what the web server serves by name.
-        fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=".tmp-")
+        os.utime(path)
+    except OSError as e:
+        log.error("Cannot touch %s: %s", path, e)
+
+
+class Publisher:
+    """Asks the feed for a sample and writes the traffic files, cycle after cycle.
+
+    Whether the feed has stopped is judged by when a sample with a new time stamp last arrived, on
+    the monotonic clock. Neither the clock of the feed nor that of this machine has to be right for that.
+    """
+
+    def __init__(
+        self,
+        regions: Regions,
+        out_dir: str,
+        read: Callable[[], Optional[Sample]],
+        window_s: int,
+        max_age_s: int,
+        clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
+    ):
+        """|read| returns a sample, or None if the feed has nothing new, or raises."""
+        self._regions = regions
+        self._out_dir = out_dir
+        self._read = read
+        self._max_age_s = max_age_s
+        self._clock = clock
+        self._monotonic = monotonic
+        self._smoother = Smoother(window_s)
+        # Until the first sample, the start stands for it: a feed that never answers is stale too.
+        self._news_at = monotonic()
+        self._stale = False
+        self._behind = False
+
+    def _accept(self, timestamp: int, speeds: Dict[str, float]) -> None:
+        latest = self._smoother.latest
+        now = self._clock()
+        if latest is not None and timestamp == latest:
+            # The same sample again, from a server without ETag.
+            return
+        if latest is not None and timestamp < latest:
+            log.warning("Sample ignored: its time stamp is %d s older than that of the last one", latest - timestamp)
+            return
+        if timestamp > now + MAX_AHEAD_S:
+            log.warning("Sample ignored: its time stamp is %d s ahead of the clock of this machine", timestamp - now)
+            return
+        self._smoother.add(timestamp, speeds)
+        self._news_at = self._monotonic()
+        log.info("Sample of %sZ: %d stations with a speed", time.strftime("%H:%M:%S", time.gmtime(timestamp)), len(speeds))
+
+        # Published all the same: the sample is new to us. But someone should look at the clocks.
+        behind = now - timestamp > self._max_age_s
+        if behind and not self._behind:
+            log.warning(
+                "The time stamp of the feed is %d s behind the clock of this machine: "
+                "the feed sends an old sample, or one of the two clocks is wrong",
+                now - timestamp,
+            )
+        self._behind = behind
+
+    def _speeds(self) -> Dict[str, float]:
+        """No speeds at all if the feed has stopped: old traffic is worse than no traffic."""
+        latest = self._smoother.latest
+        stale = self._monotonic() - self._news_at > self._max_age_s
+        if stale and not self._stale:
+            log.warning("No new sample from the feed for more than %d s: publishing no traffic", self._max_age_s)
+        elif self._stale and not stale:
+            log.info("The feed is back")
+        self._stale = stale
+        return {} if stale or latest is None else self._smoother.speeds(latest)
+
+    def cycle(self) -> None:
         try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, path)
-        except BaseException:
-            os.unlink(tmp)
-            raise
-        changed += 1
-    return changed
+            sample = self._read()
+            if sample is not None:
+                timestamp, speeds = sample
+                self._accept(timestamp, speeds)
+        except (OSError, ValueError) as e:
+            # The last samples stay in use until they are too old.
+            log.warning("No new sample: %s", e)
+        except Exception:
+            # Not a reason to skip the writing below: it is what empties the files of a feed that stopped.
+            log.exception("No new sample")
+
+        speeds = self._speeds()
+        changed, failed = write_files(self._regions, speeds, self._out_dir)
+        log.info("%d stations with a speed, %d of %d files changed", len(speeds), changed, len(self._regions))
+        if not failed:
+            _touch(os.path.join(self._out_dir, HEARTBEAT_FILE))
+
+    def clear(self) -> None:
+        """Writes "no traffic" for every region."""
+        changed, failed = write_files(self._regions, {}, self._out_dir)
+        log.info("No traffic: %d of %d files changed, %d failed", changed, len(self._regions), failed)
+
+    def run(self, interval_s: float, sleep: Callable[[float], None] = time.sleep) -> None:
+        """A cycle every |interval_s| seconds. Does not return: only a signal ends it, as an exception.
+
+        Whatever ends it, the files say "no traffic" afterwards: nobody would replace the last jam.
+        """
+        try:
+            while True:
+                started = self._monotonic()
+                try:
+                    self.cycle()
+                except Exception:
+                    log.exception("The cycle failed")
+                sleep(max(1.0, interval_s - (self._monotonic() - started)))
+        finally:
+            self.clear()

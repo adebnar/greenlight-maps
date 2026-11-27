@@ -43,12 +43,45 @@ are detector stations. A road segment of the map belongs to a corridor if
 - it is not a ramp, and its class is trunk, primary or secondary,
 - its ref has the number of the corridor's route (`I-35W` and `I 35W`); a corridor without a route
   number, a named street, accepts any road,
-- its middle is within 40 m of the line through the corridor's nodes,
+- its middle is within 80 m of the line through the corridor's nodes, or within 40 m for a corridor
+  without a number,
 - it runs in the direction of the corridor, within 30°. This tells the two carriageways of a
   freeway apart, and picks the direction of a two-way road.
 
 The segment then takes the speed of the nearest station along the corridor, up to 3 km away.
 Nodes more than 5 km apart are not connected.
+
+The line through the nodes is not the road. Half of the nodes are more than 275 m apart and some
+2 km, so in a curve the road leaves the line; that is what the 80 m are for (at 150 m roads of other
+corridors come in). Where that is not enough, the segments of a feature that lie between two
+segments of the same corridor go to that corridor too, placed along it as they lie along the road.
+
+The number alone is not the road:
+
+- `I-35W CD`, `T.H.77 CD 2` are collector/distributor roads beside the road of that number. Such a
+  corridor needs the number in the ref as well, and gets only what the corridor of the main road
+  leaves. On the map these roads are ramps or have no ref, so today their stations (10 in
+  Minneapolis) have no segments.
+- `I-394 Rev` is the reversible express lanes. The map marks them (`I 394 EXPR;US:I:Express/394`);
+  such a road goes to a `Rev` corridor or to none, never to the main road, whose speed is another.
+  The lanes are one two-way road on the map: the eastbound corridor has its eastbound direction and
+  the westbound one the other.
+- The network is not compared: MnDOT calls US 10 `T.H.10`, and T.H.62 continues as County Road 62
+  (`CR 62;62`) for its last 200 m, where it still has nodes.
+- A corridor whose road has another number on the map needs an entry in `Params.aliases`. There is
+  one, checked on the map: I-394 west of I-494 is `US 12` only. A road with the corridor's own
+  number goes first. Do not add an alias to give a station at the end of a corridor a road: S210
+  (I-494 NB) and S587 (T.H.36 EB) sit on the ramps to I-94 and from I-35W.
+
+A station on an entrance or exit node (15 of them) is listed without segments: the node is on the
+ramp, and most of these have merge or exit detectors. A station id on two nodes is one station with
+the limit of the first; there is none today.
+
+`matcher.report()` gives the totals and, by corridor, the number of stations without segments. Keep
+it from one map version to the next: a corridor that appears in it or grows has lost its roads.
+Besides the above, stations stay without segments where they are outside the map, where several
+stations are closer together than a segment of the map is long, and where the node is not on the
+road (S1270 and S1271 of U.S.12 are 400 m from it).
 
 ## Publishing
 
@@ -57,11 +90,43 @@ Nodes more than 5 km apart are not connected.
   `libs/traffic/speed_groups.cpp`.
 - A station without a speed (no vehicles, or a failed detector) publishes nothing for its segments.
 - If the feed stops, the last sample is published for five minutes and then the files say "no traffic".
+  The feed has stopped when no sample with a newer time stamp has arrived for that long, by the
+  monotonic clock of the machine: neither the feed's clock nor the machine's has to be right. A
+  sample older than the last one, or more than two minutes ahead of the machine's clock, is ignored
+  with a warning.
+- A failure of the feed or of one region's file is logged and does not stop the others or the loop.
+- When `publish` ends (SIGTERM, Ctrl-C, or a crash it can still react to), it writes "no traffic"
+  for every region, so that the last jam does not stay on the web server.
+- With `--once`, one sample is published whatever its age; if it cannot be read, the files are left
+  alone and the exit code is 1.
 - A file that did not change is not rewritten, so the web server keeps answering `304 Not Modified`.
   Files are replaced in one step.
 
-For Minneapolis (map version 261110) the matching covers 1,735 stations and 21,624 road segments,
+For Minneapolis (map version 261110) the matching covers 1,745 stations and 22,678 road segments,
 and the published file is about 4.7 KB.
+
+## Running it as a service
+
+`publish` survives the failures of the feed, but not `kill -9`, a reboot or a full disk, and then
+the files it wrote last stay on the web server. Run it under a supervisor that restarts it, and
+watch the heartbeat:
+
+```ini
+[Service]
+WorkingDirectory=/srv/traffic/tools/python
+ExecStart=/usr/bin/python3 -m traffic_server publish --match /srv/traffic/match --out /srv/traffic/www
+Restart=always
+RestartSec=5
+```
+
+- Every cycle that left all files as they should be touches `<out>/.heartbeat`. The traffic files
+  cannot serve as a sign of life, because one that did not change keeps its time. A heartbeat older
+  than a few minutes means the publisher is dead or cannot write, and the traffic files should not
+  be served: alert on it, or let the monitor remove them.
+- A feed that is down does not stop the heartbeat. The files are right then ("no traffic" after
+  five minutes), and the log has the warning.
+- At start-up `publish` removes the `.tmp-*` files a killed publisher left in `<out>`, so run one
+  publisher per directory.
 
 ## Not there yet
 

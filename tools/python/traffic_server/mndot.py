@@ -6,6 +6,7 @@ https://data.dot.state.mn.us/iris_xml/
 """
 
 import calendar
+import datetime
 import math
 import xml.etree.ElementTree as ET
 from typing import BinaryIO, Dict, List, NamedTuple, Optional, Tuple
@@ -16,6 +17,8 @@ SAMPLES_FILE = "stat_sample.xml.gz"
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 _UTC_OFFSET_H = {"CST": -6, "CDT": -5}
+# A year outside of these is a broken time stamp, whatever else it says.
+_MIN_YEAR, _MAX_YEAR = 2000, 2199
 
 
 class Node(NamedTuple):
@@ -86,9 +89,12 @@ def parse_timestamp(s: str) -> int:
     try:
         _, month, day, clock, zone, year = s.split()
         h, m, sec = (int(x) for x in clock.split(":"))
-        utc = calendar.timegm((int(year), _MONTHS.index(month) + 1, int(day), h, m, sec))
-        return utc - _UTC_OFFSET_H[zone] * 3600
-    except (ValueError, KeyError) as e:
+        if not _MIN_YEAR <= int(year) <= _MAX_YEAR:
+            raise ValueError(f"year {year}")
+        # datetime checks the ranges; calendar.timegm alone takes day 99 for a day of a later month.
+        t = datetime.datetime(int(year), _MONTHS.index(month) + 1, int(day), h, m, sec)
+        return calendar.timegm(t.timetuple()) - _UTC_OFFSET_H[zone] * 3600
+    except (ValueError, KeyError, OverflowError) as e:
         raise ValueError(f"Not a time stamp of the feed: {s!r}") from e
 
 

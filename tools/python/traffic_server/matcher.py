@@ -43,17 +43,58 @@ class Params(NamedTuple):
     max_reach_m: float = 3000.0
     # The nodes that lie on the road itself. Entrances and exits are placed on the ramps.
     shape_node_types: Tuple[str, ...] = ("Station", "Intersection")
+    # The line through the nodes cuts the curves of the road: half of the nodes are more than 275 m apart, some 2 km.
+    # A road whose ref has the number of the corridor is the right road, so it may be this far from the line.
+    # At 150 m other roads with the number come in, the far end of an interchange for one.
+    max_dist_numbered_m: float = 80.0
+    # (number of a corridor, other numbers its road has on the map). Only what was checked on the map:
+    # I-394 west of I-494 is `US 12` alone there, with twelve stations.
+    aliases: Tuple[Tuple[str, Tuple[str, ...]], ...] = (("394", ("12",)),)
+    # The size of the cells of the search grid. It changes the speed, not the result.
+    cell_m: float = 250.0
+
+
+_ROUTE = re.compile(r"(?:I-|U\.S\.|T\.H\.|C\.S\.A\.H\.|C\.R\.)\s*(\d+[A-Z]?)(\s+\S.*)?")
+
+
+# What a corridor is to the road of its number.
+MAIN = "main"
+# A road beside it, of the same number: 'I-35W CD', a collector/distributor road.
+SIDE = "side"
+# Its express lanes, a side road that the map tells apart: 'I-394 Rev', the reversible lanes.
+EXPRESS = "express"
+
+
+def parse_route(route: str) -> Tuple[Optional[str], str]:
+    """The number of a route and what the corridor is to the road of that number.
+
+    'I-35W' -> ('35W', MAIN), 'T.H.62' -> ('62', MAIN), 'Bassett Dr' -> (None, MAIN),
+    'I-35W CD' -> ('35W', SIDE), 'T.H.77 CD 2' -> ('77', SIDE), 'I-394 Rev' -> ('394', EXPRESS).
+    """
+    m = _ROUTE.fullmatch(route.strip())
+    if not m:
+        return None, MAIN
+    suffix = m.group(2)
+    return m.group(1), MAIN if suffix is None else EXPRESS if suffix.split()[0] == "Rev" else SIDE
 
 
 def route_number(route: str) -> Optional[str]:
-    """'I-35W' -> '35W', 'T.H.62' -> '62', 'Bassett Dr' -> None."""
-    m = re.fullmatch(r"(?:I-|U\.S\.|T\.H\.|C\.S\.A\.H\.|C\.R\.)\s*(\d+[A-Z]?)", route.strip())
-    return m.group(1) if m else None
+    """'I-35W' -> '35W', 'T.H.62' -> '62', 'I-394 Rev' -> '394', 'Bassett Dr' -> None."""
+    return parse_route(route)[0]
 
 
 def ref_numbers(ref: str) -> Set[str]:
-    """The route numbers in the ref of a road of the map: 'I 94;US:US/52' -> {'94', '52'}."""
+    """The route numbers in the ref of a road of the map: 'I 94;US:US/52' -> {'94', '52'}.
+
+    The network is left out on purpose. MnDOT calls US 10 'T.H.10', and T.H.62 goes on as County Road 62
+    (`CR 62;62`) for its last 200 m, with nodes on it. Other roads with the same number are not near the corridor.
+    """
     return set(re.findall(r"\b\d+[A-Z]?\b", ref))
+
+
+def is_express(ref: str) -> bool:
+    """Whether the road is the express lanes of its route: 'I 394 EXPR;US:I:Express/394'."""
+    return re.search(r"\bEXPR\b|:Express/", ref) is not None
 
 
 def load_roads(f: TextIO) -> List[Road]:
@@ -77,6 +118,8 @@ class _Piece(NamedTuple):
     """A stretch of a corridor without gaps, in metres."""
 
     number: Optional[str]
+    # MAIN, SIDE or EXPRESS.
+    kind: str
     xy: List[Tuple[float, float]]
     # The distance from the first point to every point.
     dist: List[float]
@@ -88,15 +131,19 @@ def _pieces(corridors: Iterable[mndot.Corridor], params: Params, to_xy) -> Tuple
     pieces = []
     result = {}
     for c in corridors:
-        number = route_number(c.route)
+        number, kind = parse_route(c.route)
         piece = None
         for n in c.nodes:
+            if n.station_id and n.active:
+                # A station on an entrance or an exit measures the ramp; it is listed, without roads.
+                # An id on several nodes is one station, with the limit of the first node.
+                result.setdefault(n.station_id, Station(n.limit_mph, []))
             if n.node_type not in params.shape_node_types:
                 continue
             xy = to_xy(n.lat, n.lon)
             gap = math.dist(piece.xy[-1], xy) if piece else 0.0
             if piece is None or gap > params.max_gap_m:
-                piece = _Piece(number, [], [], [])
+                piece = _Piece(number, kind, [], [], [])
                 pieces.append(piece)
                 gap = 0.0
             if piece.xy and gap == 0.0:
@@ -107,12 +154,53 @@ def _pieces(corridors: Iterable[mndot.Corridor], params: Params, to_xy) -> Tuple
                 piece.dist.append((piece.dist[-1] if piece.dist else 0.0) + gap)
             if n.station_id and n.active:
                 piece.stations.append((piece.dist[-1], n.station_id))
-                result[n.station_id] = Station(n.limit_mph, [])
     return pieces, result
 
 
+def _fit(piece: _Piece, numbers: Set[str], express: bool, aliases: Dict[str, Tuple[str, ...]]) -> Optional[int]:
+    """How well a road with these numbers in its ref suits the corridor: 0 is best, None is not at all."""
+    if express:
+        # Express lanes have the number of the main road but not its speed, nor that of another road beside it.
+        return 0 if piece.kind == EXPRESS and piece.number in numbers else None
+    if piece.kind != MAIN:
+        # A road beside the main road has the number of the main road, on the map too.
+        return 0 if piece.number in numbers else None
+    if piece.number is None or piece.number in numbers:
+        return 0
+    # Its own number goes first: I-394 ends at I-94, which is `I 94;US 12` there.
+    return 1 if numbers.intersection(aliases.get(piece.number, ())) else None
+
+
+# The segments of one direction of a feature that a corridor was found for: segment -> (piece, distance along it).
+_Found = Dict[int, Tuple[int, float]]
+
+
+def _fill(found: _Found, middles: List[float], taken: Set[int], reverse: bool, max_len_m: float) -> _Found:
+    """The segments between two segments of the same piece that were not found themselves.
+
+    The line through the nodes is not the road: in a curve between distant nodes the road is too far from it,
+    or turns too much. What lies between two segments of the feature on the same corridor is on it as well,
+    as far along the corridor as it is along the road.
+    """
+    filled = {}
+    segments = sorted(found)
+    for a, b in zip(segments, segments[1:]):
+        (pa, sa), (pb, sb) = found[a], found[b]
+        length = middles[b] - middles[a]
+        # The corridor has to go the way of the road, or the two ends are not one stretch of it.
+        if b == a + 1 or pa != pb or length > max_len_m or (sa != sb and (sb < sa) != reverse):
+            continue
+        for idx in range(a + 1, b):
+            if idx not in taken:
+                filled[idx] = (pa, sa + (sb - sa) * (middles[idx] - middles[a]) / length)
+    return filled
+
+
 def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) -> Dict[str, Station]:
-    """Returns the road segments of every active station of |corridors|."""
+    """Returns the road segments of every active station of |corridors|.
+
+    No segment of a direction of a feature goes to two stations.
+    """
     lats = [n.lat for c in corridors for n in c.nodes]
     if not lats:
         return {}
@@ -122,41 +210,56 @@ def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) ->
         return lon * kx, lat * _M_PER_DEG
 
     pieces, result = _pieces(corridors, params, to_xy)
+    aliases = dict(params.aliases)
 
-    cell = 250.0
+    cell = params.cell_m
+    reach = max(params.max_dist_m, params.max_dist_numbered_m)
     grid = defaultdict(list)
     for pi, piece in enumerate(pieces):
         for si in range(len(piece.xy) - 1):
             (x0, y0), (x1, y1) = piece.xy[si], piece.xy[si + 1]
-            for cx in range(int((min(x0, x1) - params.max_dist_m) // cell), int((max(x0, x1) + params.max_dist_m) // cell) + 1):
-                for cy in range(int((min(y0, y1) - params.max_dist_m) // cell), int((max(y0, y1) + params.max_dist_m) // cell) + 1):
+            for cx in range(int((min(x0, x1) - reach) // cell), int((max(x0, x1) + reach) // cell) + 1):
+                for cy in range(int((min(y0, y1) - reach) // cell), int((max(y0, y1) + reach) // cell) + 1):
                     grid[(cx, cy)].append((pi, si))
 
     min_cos = math.cos(math.radians(params.max_angle_deg))
     matched = defaultdict(list)
+    seen = set()
     for road in roads:
-        if road.link or len(road.points) < 2:
+        if road.link or len(road.points) < 2 or road.fid in seen:
             continue
+        seen.add(road.fid)
         numbers = ref_numbers(road.ref)
+        express = is_express(road.ref)
+        fits = {}
         xy = [to_xy(lat, lon) for lat, lon in road.points]
+        # The distance along the road to the middle of every segment.
+        middles = []
+        travelled = 0.0
+        # By direction of the segment (forward, reverse) and by corridor of the main road or of a road beside it.
+        found = {(reverse, side): {} for reverse in (False, True) for side in (False, True)}
         for idx in range(len(xy) - 1):
             (ax, ay), (bx, by) = xy[idx], xy[idx + 1]
             length = math.hypot(bx - ax, by - ay)
+            middles.append(travelled + length / 2)
+            travelled += length
             if length == 0.0:
                 continue
             mx, my = (ax + bx) / 2, (ay + by) / 2
-            # The best corridor for the forward and for the reverse direction of the segment.
-            best = {False: None, True: None}
+            best = {}
             for pi, si in grid.get((int(mx // cell), int(my // cell)), ()):
                 piece = pieces[pi]
-                if piece.number is not None and piece.number not in numbers:
+                if pi not in fits:
+                    fits[pi] = _fit(piece, numbers, express, aliases)
+                fit = fits[pi]
+                if fit is None:
                     continue
                 (x0, y0), (x1, y1) = piece.xy[si], piece.xy[si + 1]
                 dx, dy = x1 - x0, y1 - y0
                 plen = math.hypot(dx, dy)
                 t = max(0.0, min(1.0, ((mx - x0) * dx + (my - y0) * dy) / (plen * plen)))
                 d = math.hypot(mx - (x0 + t * dx), my - (y0 + t * dy))
-                if d > params.max_dist_m:
+                if d > (params.max_dist_m if piece.number is None else params.max_dist_numbered_m):
                     continue
                 cos = ((bx - ax) * dx + (by - ay) * dy) / (length * plen)
                 if abs(cos) < min_cos:
@@ -164,15 +267,25 @@ def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) ->
                 reverse = cos < 0
                 if reverse and road.oneway:
                     continue
-                if best[reverse] is None or d < best[reverse][0]:
-                    best[reverse] = (d, pi, piece.dist[si] + t * plen)
-            for reverse, found in best.items():
-                if found is None:
-                    continue
-                _, pi, s = found
-                near = min(pieces[pi].stations, key=lambda st: abs(st[0] - s), default=None)
-                if near is not None and abs(near[0] - s) <= params.max_reach_m:
-                    matched[near[1]].append((road.fid, reverse, idx))
+                # The best fit, then the nearest. The rest only makes the choice independent of the order.
+                rank = (fit, d, pi, si)
+                key = (reverse, piece.kind != MAIN)
+                if key not in best or rank < best[key][0]:
+                    best[key] = (rank, piece.dist[si] + t * plen)
+            for key, (rank, s) in best.items():
+                found[key][idx] = (rank[2], s)
+
+        for reverse in (False, True):
+            # The main road first, with its holes: what a side road corridor may take is what is left.
+            taken = set()
+            for side in (False, True):
+                direct = {idx: at for idx, at in found[(reverse, side)].items() if idx not in taken}
+                for part in (direct, _fill(direct, middles, taken, reverse, params.max_gap_m)):
+                    taken.update(part)
+                    for idx, (pi, s) in part.items():
+                        near = min(pieces[pi].stations, key=lambda st: abs(st[0] - s), default=None)
+                        if near is not None and abs(near[0] - s) <= params.max_reach_m:
+                            matched[near[1]].append((road.fid, reverse, idx))
 
     for station_id, segments in matched.items():
         runs = result[station_id].runs
@@ -182,6 +295,43 @@ def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) ->
             else:
                 runs.append((fid, idx, 1, reverse))
     return result
+
+
+_REPORT_MAX_IDS = 5
+
+
+def report(corridors: Iterable[mndot.Corridor], matching: Dict[str, Station]) -> str:
+    """What to compare after a new map or a new configuration: the totals, and the stations without roads by corridor.
+
+    Corridors whose stations all have roads are left out. Stations outside the map are counted: they stay the same.
+    """
+    with_roads = sum(1 for st in matching.values() if st.runs)
+    segments = sum(count for st in matching.values() for _, _, count, _ in st.runs)
+    lines = [f"{len(matching)} stations, {with_roads} with road segments, {segments} road segments"]
+
+    nodes_of = defaultdict(int)
+    stations = defaultdict(list)
+    for c in corridors:
+        for n in c.nodes:
+            if n.station_id in matching:
+                nodes_of[n.station_id] += 1
+                if n.station_id not in stations[(c.route, c.direction)]:
+                    stations[(c.route, c.direction)].append(n.station_id)
+    repeated = sorted(sid for sid, count in nodes_of.items() if count > 1)
+    if repeated:
+        lines.append(f"Station ids on more than one node: {', '.join(repeated)}")
+
+    without = []
+    for (route, direction), ids in stations.items():
+        empty = [sid for sid in ids if not matching[sid].runs]
+        if empty:
+            # A few are named, to be looked up; a long list is a stretch outside the map.
+            names = f" ({', '.join(empty)})" if len(empty) <= _REPORT_MAX_IDS else ""
+            without.append(f"  {route} {direction}: {len(empty)} of {len(ids)}{names}")
+    if without:
+        lines.append("Stations without road segments:")
+        lines.extend(without)
+    return "\n".join(lines)
 
 
 def to_json(matching: Dict[str, Station]) -> str:

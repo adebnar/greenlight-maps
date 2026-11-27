@@ -8,14 +8,17 @@ See docs/TRAFFIC_SERVER.md.
 
 import argparse
 import gzip
+import http.client
 import io
 import logging
 import os
+import signal
 import sys
 import time
 import urllib.error
 import urllib.request
-from typing import Optional, Tuple
+import zlib
+from typing import Callable, Optional, Tuple
 
 from traffic_server import matcher, mndot, publisher
 
@@ -23,13 +26,16 @@ from traffic_server import matcher, mndot, publisher
 USER_AGENT = "traffic-server/1"
 TIMEOUT_S = 20
 # The feed is a few hundred kilobytes; anything much larger is not the feed.
-MAX_DOWNLOAD = 64 << 20
+MAX_DOWNLOAD = 8 << 20
 
 log = logging.getLogger("traffic_server")
 
 
 def _read(source: str, etag: Optional[str] = None) -> Tuple[Optional[bytes], Optional[str]]:
-    """Reads a file or an http(s) URL. Returns (None, etag) if the URL has not changed since |etag|."""
+    """Reads a file or an http(s) URL. Returns (None, etag) if the URL has not changed since |etag|.
+
+    Raises OSError if the source cannot be read and ValueError if it is not what it should be.
+    """
     if not source.startswith(("http://", "https://")):
         with open(source, "rb") as f:
             data = f.read()
@@ -45,14 +51,39 @@ def _read(source: str, etag: Optional[str] = None) -> Tuple[Optional[bytes], Opt
             if e.code == 304:
                 return None, etag
             raise
+        except http.client.HTTPException as e:
+            # A connection that broke in the middle, or a server that does not speak HTTP: not OSErrors by themselves.
+            raise OSError(f"{source}: {type(e).__name__}: {e}") from e
         if len(data) > MAX_DOWNLOAD:
             raise ValueError(f"{source} is larger than {MAX_DOWNLOAD} bytes")
     if data[:2] == b"\x1f\x8b":
-        with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
-            data = f.read(MAX_DOWNLOAD + 1)
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+                data = f.read(MAX_DOWNLOAD + 1)
+        except (EOFError, zlib.error) as e:
+            # A download that ended early. (gzip.BadGzipFile is an OSError already.)
+            raise ValueError(f"{source} is not a complete gzip file: {e}") from e
         if len(data) > MAX_DOWNLOAD:
             raise ValueError(f"{source} unpacks to more than {MAX_DOWNLOAD} bytes")
     return data, etag
+
+
+def sample_reader(source: str) -> Callable[[], Optional[publisher.Sample]]:
+    """The function that reads the next sample; it returns None if the feed has not changed."""
+    etag: Optional[str] = None
+
+    def read() -> Optional[publisher.Sample]:
+        nonlocal etag
+        data, new_etag = _read(source, etag)
+        if data is None:
+            return None
+        timestamp, _, speeds = mndot.parse_samples(io.BytesIO(data))
+        # Only now: with the ETag of a body that could not be read, the server would answer
+        # "not modified" until the feed changes, and we would never ask for that body again.
+        etag = new_etag
+        return timestamp, speeds
+
+    return read
 
 
 def cmd_match(args) -> int:
@@ -62,15 +93,38 @@ def cmd_match(args) -> int:
         roads = matcher.load_roads(f)
     matching = matcher.match(corridors, roads, matcher.Params())
 
-    with_roads = sum(1 for s in matching.values() if s.runs)
-    segments = sum(count for s in matching.values() for _, _, count, _ in s.runs)
-    print(f"{len(roads)} roads, {len(corridors)} corridors, {len(matching)} active stations")
-    print(f"{with_roads} stations matched to {segments} road segments")
+    print(f"{len(roads)} roads, {len(corridors)} corridors")
+    print(matcher.report(corridors, matching))
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(matcher.to_json(matching))
     return 0
+
+
+def _publish_once(regions: publisher.Regions, read: Callable[[], Optional[publisher.Sample]], out_dir: str) -> int:
+    """Publishes one sample as it is, whatever its age. Without a sample the files stay as they are."""
+    try:
+        sample = read()
+    except (OSError, ValueError) as e:
+        log.error("No sample: %s", e)
+        return 1
+    if sample is None:
+        log.error("No sample")
+        return 1
+    timestamp, speeds = sample
+    log.info("Sample of %sZ: %d stations with a speed", time.strftime("%H:%M:%S", time.gmtime(timestamp)), len(speeds))
+    changed, failed = publisher.write_files(regions, speeds, out_dir)
+    log.info("%d of %d files changed", changed, len(regions))
+    return 1 if failed else 0
+
+
+def _stop(signum, frame) -> None:
+    # Only the first signal: a second one must not interrupt the writing of the "no traffic" files.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Being told to stop is not a failure; Ctrl-C ends with the code a shell expects.
+    raise SystemExit(0 if signum == signal.SIGTERM else 128 + signum)
 
 
 def cmd_publish(args) -> int:
@@ -80,32 +134,16 @@ def cmd_publish(args) -> int:
         return 1
     log.info("Publishing %d regions: %s", len(regions), ", ".join(f"{v}/{r}" for v, r in regions))
 
-    smoother = publisher.Smoother(args.window)
-    etag = None
-    while True:
-        started = time.time()
-        try:
-            data, etag = _read(args.samples, etag)
-            if data is not None:
-                timestamp, _, speeds = mndot.parse_samples(io.BytesIO(data))
-                smoother.add(timestamp, speeds)
-                log.info("Sample of %s: %d stations with a speed", time.strftime("%H:%M:%S", time.gmtime(timestamp)) + "Z", len(speeds))
-        except (OSError, ValueError) as e:
-            # The last samples stay in use until they are too old.
-            log.warning("No new sample: %s", e)
+    publisher.remove_leftovers(args.out)
+    read = sample_reader(args.samples)
+    if args.once:
+        return _publish_once(regions, read, args.out)
 
-        speeds = publisher.current_speeds(smoother, int(time.time()) if not args.once else (smoother.latest or 0), args.max_age)
-        try:
-            changed = publisher.publish(regions, speeds, args.out)
-            log.info("%d stations with a speed, %d of %d files changed", len(speeds), changed, len(regions))
-        except (OSError, ValueError) as e:
-            log.error("Cannot publish: %s", e)
-            if args.once:
-                return 1
-
-        if args.once:
-            return 0
-        time.sleep(max(1.0, args.interval - (time.time() - started)))
+    # As exceptions in the loop, so that it leaves "no traffic" behind. See Publisher.run().
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    publisher.Publisher(regions, args.out, read, args.window, args.max_age).run(args.interval)
+    return 0
 
 
 def main() -> int:

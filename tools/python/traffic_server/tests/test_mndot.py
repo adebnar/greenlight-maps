@@ -63,6 +63,29 @@ class MndotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mndot.parse_timestamp("Mon Jul 6 08:00:00 PST 2026")
 
+    def test_timestamp_out_of_range(self):
+        # calendar.timegm takes day 99 for a day of a later month, and fails with OverflowError for a huge year.
+        for s in (
+            "Fri Nov 99 13:04:30 CST 2026",
+            "Fri Nov 0 13:04:30 CST 2026",
+            "Fri Feb 30 13:04:30 CST 2026",
+            "Fri Nov 27 25:04:30 CST 2026",
+            "Fri Nov 27 13:60:30 CST 2026",
+            "Fri Nov 27 13:04:61 CST 2026",
+            "Fri Nov 27 -1:04:30 CST 2026",
+            "Fri Nov 27 13:04:30 CST 99999999999999999999",
+            "Fri Nov 27 13:04:30 CST 292277026596",
+            "Fri Nov 27 13:04:30 CST 9999",
+            "Fri Nov 27 13:04:30 CST 1",
+            "Fri Nov 27 13:04:30 CST -2026",
+            "Fri Nov 27 13:04:30 CST",
+            "",
+        ):
+            with self.subTest(s), self.assertRaises(ValueError):
+                mndot.parse_timestamp(s)
+        with self.assertRaises(ValueError):
+            mndot.parse_samples(io.BytesIO(SAMPLES.replace(b"Nov 27", b"Nov 99")))
+
     def test_not_a_feed(self):
         with self.assertRaises(ValueError):
             mndot.parse_samples(io.BytesIO(b"<html>Service unavailable</html>"))

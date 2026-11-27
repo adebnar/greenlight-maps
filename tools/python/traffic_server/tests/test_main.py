@@ -1,0 +1,213 @@
+import argparse
+import gzip
+import http.client
+import io
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+from unittest import mock
+
+from traffic_server import __main__ as main
+from traffic_server import matcher, mndot
+from traffic_server import traffic_format as tf
+
+TOOLS_PYTHON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+URL = "https://feed.invalid/stat_sample.xml.gz"
+MATCHING = {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}
+JAM = [tf.Run(10, 0, 2, False, tf.G2)]
+
+
+def samples_xml(timestamp: float, speeds) -> bytes:
+    t = time.gmtime(timestamp - 6 * 3600)
+    stamp = "Fri %s %d %02d:%02d:%02d CST %d" % (mndot._MONTHS[t.tm_mon - 1], t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, t.tm_year)
+    rows = "".join(f"<sample sensor='{k}' speed='{v}'/>" for k, v in speeds.items())
+    return f"<traffic_sample time_stamp='{stamp}' period='30'>{rows}</traffic_sample>".encode()
+
+
+class FakeResponse:
+    def __init__(self, body=b"", error=None, etag=None):
+        self._body, self._error = body, error
+        self.headers = {"ETag": etag} if etag else {}
+
+    def read(self, amount=-1):
+        if self._error:
+            raise self._error
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def urlopen(result):
+    """Stands for urllib.request.urlopen: no test touches the network."""
+    return mock.patch.object(main.urllib.request, "urlopen", side_effect=result if isinstance(result, Exception) else [result])
+
+
+class ReadTest(unittest.TestCase):
+    def test_download(self):
+        with urlopen(FakeResponse(gzip.compress(b"<x/>"), etag='"1"')) as opened:
+            self.assertEqual(main._read(URL, '"0"'), (b"<x/>", '"1"'))
+        self.assertEqual(opened.call_args[0][0].get_header("If-none-match"), '"0"')
+
+    def test_not_modified(self):
+        with urlopen(urllib.error.HTTPError(URL, 304, "Not Modified", {}, None)):
+            self.assertEqual(main._read(URL, '"0"'), (None, '"0"'))
+
+    def test_broken_connection_is_an_oserror(self):
+        # None of these is an OSError in http.client, and each of them is an everyday failure of a feed.
+        for error in (
+            http.client.IncompleteRead(b"half"),
+            http.client.BadStatusLine("garbage"),
+            http.client.LineTooLong("header line"),
+            http.client.HTTPException("anything else"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                with urlopen(FakeResponse(error=error)), self.assertRaises(OSError):
+                    main._read(URL)
+                with urlopen(error), self.assertRaises(OSError):
+                    main._read(URL)
+
+    def test_truncated_gzip_is_a_valueerror(self):
+        packed = gzip.compress(b"<traffic_sample>" + os.urandom(4096))
+        with urlopen(FakeResponse(packed[: len(packed) // 2])), self.assertRaises(ValueError):
+            main._read(URL)
+
+    def test_corrupt_gzip_is_a_valueerror(self):
+        packed = bytearray(gzip.compress(b"<traffic_sample>" * 500))
+        packed[10:20] = b"\xff" * 10
+        with urlopen(FakeResponse(bytes(packed))), self.assertRaises((ValueError, OSError)):
+            main._read(URL)
+
+    def test_truncated_gzip_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.xml.gz")
+            with open(path, "wb") as f:
+                f.write(gzip.compress(os.urandom(4096))[:1000])
+            with self.assertRaises(ValueError):
+                main._read(path)
+
+    def test_too_large(self):
+        # The feed is a few hundred kilobytes.
+        self.assertEqual(main.MAX_DOWNLOAD, 8 << 20)
+        with mock.patch.object(main, "MAX_DOWNLOAD", 100):
+            with urlopen(FakeResponse(b"x" * 101)), self.assertRaises(ValueError):
+                main._read(URL)
+            with urlopen(FakeResponse(gzip.compress(b"x" * 101))), self.assertRaises(ValueError):
+                main._read(URL)
+
+
+class SampleReaderTest(unittest.TestCase):
+    def test_etag_is_adopted_only_after_the_body_parsed(self):
+        good = samples_xml(1795806270, {"S1": 59})
+        answers = [(b"<html>Bad gateway</html>", '"bad"'), (good, '"good"'), (None, '"good"')]
+        with mock.patch.object(main, "_read", side_effect=answers) as read:
+            reader = main.sample_reader(URL)
+            with self.assertRaises(ValueError):
+                reader()
+            self.assertEqual(reader(), (1795806270, {"S1": 59.0}))
+            self.assertIsNone(reader())
+        # The ETag of the unreadable body is not sent: the server would answer "not modified" for ever.
+        self.assertEqual([c[0] for c in read.call_args_list], [(URL, None), (URL, None), (URL, '"good"')])
+
+
+def publish_args(match, out, samples, once=True, interval=30):
+    return argparse.Namespace(match=match, out=out, samples=samples, interval=interval, window=90, max_age=300, once=once)
+
+
+class PublishCommandTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.match = os.path.join(tmp.name, "match")
+        self.out = os.path.join(tmp.name, "www")
+        self.samples = os.path.join(tmp.name, "stat_sample.xml")
+        os.makedirs(os.path.join(self.match, "261110"))
+        with open(os.path.join(self.match, "261110", "R.match.json"), "w") as f:
+            f.write(matcher.to_json(MATCHING))
+        self.write_samples(samples_xml(time.time() - 30, {"S1": 15}))
+
+    def write_samples(self, data: bytes):
+        with open(self.samples, "wb") as f:
+            f.write(data)
+
+    def published(self):
+        with open(os.path.join(self.out, "261110", "R.traffic"), "rb") as f:
+            return tf.decode(f.read())
+
+    def once(self) -> int:
+        with self.assertLogs("traffic_server", "INFO"):
+            return main.cmd_publish(publish_args(self.match, self.out, self.samples))
+
+    def test_once(self):
+        self.assertEqual(self.once(), 0)
+        self.assertEqual(self.published(), JAM)
+
+    def test_once_publishes_an_old_file(self):
+        # --once is for trying things out with a saved sample.
+        self.write_samples(samples_xml(1795806270 - 10 * 365 * 86400, {"S1": 15}))
+        self.assertEqual(self.once(), 0)
+        self.assertEqual(self.published(), JAM)
+
+    def test_once_leaves_the_files_alone_when_the_feed_fails(self):
+        self.assertEqual(self.once(), 0)
+        for bad in (b"<html>Service unavailable</html>", gzip.compress(os.urandom(4096))[:1000]):
+            with self.subTest(bad=bad[:8]):
+                self.write_samples(bad)
+                self.assertEqual(self.once(), 1)
+                self.assertEqual(self.published(), JAM)
+        os.unlink(self.samples)
+        self.assertEqual(self.once(), 1)
+        self.assertEqual(self.published(), JAM)
+
+    def test_once_fails_when_a_file_cannot_be_written(self):
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, "261110"), "w"):
+            pass
+        self.assertEqual(self.once(), 1)
+
+    def test_leftover_temporary_files_are_removed_at_start(self):
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, ".tmp-abc123"), "w"):
+            pass
+        self.assertEqual(self.once(), 0)
+        self.assertNotIn(".tmp-abc123", os.listdir(self.out))
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_signal_leaves_no_traffic_behind(self):
+        for signum, code in ((signal.SIGTERM, 0), (signal.SIGINT, 130)):
+            with self.subTest(signal=signum):
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "traffic_server", "publish", "--match", self.match, "--out", self.out]
+                    + ["--samples", self.samples, "--interval", "1"],
+                    cwd=TOOLS_PYTHON,
+                    stderr=subprocess.DEVNULL,
+                )
+                try:
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        try:
+                            if self.published() == JAM:
+                                break
+                        except FileNotFoundError:
+                            pass
+                        time.sleep(0.05)
+                    self.assertEqual(self.published(), JAM)
+                    proc.send_signal(signum)
+                    self.assertEqual(proc.wait(timeout=20), code)
+                finally:
+                    proc.kill()
+                    proc.wait()
+                # Without the publisher the jam would stay on the web server for ever.
+                self.assertEqual(self.published(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
