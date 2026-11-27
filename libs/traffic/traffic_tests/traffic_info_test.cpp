@@ -291,6 +291,12 @@ UNIT_TEST(TrafficInfo_MalformedRunsThrow)
   // The run ends after the last segment index a feature can have (32767).
   TEST(throws({v, 1, 5, 0xFF, 0xFF, 0x01, 1, 0x11}), ());
   TEST(throws({v, 1, 5, 0, 0x80, 0x80, 0x02, 0x11}), ());
+  // The first segment is after the last one a feature can have, by one and by a lot.
+  TEST(throws({v, 1, 5, 0x80, 0x80, 0x02, 0, 0x11}), ());
+  TEST(throws({v, 1, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0, 0x11}), ());
+  TEST(throws({v, 1, 5, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x11}), ());
+  // What was read before is kept when the new data is bad.
+  TEST_EQUAL(out.size(), 3, ());
   // The feature id does not fit 32 bits: one id of 2^32, and two ids that add up to it.
   TEST(throws({v, 1, 0x80, 0x80, 0x80, 0x80, 0x10, 0, 0, 0x11}), ());
   TEST(throws({v, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, 0, 0x11, 1, 0, 0, 0x11}), ());
@@ -309,6 +315,17 @@ UNIT_TEST(TrafficInfo_TooManyValuesThrow)
 
   TrafficInfo::SegmentValues out;
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated(raw), out); }), ());
+
+  // Exactly as many segments as are accepted, and one more.
+  TEST_EQUAL(32 * 32768, TrafficInfo::kMaxSegmentsCount, ());
+  std::vector<uint8_t> full = {TrafficInfo::kLatestValuesVersion, 32};
+  for (int i = 0; i < 32; ++i)
+    full.insert(full.end(), {1, 0, 0xFF, 0xFF, 0x01, 0x02});
+  TrafficInfo::DeserializeTrafficValues(Deflated(full), out);
+  TEST_EQUAL(out.size(), TrafficInfo::kMaxSegmentsCount, ());
+  full[1] = 33;
+  full.insert(full.end(), {1, 0, 0, 0x02});
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated(full), out); }), ());
 
   // A lot of zeros compress to almost nothing, and are not traffic either.
   std::vector<uint8_t> bomb(64 << 20, 0);

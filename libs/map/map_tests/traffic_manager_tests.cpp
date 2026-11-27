@@ -44,4 +44,25 @@ UNIT_TEST(TrafficManager_DropsDataAfterLongNetworkLoss)
   TEST(TrafficManager::ShouldDropData(A::Unknown, minutes(6)), ());
   TEST(TrafficManager::ShouldDropData(A::Unknown, minutes(30)), ());
 }
+
+// A file that says "no traffic" must remove the jams that were shown before it,
+// and "not modified" must not: an empty answer is not the same as an unchanged one.
+UNIT_TEST(TrafficManager_NewEmptyDataClearsTraffic)
+{
+  using Action = TrafficManager::ResponseAction;
+  TEST_EQUAL(TrafficManager::ActionForResponse(true /* isNewData */, true /* hasTraffic */, true /* isLoaded */),
+             Action::Update, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(true, false, true), Action::Clear, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(true, false, false), Action::Clear, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(false, false, true), Action::Keep, ());
+}
+
+// "Not modified" for a region whose traffic is not there any more (it was switched off and on
+// while the request was on its way) must not be taken for traffic.
+UNIT_TEST(TrafficManager_NotModifiedWithoutDataIsRequestedAgain)
+{
+  using Action = TrafficManager::ResponseAction;
+  TEST_EQUAL(TrafficManager::ActionForResponse(false /* isNewData */, false /* hasTraffic */, false /* isLoaded */),
+             Action::RequestAgain, ());
+}
 }  // namespace traffic_manager_tests

@@ -36,31 +36,6 @@ namespace traffic
 {
 namespace
 {
-bool ReadRemoteFile(std::string const & url, std::vector<uint8_t> & contents, int & errorCode)
-{
-  platform::HttpClient request(url);
-  if (!request.RunHttpRequest())
-  {
-    errorCode = request.ErrorCode();
-    LOG(LINFO, ("Couldn't run traffic request", url, ". Error:", errorCode));
-    return false;
-  }
-
-  errorCode = request.ErrorCode();
-
-  std::string const & result = request.ServerResponse();
-  contents.resize(result.size());
-  memcpy(contents.data(), result.data(), result.size());
-
-  if (errorCode != 200)
-  {
-    LOG(LINFO, ("Traffic request", url, "failed. HTTP Error:", errorCode));
-    return false;
-  }
-
-  return true;
-}
-
 char const kETag[] = "etag";
 
 // A run of traffic values ends with a byte of flags.
@@ -217,10 +192,12 @@ bool TrafficInfo::ReceiveTrafficData(std::string & etag)
   }
 
   SegmentValues values;
+  m_isNewData = false;
   switch (ReceiveTrafficValues(etag, values))
   {
   case ServerDataStatus::New:
     UpdateTrafficData(values);
+    m_isNewData = true;
     return true;
   case ServerDataStatus::NotChanged: return true;
   case ServerDataStatus::NotFound:
@@ -592,8 +569,8 @@ TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & et
   // Update ETag for this MWM.
   auto const & headers = request.GetHeaders();
   auto const it = headers.find(kETag);
-  if (it != headers.end())
-    etag = it->second;
+  // The tag of an earlier answer does not describe this one.
+  etag = it != headers.end() ? it->second : std::string();
 
   m_availability = Availability::IsAvailable;
   return ServerDataStatus::New;

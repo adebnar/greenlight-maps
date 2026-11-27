@@ -359,8 +359,17 @@ void TrafficManager::OnTrafficRequestFailed(traffic::TrafficInfo && info)
   UpdateState();
 }
 
+// static
+TrafficManager::ResponseAction TrafficManager::ActionForResponse(bool isNewData, bool hasTraffic, bool isLoaded)
+{
+  if (!isNewData)
+    return isLoaded ? ResponseAction::Keep : ResponseAction::RequestAgain;
+  return hasTraffic ? ResponseAction::Update : ResponseAction::Clear;
+}
+
 void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
 {
+  ResponseAction action;
   {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -368,18 +377,30 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
     if (it == m_mwmCache.end())
       return;
 
-    it->second.m_isLoaded = true;
-    it->second.m_lastResponseTime = steady_clock::now();
+    action = ActionForResponse(info.IsNewData(), !info.GetColoring().empty(), it->second.m_isLoaded);
+
     it->second.m_isWaitingForResponse = false;
     it->second.m_failedRequestsCount = 0;
     it->second.m_lastAvailability = info.GetAvailability();
 
-    if (!info.GetColoring().empty())
+    if (action == ResponseAction::RequestAgain)
+    {
+      // Without the tag the next regular request gets the data.
+      m_trafficETags.erase(info.GetMwmId());
+    }
+    else
+    {
+      it->second.m_isLoaded = true;
+      it->second.m_lastResponseTime = steady_clock::now();
+    }
+
+    if (action == ResponseAction::Update || action == ResponseAction::Clear)
     {
       // Update cache.
       size_t constexpr kElementSize = sizeof(traffic::TrafficInfo::RoadSegmentId) + sizeof(traffic::SpeedGroup);
       size_t const dataSize = info.GetColoring().size() * kElementSize;
-      m_currentCacheSizeBytes += (dataSize - it->second.m_dataSize);
+      ASSERT_GREATER_OR_EQUAL(m_currentCacheSizeBytes, it->second.m_dataSize, ());
+      m_currentCacheSizeBytes = m_currentCacheSizeBytes - it->second.m_dataSize + dataSize;
       it->second.m_dataSize = dataSize;
       ShrinkCacheToAllowableSize();
     }
@@ -387,12 +408,18 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
     UpdateState();
   }
 
-  if (!info.GetColoring().empty())
+  if (action == ResponseAction::Update)
   {
     m_drapeEngine.SafeCall(&df::DrapeEngine::UpdateTraffic, static_cast<traffic::TrafficInfo const &>(info));
 
     // Update traffic colors for routing.
     m_observer.OnTrafficInfoAdded(std::move(info));
+  }
+  else if (action == ResponseAction::Clear)
+  {
+    m_drapeEngine.SafeCall(&df::DrapeEngine::ClearTrafficCache, info.GetMwmId());
+    GetPlatform().RunTask(Platform::Thread::Gui,
+                          [this, mwmId = info.GetMwmId()]() { m_observer.OnTrafficInfoRemoved(mwmId); });
   }
 }
 
@@ -577,6 +604,18 @@ void TrafficManager::SetSimplifiedColorScheme(bool simplified)
 {
   m_hasSimplifiedColorScheme = simplified;
   m_drapeEngine.SafeCall(&df::DrapeEngine::SetSimplifiedTrafficColors, simplified);
+}
+
+std::string DebugPrint(TrafficManager::ResponseAction action)
+{
+  switch (action)
+  {
+  case TrafficManager::ResponseAction::Update: return "Update";
+  case TrafficManager::ResponseAction::Clear: return "Clear";
+  case TrafficManager::ResponseAction::Keep: return "Keep";
+  case TrafficManager::ResponseAction::RequestAgain: return "RequestAgain";
+  }
+  UNREACHABLE();
 }
 
 std::string DebugPrint(TrafficManager::TrafficState state)

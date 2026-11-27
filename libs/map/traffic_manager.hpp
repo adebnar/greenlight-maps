@@ -79,6 +79,20 @@ public:
   static bool ShouldDropData(traffic::TrafficInfo::Availability availability,
                              std::chrono::steady_clock::duration timeSinceLastResponse);
 
+  // What to do with the answer to a traffic request that did not fail.
+  enum class ResponseAction
+  {
+    // Show the traffic of the answer and use it for routing.
+    Update,
+    // The answer says that there is no traffic: remove what was shown before.
+    Clear,
+    // The traffic has not changed since the last answer.
+    Keep,
+    // "Not changed", but the traffic it refers to is not there any more: ask for the data itself.
+    RequestAgain
+  };
+  static ResponseAction ActionForResponse(bool isNewData, bool hasTraffic, bool isLoaded);
+
   void UpdateViewport(ScreenBase const & screen);
   void UpdateMyPosition(MyPosition const & myPosition);
 
@@ -195,3 +209,4 @@ private:
 };
 
 extern std::string DebugPrint(TrafficManager::TrafficState state);
+std::string DebugPrint(TrafficManager::ResponseAction action);

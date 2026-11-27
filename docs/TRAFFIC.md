@@ -72,7 +72,8 @@ stretch of consecutive segments of one feature in one direction with one value:
 | Number of segments minus one | varuint |
 | Flags | one byte: bits 0–2 the speed group, bit 3 the provenance (0 official, 1 crowd), bit 4 the direction (0 forward, 1 reverse), bits 5–7 zero |
 
-Runs are ordered by feature id. If a segment is in two runs, the later one counts.
+A varuint is a number in groups of 7 bits, lowest first, one group per byte; the highest bit of a byte
+says that another byte follows. Runs are ordered by feature id. If a segment is in two runs, the later one counts.
 
 The file comes from the network, so the decoder rejects anything that is not a complete file of this
 version, and a file with traffic for more than 2^20 segments.

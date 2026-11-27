@@ -140,6 +140,9 @@ public:
   MwmSet::MwmId const & GetMwmId() const { return m_mwmId; }
   Coloring const & GetColoring() const { return m_coloring; }
   Availability GetAvailability() const { return m_availability; }
+  // Returns true if the last ReceiveTrafficData() brought the traffic from the server,
+  // false if the server answered that it has not changed.
+  bool IsNewData() const { return m_isNewData; }
 
   // Extracts RoadSegmentIds from mwm and stores them in a sorted order.
   static void ExtractTrafficKeys(std::string const & mwmPath, std::vector<RoadSegmentId> & result);
@@ -150,9 +153,8 @@ public:
                                TrafficInfo::Coloring const & knownColors, TrafficInfo::Coloring & result);
 
   // Serializes the keys of the coloring map to |result|.
-  // The keys are road segments ids which do not change during
-  // an mwm's lifetime so there's no point in downloading them every time.
-  // todo(@m) Document the format.
+  // The keys are the ids of all road segments of an mwm. Only the generator writes them
+  // (into the mwm); the app does not need them to read traffic values.
   static void SerializeTrafficKeys(std::vector<RoadSegmentId> const & keys, std::vector<uint8_t> & result);
 
   // Throws Reader::Exception if |data| is not a complete set of keys of the latest version.
@@ -201,6 +203,7 @@ private:
 
   MwmSet::MwmId m_mwmId;
   Availability m_availability = Availability::Unknown;
+  bool m_isNewData = false;
   int64_t m_currentDataVersion = 0;
 };
 
