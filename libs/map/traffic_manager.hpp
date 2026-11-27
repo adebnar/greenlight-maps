@@ -70,6 +70,9 @@ public:
   void SetEnabled(bool enabled);
   bool IsEnabled() const;
 
+  // Returns true if traffic data should be requested in |state|.
+  static bool ShouldRequestData(TrafficState state, bool isPaused);
+
   void UpdateViewport(ScreenBase const & screen);
   void UpdateMyPosition(MyPosition const & myPosition);
 
@@ -100,7 +103,8 @@ private:
     std::chrono::time_point<std::chrono::steady_clock> m_lastRequestTime;
     std::chrono::time_point<std::chrono::steady_clock> m_lastResponseTime;
 
-    int m_retriesCount;
+    // The number of the requests in a row that failed without an answer from the server.
+    int m_failedRequestsCount;
     bool m_isWaitingForResponse;
 
     traffic::TrafficInfo::Availability m_lastAvailability;
@@ -130,8 +134,6 @@ private:
 
   void UpdateState();
   void ChangeState(TrafficState newState);
-
-  bool IsInvalidState() const;
 
   void UniteActiveMwms(std::set<MwmSet::MwmId> & activeMwms) const;
 

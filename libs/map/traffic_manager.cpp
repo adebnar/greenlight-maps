@@ -14,14 +14,12 @@ namespace
 auto constexpr kUpdateInterval = minutes(1);
 auto constexpr kOutdatedDataTimeout = minutes(5) + kUpdateInterval;
 auto constexpr kNetworkErrorTimeout = minutes(20);
-
-auto constexpr kMaxRetriesCount = 5;
 }  // namespace
 
 TrafficManager::CacheEntry::CacheEntry()
   : m_isLoaded(false)
   , m_dataSize(0)
-  , m_retriesCount(0)
+  , m_failedRequestsCount(0)
   , m_isWaitingForResponse(false)
   , m_lastAvailability(traffic::TrafficInfo::Availability::Unknown)
 {}
@@ -31,7 +29,7 @@ TrafficManager::CacheEntry::CacheEntry(time_point<steady_clock> const & requestT
   , m_dataSize(0)
   , m_lastActiveTime(requestTime)
   , m_lastRequestTime(requestTime)
-  , m_retriesCount(0)
+  , m_failedRequestsCount(0)
   , m_isWaitingForResponse(true)
   , m_lastAvailability(traffic::TrafficInfo::Availability::Unknown)
 {}
@@ -201,7 +199,7 @@ void TrafficManager::UpdateMyPosition(MyPosition const & myPosition)
   double const kSquareSideM = 5000.0;
   m_currentPosition = {myPosition, true /* initialized */};
 
-  if (!IsEnabled() || IsInvalidState() || m_isPaused)
+  if (!ShouldRequestData(m_state, m_isPaused))
     return;
 
   m2::RectD const rect = mercator::RectByCenterXYAndSizeInMeters(myPosition.m_position, kSquareSideM / 2.0);
@@ -215,7 +213,7 @@ void TrafficManager::UpdateViewport(ScreenBase const & screen)
 {
   m_currentModelView = {screen, true /* initialized */};
 
-  if (!IsEnabled() || IsInvalidState() || m_isPaused)
+  if (!ShouldRequestData(m_state, m_isPaused))
     return;
 
   if (df::GetZoomLevel(screen.GetScale()) < df::kRoadClass0ZoomLevel)
@@ -313,7 +311,7 @@ void TrafficManager::RequestTrafficData(MwmSet::MwmId const & mwmId, bool force)
 
 void TrafficManager::RequestTrafficData()
 {
-  if ((m_activeDrapeMwms.empty() && m_activeRoutingMwms.empty()) || !IsEnabled() || IsInvalidState() || m_isPaused)
+  if ((m_activeDrapeMwms.empty() && m_activeRoutingMwms.empty()) || !ShouldRequestData(m_state, m_isPaused))
     return;
 
   ForEachActiveMwm([this](MwmSet::MwmId const & mwmId)
@@ -335,20 +333,10 @@ void TrafficManager::OnTrafficRequestFailed(traffic::TrafficInfo && info)
   it->second.m_isWaitingForResponse = false;
   it->second.m_lastAvailability = info.GetAvailability();
 
-  if (info.GetAvailability() == traffic::TrafficInfo::Availability::Unknown && !it->second.m_isLoaded)
-  {
-    if (m_activeDrapeMwms.find(info.GetMwmId()) != m_activeDrapeMwms.cend() ||
-        m_activeRoutingMwms.find(info.GetMwmId()) != m_activeRoutingMwms.cend())
-    {
-      if (it->second.m_retriesCount < kMaxRetriesCount)
-        RequestTrafficData(info.GetMwmId(), true /* force */);
-      ++it->second.m_retriesCount;
-    }
-    else
-    {
-      it->second.m_retriesCount = 0;
-    }
-  }
+  // The request is repeated with the next regular update, so that a server or a network
+  // that is down is asked once per update interval and is noticed when it is back.
+  if (info.GetAvailability() == traffic::TrafficInfo::Availability::Unknown)
+    ++it->second.m_failedRequestsCount;
 
   UpdateState();
 }
@@ -365,6 +353,7 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
     it->second.m_isLoaded = true;
     it->second.m_lastResponseTime = steady_clock::now();
     it->second.m_isWaitingForResponse = false;
+    it->second.m_failedRequestsCount = 0;
     it->second.m_lastAvailability = info.GetAvailability();
 
     if (!info.GetColoring().empty())
@@ -446,14 +435,15 @@ bool TrafficManager::IsEnabled() const
   return m_state != TrafficState::Disabled;
 }
 
-bool TrafficManager::IsInvalidState() const
+// static
+bool TrafficManager::ShouldRequestData(TrafficState state, bool isPaused)
 {
-  return m_state == TrafficState::NetworkError;
+  return state != TrafficState::Disabled && !isPaused;
 }
 
 void TrafficManager::UpdateState()
 {
-  if (!IsEnabled() || IsInvalidState())
+  if (!IsEnabled())
     return;
 
   auto const currentTime = steady_clock::now();
@@ -486,7 +476,7 @@ void TrafficManager::UpdateState()
         if (timeSinceLastResponse > maxPassedTime)
           maxPassedTime = timeSinceLastResponse;
       }
-      else if (it->second.m_retriesCount >= kMaxRetriesCount)
+      else if (it->second.m_failedRequestsCount > 0)
       {
         networkError = true;
       }
