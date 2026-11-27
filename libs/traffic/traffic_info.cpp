@@ -63,6 +63,14 @@ char const kETag[] = "etag";
 
 // The speed group takes the lower 3 bits of a traffic value, the provenance takes the upper one.
 uint8_t constexpr kBitsPerValue = 4;
+// The keys of a large region take tens of megabytes, so only a few maps are kept.
+size_t constexpr kKeysCacheCapacity = 4;
+
+TrafficKeysCache & GetKeysCache()
+{
+  static TrafficKeysCache cache(kKeysCacheCapacity);
+  return cache;
+}
 }  // namespace
 
 std::string GetBaseUrl()
@@ -75,6 +83,9 @@ std::string GetBaseUrl()
 
 void SetBaseUrl(std::string const & url)
 {
+  // Another server may have keys of another build of the same map.
+  GetKeysCache().Clear();
+
   if (url.empty())
     settings::Delete(kBaseUrlSettingsKey);
   else
@@ -114,7 +125,9 @@ TrafficInfo::TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion
       LOG(LINFO, ("Reading keys for", mwmId, "from section"));
       try
       {
-        DeserializeTrafficKeys(buf, m_keys);
+        std::vector<RoadSegmentId> keys;
+        DeserializeTrafficKeys(buf, keys);
+        m_keys = std::make_shared<std::vector<RoadSegmentId> const>(std::move(keys));
       }
       catch (Reader::Exception const & e)
       {
@@ -174,7 +187,7 @@ TrafficInfo TrafficInfo::BuildForTesting(Coloring && coloring)
 
 void TrafficInfo::SetTrafficKeysForTesting(std::vector<RoadSegmentId> const & keys)
 {
-  m_keys = keys;
+  m_keys = std::make_shared<std::vector<RoadSegmentId> const>(keys);
   m_availability = Availability::IsAvailable;
 }
 
@@ -474,6 +487,12 @@ bool TrafficInfo::ReceiveTrafficKeys()
   if (!info)
     return false;
 
+  if (auto cached = GetKeysCache().Get(info->GetCountryName(), info->GetVersion()))
+  {
+    m_keys = std::move(cached);
+    return true;
+  }
+
   std::string const url = MakeRemoteURL(GetBaseUrl(), info->GetCountryName(), info->GetVersion());
 
   if (url.empty())
@@ -500,7 +519,8 @@ bool TrafficInfo::ReceiveTrafficKeys()
                 "Version:", info->GetVersion()));
     return false;
   }
-  m_keys.swap(keys);
+  m_keys = std::make_shared<std::vector<RoadSegmentId> const>(std::move(keys));
+  GetKeysCache().Put(info->GetCountryName(), info->GetVersion(), m_keys);
   return true;
 }
 
@@ -553,21 +573,23 @@ bool TrafficInfo::UpdateTrafficData(std::vector<TrafficValue> const & values)
   m_coloring.clear();
   m_crowdSourced.clear();
 
-  if (m_keys.size() != values.size())
+  size_t const numKeys = m_keys ? m_keys->size() : 0;
+  if (numKeys != values.size())
   {
-    LOG(LWARNING, ("The number of received traffic values does not correspond to the number of keys:", m_keys.size(),
+    LOG(LWARNING, ("The number of received traffic values does not correspond to the number of keys:", numKeys,
                    "keys", values.size(), "values."));
     m_availability = Availability::NoData;
     return false;
   }
 
-  for (size_t i = 0; i < m_keys.size(); ++i)
+  auto const & keys = *m_keys;
+  for (size_t i = 0; i < numKeys; ++i)
   {
     if (values[i].m_group == SpeedGroup::Unknown)
       continue;
-    m_coloring.emplace(m_keys[i], values[i].m_group);
+    m_coloring.emplace(keys[i], values[i].m_group);
     if (values[i].m_provenance == Provenance::Crowd)
-      m_crowdSourced.insert(m_keys[i]);
+      m_crowdSourced.insert(keys[i]);
   }
 
   return true;
@@ -615,6 +637,41 @@ std::string DebugPrint(TrafficInfo::Availability availability)
   }
   UNREACHABLE();
 }
+// TrafficKeysCache -----------------------------------------------------------------------------
+TrafficKeysCache::TrafficKeysCache(size_t capacity) : m_capacity(capacity)
+{
+  CHECK_GREATER(capacity, 0, ());
+}
+
+TrafficKeysCache::Keys TrafficKeysCache::Get(std::string const & countryName, int64_t version)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  for (auto it = m_entries.begin(); it != m_entries.end(); ++it)
+  {
+    if (it->m_version == version && it->m_countryName == countryName)
+    {
+      m_entries.splice(m_entries.begin(), m_entries, it);
+      return m_entries.front().m_keys;
+    }
+  }
+  return nullptr;
+}
+
+void TrafficKeysCache::Put(std::string const & countryName, int64_t version, Keys keys)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  m_entries.remove_if([&](Entry const & e) { return e.m_version == version && e.m_countryName == countryName; });
+  m_entries.push_front({countryName, version, std::move(keys)});
+  if (m_entries.size() > m_capacity)
+    m_entries.pop_back();
+}
+
+void TrafficKeysCache::Clear()
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  m_entries.clear();
+}
+
 std::string DebugPrint(Provenance provenance)
 {
   switch (provenance)

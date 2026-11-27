@@ -5,7 +5,10 @@
 #include "indexer/mwm_set.hpp"
 
 #include <cstdint>
+#include <list>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -199,11 +202,40 @@ private:
   // and combined with the keys to form m_coloring.
   // *NOTE* The values must be received in the exact same order that the
   // keys are saved in.
-  std::vector<RoadSegmentId> m_keys;
+  std::shared_ptr<std::vector<RoadSegmentId> const> m_keys;
 
   MwmSet::MwmId m_mwmId;
   Availability m_availability = Availability::Unknown;
   int64_t m_currentDataVersion = 0;
+};
+
+// Keeps the traffic keys of the most recently used maps, so they are downloaded once per app run
+// and not with every traffic update. The keys of a map take about 8 bytes per road segment.
+// Thread-safe.
+class TrafficKeysCache
+{
+public:
+  using Keys = std::shared_ptr<std::vector<TrafficInfo::RoadSegmentId> const>;
+
+  explicit TrafficKeysCache(size_t capacity);
+
+  // Returns nullptr if there are no keys for the map.
+  Keys Get(std::string const & countryName, int64_t version);
+  void Put(std::string const & countryName, int64_t version, Keys keys);
+  void Clear();
+
+private:
+  struct Entry
+  {
+    std::string m_countryName;
+    int64_t m_version;
+    Keys m_keys;
+  };
+
+  size_t const m_capacity;
+  std::mutex m_mutex;
+  // The most recently used entry is the first one.
+  std::list<Entry> m_entries;
 };
 
 class TrafficObserver

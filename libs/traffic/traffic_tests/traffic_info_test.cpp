@@ -278,4 +278,29 @@ UNIT_TEST(TrafficInfo_404Bodies)
   TEST_EQUAL(TrafficInfo::AvailabilityFor404("261201", 261115, 261201), A::ExpiredData, ());
   TEST_EQUAL(TrafficInfo::AvailabilityFor404("261301", 261115, 261201), A::ExpiredApp, ());
 }
+
+UNIT_TEST(TrafficKeysCache_KeepsMostRecentlyUsed)
+{
+  using Keys = std::vector<TrafficInfo::RoadSegmentId>;
+  auto const make = [](uint32_t fid) { return std::make_shared<Keys const>(Keys{TrafficInfo::RoadSegmentId(fid, 0, 0)}); };
+
+  TrafficKeysCache cache(2 /* capacity */);
+  TEST(!cache.Get("A", 261110), ());
+
+  cache.Put("A", 261110, make(1));
+  cache.Put("B", 261110, make(2));
+  TEST_EQUAL(cache.Get("A", 261110)->front().GetFid(), 1, ());
+
+  // B is the least recently used entry now.
+  cache.Put("C", 261110, make(3));
+  TEST(!cache.Get("B", 261110), ());
+  TEST_EQUAL(cache.Get("A", 261110)->front().GetFid(), 1, ());
+  TEST_EQUAL(cache.Get("C", 261110)->front().GetFid(), 3, ());
+
+  // The keys of another version of the same region are different keys.
+  TEST(!cache.Get("A", 261201), ());
+
+  cache.Clear();
+  TEST(!cache.Get("A", 261110), ());
+}
 }  // namespace traffic
