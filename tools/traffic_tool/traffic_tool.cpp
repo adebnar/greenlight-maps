@@ -13,6 +13,7 @@
 #include "indexer/classificator_loader.hpp"
 #include "indexer/feature.hpp"
 #include "indexer/feature_processor.hpp"
+#include "indexer/ftypes_matcher.hpp"
 
 #include "platform/mwm_version.hpp"
 #include "platform/platform.hpp"
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,6 +44,9 @@ DEFINE_string(jams, "",
               "Semicolon-separated list of <lat>,<lon>,<radius_m>,<group>[,crowd]. <group> is one of "
               "G0 G1 G2 G3 G4 G5 TempBlock. Every road segment with an end inside the circle gets the group. "
               "Later entries win where circles overlap. Without jams no segment has traffic information.");
+DEFINE_string(major_roads, "",
+              "Speed group for all motorways and trunk roads of the map. It is applied before the jams. "
+              "It is meant for measuring the size of the files with a lot of traffic.");
 DEFINE_string(resources_path, "", "Path to the app resources (the data directory of the repository).");
 DEFINE_uint64(map_version, 0, "Map version to use in the output path. By default it is read from the map file.");
 
@@ -54,6 +59,8 @@ struct SegmentEnds
 {
   m2::PointD m_from;
   m2::PointD m_to;
+  // A motorway or a trunk road.
+  bool m_isMajorRoad = false;
 };
 
 // Collects the ends of the road segments in the order of the traffic keys of the map file.
@@ -71,12 +78,13 @@ void ExtractSegments(std::string const & mwmPath, std::vector<TrafficInfo::RoadS
     ft.ParseGeometry(FeatureType::BEST_GEOMETRY);
     auto const numPoints = static_cast<uint16_t>(ft.GetPointsCount());
     uint8_t const numDirs = carModel.IsOneWay(types) ? 1 : 2;
+    bool const isMajorRoad = ftypes::GetHighwayClass(types) == ftypes::HighwayClass::Trunk;
     for (uint16_t i = 0; i + 1 < numPoints; ++i)
     {
       for (uint8_t dir = 0; dir < numDirs; ++dir)
       {
         keys.emplace_back(fid, i, dir);
-        ends.push_back({ft.GetPoint(i), ft.GetPoint(i + 1)});
+        ends.push_back({ft.GetPoint(i), ft.GetPoint(i + 1), isMajorRoad});
       }
     }
   });
@@ -138,6 +146,19 @@ int main(int argc, char ** argv)
     jams.push_back(*jam);
   }
 
+  std::optional<traffic::SpeedGroup> majorRoadsGroup;
+  if (!FLAGS_major_roads.empty())
+  {
+    // The group is parsed as a jam at an arbitrary place.
+    auto const jam = traffic_tool::ParseJamSpec("0,0,1," + FLAGS_major_roads);
+    if (!jam)
+    {
+      std::cerr << "Bad group \"" << FLAGS_major_roads << "\" for --major_roads." << std::endl;
+      return 1;
+    }
+    majorRoadsGroup = jam->m_value.m_group;
+  }
+
   if (!FLAGS_resources_path.empty())
     GetPlatform().SetResourceDir(FLAGS_resources_path);
 
@@ -177,7 +198,21 @@ int main(int argc, char ** argv)
       ++marked[jamIdx];
     return inside;
   };
-  auto const values = traffic_tool::BuildValues(keys, isInside, jams);
+  auto values = traffic_tool::BuildValues(keys, isInside, jams);
+
+  if (majorRoadsGroup)
+  {
+    size_t numMajor = 0;
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+      if (!ends[i].m_isMajorRoad)
+        continue;
+      ++numMajor;
+      if (values[i].m_group == traffic::SpeedGroup::Unknown)
+        values[i].m_group = *majorRoadsGroup;
+    }
+    std::cout << "Major roads (" << DebugPrint(*majorRoadsGroup) << "): " << numMajor << " segments" << std::endl;
+  }
 
   std::string const region = base::FilenameWithoutExt(base::FileNameFromFullPath(FLAGS_mwm));
   std::string const dir = base::JoinPath(FLAGS_out, std::to_string(version));
