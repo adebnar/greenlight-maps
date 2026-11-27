@@ -28,6 +28,8 @@ inline constexpr std::string_view kBaseUrlSettingsKey = "TrafficBaseUrl";
 std::string GetBaseUrl();
 // Sets the runtime override of the traffic data URL. An empty |url| removes the override.
 void SetBaseUrl(std::string const & url);
+// Frees the traffic keys kept in memory. They are downloaded again when they are needed.
+void ClearKeysCache();
 
 // Where the information about a road segment comes from.
 enum class Provenance : uint8_t
@@ -53,6 +55,8 @@ class TrafficInfo
 public:
   static uint8_t const kLatestKeysVersion;
   static uint8_t const kLatestValuesVersion;
+  // No map has more road segments than this; anything above it is not traffic data.
+  static size_t constexpr kMaxKeysCount = size_t{1} << 25;
 
   enum class Availability
   {
@@ -177,6 +181,8 @@ private:
 
   friend void UnitTest_TrafficInfo_UpdateTrafficData();
   friend void UnitTest_TrafficInfo_CountMismatchIsNoData();
+  friend void UnitTest_TrafficInfo_ValuesWithoutKeysAreNoData();
+  friend void UnitTest_TrafficInfo_ETagIsKeptOnlyForUsedValues();
 
   // todo(@m) A temporary method. Remove it once the keys are added
   // to the generator and the data is regenerated.
@@ -189,6 +195,9 @@ private:
 
   // Updates the coloring and changes the availability status if needed.
   bool UpdateTrafficData(std::vector<TrafficValue> const & values);
+
+  // Applies |values| received with |newEtag|. |etag| is changed only if the values were applied.
+  bool CommitValues(std::vector<TrafficValue> const & values, std::string const & newEtag, std::string & etag);
 
   ServerDataStatus ProcessFailure(platform::HttpClient const & request, int64_t const mwmVersion);
 
@@ -222,6 +231,7 @@ public:
   // Returns nullptr if there are no keys for the map.
   Keys Get(std::string const & countryName, int64_t version);
   void Put(std::string const & countryName, int64_t version, Keys keys);
+  void Remove(std::string const & countryName, int64_t version);
   void Clear();
 
 private:

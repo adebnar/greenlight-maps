@@ -8,7 +8,12 @@
 
 #include "indexer/mwm_set.hpp"
 
+#include "coding/bit_streams.hpp"
+#include "coding/elias_coder.hpp"
 #include "coding/reader.hpp"
+#include "coding/varint.hpp"
+#include "coding/write_to_sink.hpp"
+#include "coding/writer.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -54,6 +59,25 @@ bool ThrowsReaderException(Fn && fn)
     return true;
   }
   return false;
+}
+
+// Writes traffic keys of |numFeatures| two-way features with |numSegs| segments each.
+std::vector<uint8_t> MakeKeysData(uint64_t numFeatures, uint64_t numSegs)
+{
+  std::vector<uint8_t> data;
+  MemWriter<std::vector<uint8_t>> writer(data);
+  WriteToSink(writer, TrafficInfo::kLatestKeysVersion);
+  WriteVarUint(writer, numFeatures);
+  {
+    BitWriter<decltype(writer)> bitWriter(writer);
+    for (uint64_t i = 0; i < numFeatures; ++i)
+      coding::GammaCoder::Encode(bitWriter, 2 /* fid difference of 1 */);
+    for (uint64_t i = 0; i < numFeatures; ++i)
+      coding::GammaCoder::Encode(bitWriter, numSegs + 1);
+    for (uint64_t i = 0; i < numFeatures; ++i)
+      bitWriter.Write(0 /* two-way */, 1);
+  }
+  return data;
 }
 }  // namespace
 
@@ -302,5 +326,78 @@ UNIT_TEST(TrafficKeysCache_KeepsMostRecentlyUsed)
 
   cache.Clear();
   TEST(!cache.Get("A", 261110), ());
+}
+
+UNIT_TEST(TrafficInfo_KeysOfReasonableSizeAreRead)
+{
+  std::vector<TrafficInfo::RoadSegmentId> keys;
+  TrafficInfo::DeserializeTrafficKeys(MakeKeysData(3 /* numFeatures */, 5 /* numSegs */), keys);
+  TEST_EQUAL(keys.size(), 3 * 5 * 2, ());
+  TEST_EQUAL(keys.back(), TrafficInfo::RoadSegmentId(3, 4, 1), ());
+}
+
+// A small file must not be able to make the app allocate gigabytes.
+UNIT_TEST(TrafficInfo_KeysDeclaringTooManySegmentsThrow)
+{
+  std::vector<TrafficInfo::RoadSegmentId> keys;
+  auto const data = MakeKeysData(1100 /* numFeatures */, 32768 /* numSegs */);
+  TEST_LESS(data.size(), 10000, ());
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys(data, keys); }), ());
+}
+
+UNIT_TEST(TrafficInfo_KeysWithBrokenCodesThrow)
+{
+  std::vector<TrafficInfo::RoadSegmentId> keys;
+  // One feature whose id is a gamma code with more leading zeros than any id can have.
+  std::vector<uint8_t> zeros = {TrafficInfo::kLatestKeysVersion, 0x01};
+  zeros.resize(zeros.size() + 16, 0x00);
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys(zeros, keys); }), ());
+
+  // The number of features is a varint that never ends.
+  std::vector<uint8_t> longVarint = {TrafficInfo::kLatestKeysVersion};
+  longVarint.resize(longVarint.size() + 12, 0xFF);
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys(longVarint, keys); }), ());
+}
+
+UNIT_TEST(TrafficInfo_TooManyValuesThrow)
+{
+  std::vector<uint8_t> data;
+  TrafficInfo::SerializeTrafficValues(std::vector<TrafficValue>(TrafficInfo::kMaxKeysCount + 2), data);
+  std::vector<TrafficValue> values;
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(data, values); }), ());
+}
+
+UNIT_TEST(TrafficInfo_ValuesWithoutKeysAreNoData)
+{
+  TrafficInfo info;
+  TEST(!info.UpdateTrafficData({}), ());
+  TEST_EQUAL(info.GetAvailability(), TrafficInfo::Availability::NoData, ());
+}
+
+// The ETag of a response is kept only if the response was used: a later
+// "not modified" answer must mean that the traffic on the map is still valid.
+UNIT_TEST(TrafficInfo_ETagIsKeptOnlyForUsedValues)
+{
+  TrafficInfo info;
+  info.SetTrafficKeysForTesting({TrafficInfo::RoadSegmentId(1, 0, 0), TrafficInfo::RoadSegmentId(1, 1, 0)});
+
+  std::string etag = "old";
+  TEST(!info.CommitValues(std::vector<TrafficValue>(3), "mismatched", etag), ());
+  TEST_EQUAL(etag, "old", ());
+
+  TEST(info.CommitValues(std::vector<TrafficValue>(2, {SpeedGroup::G1, Provenance::Official}), "new", etag), ());
+  TEST_EQUAL(etag, "new", ());
+}
+
+UNIT_TEST(TrafficKeysCache_Remove)
+{
+  using Keys = std::vector<TrafficInfo::RoadSegmentId>;
+  TrafficKeysCache cache(2 /* capacity */);
+  cache.Put("A", 261110, std::make_shared<Keys const>());
+  cache.Put("B", 261110, std::make_shared<Keys const>());
+  cache.Remove("A", 261110);
+  TEST(!cache.Get("A", 261110), ());
+  TEST(cache.Get("B", 261110), ());
+  cache.Remove("A", 261110);
 }
 }  // namespace traffic

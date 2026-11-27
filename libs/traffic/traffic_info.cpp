@@ -24,6 +24,8 @@
 #include "base/string_utils.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <sstream>
 #include <string>
 
@@ -63,6 +65,63 @@ char const kETag[] = "etag";
 
 // The speed group takes the lower 3 bits of a traffic value, the provenance takes the upper one.
 uint8_t constexpr kBitsPerValue = 4;
+// Reads a varuint that takes at most 10 bytes, as any uint64_t does.
+template <typename Source>
+uint64_t ReadVarUintChecked(Source & src)
+{
+  uint64_t result = 0;
+  for (uint8_t shift = 0; shift < 70; shift += 7)
+  {
+    auto const byte = ReadPrimitiveFromSource<uint8_t>(src);
+    result |= static_cast<uint64_t>(byte & 0x7F) << shift;
+    if ((byte & 0x80) == 0)
+      return result;
+  }
+  MYTHROW(Reader::Exception, ("A number in traffic data does not end."));
+}
+
+// Reads a gamma code of a value below 2^|maxBits|. coding::GammaCoder::Decode() trusts its input.
+template <typename BitReaderT>
+uint64_t DecodeGammaChecked(BitReaderT & reader, uint8_t maxBits)
+{
+  uint8_t n = 0;
+  while (reader.Read(1) == 0)
+    if (++n >= maxBits)
+      MYTHROW(Reader::Exception, ("A code in traffic keys is longer than", maxBits, "bits."));
+
+  uint64_t const msb = static_cast<uint64_t>(1) << n;
+  return msb | reader.ReadAtMost64Bits(n);
+}
+
+// Collects the output of the decompression and stops it when the output is larger
+// than any traffic data, so that a small download cannot take all the memory.
+class BoundedInserter
+{
+public:
+  using iterator_category = std::output_iterator_tag;
+  using value_type = void;
+  using difference_type = std::ptrdiff_t;
+  using pointer = void;
+  using reference = void;
+
+  BoundedInserter(std::vector<uint8_t> & out, size_t maxSize) : m_out(&out), m_maxSize(maxSize) {}
+
+  BoundedInserter & operator=(uint8_t value)
+  {
+    if (m_out->size() >= m_maxSize)
+      MYTHROW(Reader::Exception, ("Traffic values decompress to more than", m_maxSize, "bytes."));
+    m_out->push_back(value);
+    return *this;
+  }
+  BoundedInserter & operator*() { return *this; }
+  BoundedInserter & operator++() { return *this; }
+  BoundedInserter & operator++(int) { return *this; }
+
+private:
+  std::vector<uint8_t> * m_out;
+  size_t m_maxSize;
+};
+
 // The keys of a large region take tens of megabytes, so only a few maps are kept.
 size_t constexpr kKeysCacheCapacity = 4;
 
@@ -79,6 +138,11 @@ std::string GetBaseUrl()
   if (settings::Get(kBaseUrlSettingsKey, url) && !url.empty())
     return url;
   return TRAFFIC_DATA_BASE_URL;
+}
+
+void ClearKeysCache()
+{
+  GetKeysCache().Clear();
 }
 
 void SetBaseUrl(std::string const & url)
@@ -201,9 +265,10 @@ bool TrafficInfo::ReceiveTrafficData(std::string & etag)
   }
 
   std::vector<TrafficValue> values;
-  switch (ReceiveTrafficValues(etag, values))
+  std::string newEtag = etag;
+  switch (ReceiveTrafficValues(newEtag, values))
   {
-  case ServerDataStatus::New: return UpdateTrafficData(values);
+  case ServerDataStatus::New: return CommitValues(values, newEtag, etag);
   case ServerDataStatus::NotChanged: return true;
   case ServerDataStatus::NotFound:
   case ServerDataStatus::Error: return false;
@@ -349,7 +414,7 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
   if (version != kLatestKeysVersion)
     MYTHROW(Reader::Exception, ("Unsupported version of traffic keys:", version));
 
-  auto const n64 = ReadVarUint<uint64_t>(src);
+  auto const n64 = ReadVarUintChecked(src);
   // Each feature takes at least three bits: its id, its number of segments and its one-way flag.
   if (n64 > src.Size() * 8 / 3)
     MYTHROW(Reader::Exception, ("Traffic keys declare", n64, "features in", src.Size(), "bytes."));
@@ -364,12 +429,13 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
     uint32_t prevFid = 0;
     for (size_t i = 0; i < n; ++i)
     {
-      prevFid += coding::GammaCoder::Decode(bitReader) - 1;
+      prevFid += static_cast<uint32_t>(DecodeGammaChecked(bitReader, 33 /* maxBits */) - 1);
       fids[i] = prevFid;
     }
 
+    // The segment index of a key takes 15 bits.
     for (size_t i = 0; i < n; ++i)
-      numSegs[i] = static_cast<size_t>(coding::GammaCoder::Decode(bitReader) - 1);
+      numSegs[i] = static_cast<size_t>(DecodeGammaChecked(bitReader, 17 /* maxBits */) - 1);
 
     for (size_t i = 0; i < n; ++i)
       oneWay[i] = bitReader.Read(1) > 0;
@@ -378,13 +444,21 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
   if (src.Size() != 0)
     MYTHROW(Reader::Exception, ("Unexpected", src.Size(), "bytes after traffic keys."));
 
+  size_t numKeys = 0;
+  for (size_t i = 0; i < n; ++i)
+  {
+    if (numSegs[i] > (1 << 15))
+      MYTHROW(Reader::Exception, ("Traffic keys declare", numSegs[i], "segments for feature", fids[i]));
+    numKeys += numSegs[i] * (oneWay[i] ? 1 : 2);
+    if (numKeys > kMaxKeysCount)
+      MYTHROW(Reader::Exception, ("Traffic keys declare more than", kMaxKeysCount, "segments."));
+  }
+
   result.clear();
+  result.reserve(numKeys);
   for (size_t i = 0; i < n; ++i)
   {
     auto const fid = fids[i];
-    // The segment index of a key takes 15 bits.
-    if (numSegs[i] > (1 << 15))
-      MYTHROW(Reader::Exception, ("Traffic keys declare", numSegs[i], "segments for feature", fid));
     uint8_t numDirs = oneWay[i] ? 1 : 2;
     for (size_t j = 0; j < numSegs[i]; ++j)
     {
@@ -447,8 +521,10 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, st
 
   std::vector<uint8_t> decompressedData;
 
+  // A version byte, the number of values and the values themselves.
+  size_t constexpr kMaxDecompressedSize = 1 + 10 + kMaxKeysCount * kBitsPerValue / 8;
   Inflate inflate(Inflate::Format::ZLib);
-  if (!inflate(data.data(), data.size(), std::back_inserter(decompressedData)))
+  if (!inflate(data.data(), data.size(), BoundedInserter(decompressedData, kMaxDecompressedSize)))
     MYTHROW(Reader::Exception, ("Traffic values are not a complete zlib stream."));
 
   MemReaderWithExceptions memReader(decompressedData.data(), decompressedData.size());
@@ -458,7 +534,9 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, st
   if (version != kLatestValuesVersion)
     MYTHROW(Reader::Exception, ("Unsupported version of traffic values:", version));
 
-  auto const n = ReadVarUint<uint64_t>(src);
+  auto const n = ReadVarUintChecked(src);
+  if (n > kMaxKeysCount)
+    MYTHROW(Reader::Exception, ("Traffic values declare more than", kMaxKeysCount, "values."));
   uint64_t const valuesPerByte = 8 / kBitsPerValue;
   if (n > src.Size() * valuesPerByte)
     MYTHROW(Reader::Exception, ("Traffic values declare", n, "values in", src.Size(), "bytes."));
@@ -568,14 +646,26 @@ TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & et
   return ServerDataStatus::New;
 }
 
+bool TrafficInfo::CommitValues(std::vector<TrafficValue> const & values, std::string const & newEtag,
+                               std::string & etag)
+{
+  if (!UpdateTrafficData(values))
+    return false;
+  etag = newEtag;
+  return true;
+}
+
 bool TrafficInfo::UpdateTrafficData(std::vector<TrafficValue> const & values)
 {
   m_coloring.clear();
   m_crowdSourced.clear();
 
   size_t const numKeys = m_keys ? m_keys->size() : 0;
-  if (numKeys != values.size())
+  if (!m_keys || numKeys != values.size())
   {
+    // Keys that do not fit the values of the server are of no use; they are requested again.
+    if (m_mwmId.IsAlive())
+      GetKeysCache().Remove(m_mwmId.GetInfo()->GetCountryName(), m_mwmId.GetInfo()->GetVersion());
     LOG(LWARNING, ("The number of received traffic values does not correspond to the number of keys:", numKeys,
                    "keys", values.size(), "values."));
     m_availability = Availability::NoData;
@@ -664,6 +754,12 @@ void TrafficKeysCache::Put(std::string const & countryName, int64_t version, Key
   m_entries.push_front({countryName, version, std::move(keys)});
   if (m_entries.size() > m_capacity)
     m_entries.pop_back();
+}
+
+void TrafficKeysCache::Remove(std::string const & countryName, int64_t version)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  m_entries.remove_if([&](Entry const & e) { return e.m_version == version && e.m_countryName == countryName; });
 }
 
 void TrafficKeysCache::Clear()
