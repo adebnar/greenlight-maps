@@ -60,6 +60,9 @@ bool ReadRemoteFile(std::string const & url, std::vector<uint8_t> & contents, in
 }
 
 char const kETag[] = "etag";
+
+// The speed group takes the lower 3 bits of a traffic value, the provenance takes the upper one.
+uint8_t constexpr kBitsPerValue = 4;
 }  // namespace
 
 std::string GetBaseUrl()
@@ -88,7 +91,7 @@ TrafficInfo::RoadSegmentId::RoadSegmentId(uint32_t fid, uint16_t idx, uint8_t di
 
 // static
 uint8_t const TrafficInfo::kLatestKeysVersion = 0;
-uint8_t const TrafficInfo::kLatestValuesVersion = 0;
+uint8_t const TrafficInfo::kLatestValuesVersion = 1;
 
 TrafficInfo::TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion)
   : m_mwmId(mwmId)
@@ -184,7 +187,7 @@ bool TrafficInfo::ReceiveTrafficData(std::string & etag)
     return false;
   }
 
-  std::vector<SpeedGroup> values;
+  std::vector<TrafficValue> values;
   switch (ReceiveTrafficValues(etag, values))
   {
   case ServerDataStatus::New: return UpdateTrafficData(values);
@@ -193,6 +196,11 @@ bool TrafficInfo::ReceiveTrafficData(std::string & etag)
   case ServerDataStatus::Error: return false;
   }
   return false;
+}
+
+bool TrafficInfo::IsCrowdSourced(RoadSegmentId const & id) const
+{
+  return m_crowdSourced.contains(id);
 }
 
 SpeedGroup TrafficInfo::GetSpeedGroup(RoadSegmentId const & id) const
@@ -325,8 +333,14 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
   MemReaderWithExceptions memReader(data.data(), data.size());
   ReaderSource<decltype(memReader)> src(memReader);
   auto const version = ReadPrimitiveFromSource<uint8_t>(src);
-  CHECK_EQUAL(version, kLatestKeysVersion, ("Unsupported version of traffic values."));
-  auto const n = static_cast<size_t>(ReadVarUint<uint64_t>(src));
+  if (version != kLatestKeysVersion)
+    MYTHROW(Reader::Exception, ("Unsupported version of traffic keys:", version));
+
+  auto const n64 = ReadVarUint<uint64_t>(src);
+  // Each feature takes at least three bits: its id, its number of segments and its one-way flag.
+  if (n64 > src.Size() * 8 / 3)
+    MYTHROW(Reader::Exception, ("Traffic keys declare", n64, "features in", src.Size(), "bytes."));
+  auto const n = static_cast<size_t>(n64);
 
   std::vector<uint32_t> fids(n);
   std::vector<size_t> numSegs(n);
@@ -348,12 +362,16 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
       oneWay[i] = bitReader.Read(1) > 0;
   }
 
-  ASSERT_EQUAL(src.Size(), 0, ());
+  if (src.Size() != 0)
+    MYTHROW(Reader::Exception, ("Unexpected", src.Size(), "bytes after traffic keys."));
 
   result.clear();
   for (size_t i = 0; i < n; ++i)
   {
     auto const fid = fids[i];
+    // The segment index of a key takes 15 bits.
+    if (numSegs[i] > (1 << 15))
+      MYTHROW(Reader::Exception, ("Traffic keys declare", numSegs[i], "segments for feature", fid));
     uint8_t numDirs = oneWay[i] ? 1 : 2;
     for (size_t j = 0; j < numSegs[i]; ++j)
     {
@@ -367,21 +385,36 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
 }
 
 // static
-void TrafficInfo::SerializeTrafficValues(std::vector<SpeedGroup> const & values, std::vector<uint8_t> & result)
+void TrafficInfo::SerializeTrafficValues(std::vector<TrafficValue> const & values, std::vector<uint8_t> & result)
+{
+  SerializeTrafficValuesForTesting(kLatestValuesVersion, values, result, values.size());
+}
+
+// static
+void TrafficInfo::SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
+                                                   std::vector<uint8_t> & result)
+{
+  SerializeTrafficValuesForTesting(version, values, result, values.size());
+}
+
+// static
+void TrafficInfo::SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
+                                                   std::vector<uint8_t> & result, uint64_t declaredCount)
 {
   std::vector<uint8_t> buf;
   MemWriter<std::vector<uint8_t>> memWriter(buf);
-  WriteToSink(memWriter, kLatestValuesVersion);
-  WriteVarUint(memWriter, values.size());
+  WriteToSink(memWriter, version);
+  WriteVarUint(memWriter, declaredCount);
   {
     BitWriter<decltype(memWriter)> bitWriter(memWriter);
     auto const numSpeedGroups = static_cast<uint8_t>(SpeedGroup::Count);
     static_assert(numSpeedGroups <= 8, "A speed group's value may not fit into 3 bits");
     for (auto const & v : values)
     {
-      uint8_t const u = static_cast<uint8_t>(v);
-      CHECK_LESS(u, numSpeedGroups, ());
-      bitWriter.Write(u, 3);
+      uint8_t const group = static_cast<uint8_t>(v.m_group);
+      CHECK_LESS(group, numSpeedGroups, ());
+      uint8_t const provenance = v.m_provenance == Provenance::Crowd ? 1 : 0;
+      bitWriter.Write(static_cast<uint8_t>(group | (provenance << 3)), kBitsPerValue);
     }
   }
 
@@ -392,31 +425,44 @@ void TrafficInfo::SerializeTrafficValues(std::vector<SpeedGroup> const & values,
 }
 
 // static
-void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, std::vector<SpeedGroup> & result)
+void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, std::vector<TrafficValue> & result)
 {
   using Inflate = coding::ZLib::Inflate;
+
+  if (data.empty())
+    MYTHROW(Reader::Exception, ("Empty traffic values."));
 
   std::vector<uint8_t> decompressedData;
 
   Inflate inflate(Inflate::Format::ZLib);
-  inflate(data.data(), data.size(), std::back_inserter(decompressedData));
+  if (!inflate(data.data(), data.size(), std::back_inserter(decompressedData)))
+    MYTHROW(Reader::Exception, ("Traffic values are not a complete zlib stream."));
 
   MemReaderWithExceptions memReader(decompressedData.data(), decompressedData.size());
   ReaderSource<decltype(memReader)> src(memReader);
 
   auto const version = ReadPrimitiveFromSource<uint8_t>(src);
-  CHECK_EQUAL(version, kLatestValuesVersion, ("Unsupported version of traffic keys."));
+  if (version != kLatestValuesVersion)
+    MYTHROW(Reader::Exception, ("Unsupported version of traffic values:", version));
 
-  auto const n = ReadVarUint<uint32_t>(src);
-  result.resize(n);
-  BitReader<decltype(src)> bitReader(src);
-  for (size_t i = 0; i < static_cast<size_t>(n); ++i)
+  auto const n = ReadVarUint<uint64_t>(src);
+  uint64_t const valuesPerByte = 8 / kBitsPerValue;
+  if (n > src.Size() * valuesPerByte)
+    MYTHROW(Reader::Exception, ("Traffic values declare", n, "values in", src.Size(), "bytes."));
+
+  result.resize(static_cast<size_t>(n));
   {
-    // SpeedGroup's values fit into 3 bits.
-    result[i] = static_cast<SpeedGroup>(bitReader.Read(3));
+    BitReader<decltype(src)> bitReader(src);
+    for (auto & value : result)
+    {
+      uint8_t const bits = bitReader.Read(kBitsPerValue);
+      value.m_group = static_cast<SpeedGroup>(bits & 0x7);
+      value.m_provenance = (bits >> 3) != 0 ? Provenance::Crowd : Provenance::Official;
+    }
   }
 
-  ASSERT_EQUAL(src.Size(), 0, ());
+  if (src.Size() != 0)
+    MYTHROW(Reader::Exception, ("Unexpected", src.Size(), "bytes after traffic values."));
 }
 
 // todo(@m) This is a temporary method. Do not refactor it.
@@ -458,7 +504,7 @@ bool TrafficInfo::ReceiveTrafficKeys()
   return true;
 }
 
-TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, std::vector<SpeedGroup> & values)
+TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, std::vector<TrafficValue> & values)
 {
   if (!m_mwmId.IsAlive())
     return ServerDataStatus::Error;
@@ -502,9 +548,10 @@ TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & et
   return ServerDataStatus::New;
 }
 
-bool TrafficInfo::UpdateTrafficData(std::vector<SpeedGroup> const & values)
+bool TrafficInfo::UpdateTrafficData(std::vector<TrafficValue> const & values)
 {
   m_coloring.clear();
+  m_crowdSourced.clear();
 
   if (m_keys.size() != values.size())
   {
@@ -515,8 +562,13 @@ bool TrafficInfo::UpdateTrafficData(std::vector<SpeedGroup> const & values)
   }
 
   for (size_t i = 0; i < m_keys.size(); ++i)
-    if (values[i] != SpeedGroup::Unknown)
-      m_coloring.emplace(m_keys[i], values[i]);
+  {
+    if (values[i].m_group == SpeedGroup::Unknown)
+      continue;
+    m_coloring.emplace(m_keys[i], values[i].m_group);
+    if (values[i].m_provenance == Provenance::Crowd)
+      m_crowdSourced.insert(m_keys[i]);
+  }
 
   return true;
 }
@@ -562,5 +614,19 @@ std::string DebugPrint(TrafficInfo::Availability availability)
   case TrafficInfo::Availability::Unknown: return "Unknown";
   }
   UNREACHABLE();
+}
+std::string DebugPrint(Provenance provenance)
+{
+  switch (provenance)
+  {
+  case Provenance::Official: return "Official";
+  case Provenance::Crowd: return "Crowd";
+  }
+  UNREACHABLE();
+}
+
+std::string DebugPrint(TrafficValue const & value)
+{
+  return "TrafficValue [ " + DebugPrint(value.m_group) + ", " + DebugPrint(value.m_provenance) + " ]";
 }
 }  // namespace traffic

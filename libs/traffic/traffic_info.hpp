@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,23 @@ inline constexpr std::string_view kBaseUrlSettingsKey = "TrafficBaseUrl";
 std::string GetBaseUrl();
 // Sets the runtime override of the traffic data URL. An empty |url| removes the override.
 void SetBaseUrl(std::string const & url);
+
+// Where the information about a road segment comes from.
+enum class Provenance : uint8_t
+{
+  // A road authority or another official feed.
+  Official = 0,
+  // Aggregated reports of the app users.
+  Crowd = 1
+};
+
+struct TrafficValue
+{
+  bool operator==(TrafficValue const & o) const = default;
+
+  SpeedGroup m_group = SpeedGroup::Unknown;
+  Provenance m_provenance = Provenance::Official;
+};
 
 // This class is responsible for providing the real-time
 // information about road traffic for one mwm file.
@@ -107,6 +125,9 @@ public:
   // or SpeedGroup::Unknown if there is no information about the segment.
   SpeedGroup GetSpeedGroup(RoadSegmentId const & id) const;
 
+  // Returns true if the known speed group of the segment comes from the reports of the app users.
+  bool IsCrowdSourced(RoadSegmentId const & id) const;
+
   MwmSet::MwmId const & GetMwmId() const { return m_mwmId; }
   Coloring const & GetColoring() const { return m_coloring; }
   Availability GetAvailability() const { return m_availability; }
@@ -125,11 +146,22 @@ public:
   // todo(@m) Document the format.
   static void SerializeTrafficKeys(std::vector<RoadSegmentId> const & keys, std::vector<uint8_t> & result);
 
+  // Throws Reader::Exception if |data| is not a complete set of keys of the latest version.
   static void DeserializeTrafficKeys(std::vector<uint8_t> const & data, std::vector<RoadSegmentId> & result);
 
-  static void SerializeTrafficValues(std::vector<SpeedGroup> const & values, std::vector<uint8_t> & result);
+  // The values are stored as a version byte, the number of values and 4 bits per value:
+  // the speed group in the lower 3 bits and the provenance in the upper bit. All of it is zlib-compressed.
+  static void SerializeTrafficValues(std::vector<TrafficValue> const & values, std::vector<uint8_t> & result);
 
-  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, std::vector<SpeedGroup> & result);
+  // Writes |version| and |declaredCount| as given, to make data that the deserializer must reject.
+  static void SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
+                                               std::vector<uint8_t> & result);
+  static void SerializeTrafficValuesForTesting(uint8_t version, std::vector<TrafficValue> const & values,
+                                               std::vector<uint8_t> & result, uint64_t declaredCount);
+
+  // Throws Reader::Exception if |data| is not a complete set of values of the latest version.
+  // The data comes from the network, so nothing about it is assumed.
+  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, std::vector<TrafficValue> & result);
 
 private:
   enum class ServerDataStatus
@@ -141,6 +173,7 @@ private:
   };
 
   friend void UnitTest_TrafficInfo_UpdateTrafficData();
+  friend void UnitTest_TrafficInfo_CountMismatchIsNoData();
 
   // todo(@m) A temporary method. Remove it once the keys are added
   // to the generator and the data is regenerated.
@@ -149,15 +182,18 @@ private:
   // Tries to read the values of the Coloring map from server into |values|.
   // Returns result of communicating with server as ServerDataStatus.
   // Otherwise, returns false and does not change m_coloring.
-  ServerDataStatus ReceiveTrafficValues(std::string & etag, std::vector<SpeedGroup> & values);
+  ServerDataStatus ReceiveTrafficValues(std::string & etag, std::vector<TrafficValue> & values);
 
   // Updates the coloring and changes the availability status if needed.
-  bool UpdateTrafficData(std::vector<SpeedGroup> const & values);
+  bool UpdateTrafficData(std::vector<TrafficValue> const & values);
 
   ServerDataStatus ProcessFailure(platform::HttpClient const & request, int64_t const mwmVersion);
 
   // The mapping from feature segments to speed groups (see speed_groups.hpp).
   Coloring m_coloring;
+
+  // The segments of |m_coloring| whose speed groups are crowd-sourced.
+  std::set<RoadSegmentId> m_crowdSourced;
 
   // The keys of the coloring map. The values are downloaded periodically
   // and combined with the keys to form m_coloring.
@@ -182,4 +218,6 @@ public:
 
 std::string DebugPrint(TrafficInfo::RoadSegmentId const & id);
 std::string DebugPrint(TrafficInfo::Availability availability);
+std::string DebugPrint(Provenance provenance);
+std::string DebugPrint(TrafficValue const & value);
 }  // namespace traffic

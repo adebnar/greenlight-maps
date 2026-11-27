@@ -8,6 +8,8 @@
 
 #include "indexer/mwm_set.hpp"
 
+#include "coding/reader.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -38,6 +40,21 @@ protected:
     return std::make_unique<MwmValue>(info.GetLocalFile());
   }
 };
+
+// TEST_THROW cannot name an exception type, so the type is checked here.
+template <typename Fn>
+bool ThrowsReaderException(Fn && fn)
+{
+  try
+  {
+    fn();
+  }
+  catch (Reader::Exception const &)
+  {
+    return true;
+  }
+  return false;
+}
 }  // namespace
 
 /// @todo Need TRAFFIC_DATA_BASE_URL for this test.
@@ -90,11 +107,11 @@ UNIT_TEST(TrafficInfo_Serialization)
   };
 
   std::vector<TrafficInfo::RoadSegmentId> keys;
-  std::vector<SpeedGroup> values;
+  std::vector<TrafficValue> values;
   for (auto const & kv : coloring)
   {
     keys.push_back(kv.first);
-    values.push_back(kv.second);
+    values.push_back({kv.second, Provenance::Official});
   }
 
   {
@@ -113,7 +130,7 @@ UNIT_TEST(TrafficInfo_Serialization)
     std::vector<uint8_t> buf;
     TrafficInfo::SerializeTrafficValues(values, buf);
 
-    std::vector<SpeedGroup> deserializedValues;
+    std::vector<TrafficValue> deserializedValues;
     TrafficInfo::DeserializeTrafficValues(buf, deserializedValues);
     TEST_EQUAL(values, deserializedValues, ());
   }
@@ -128,16 +145,16 @@ UNIT_TEST(TrafficInfo_UpdateTrafficData)
       TrafficInfo::RoadSegmentId(1, 0, 1),
   };
 
-  std::vector<SpeedGroup> const values1 = {
-      SpeedGroup::G1,
-      SpeedGroup::G2,
-      SpeedGroup::G3,
+  std::vector<TrafficValue> const values1 = {
+      {SpeedGroup::G1, Provenance::Official},
+      {SpeedGroup::G2, Provenance::Crowd},
+      {SpeedGroup::G3, Provenance::Official},
   };
 
-  std::vector<SpeedGroup> const values2 = {
-      SpeedGroup::G4,
-      SpeedGroup::G5,
-      SpeedGroup::Unknown,
+  std::vector<TrafficValue> const values2 = {
+      {SpeedGroup::G4, Provenance::Crowd},
+      {SpeedGroup::G5, Provenance::Official},
+      {SpeedGroup::Unknown, Provenance::Crowd},
   };
 
   TrafficInfo info;
@@ -145,11 +162,87 @@ UNIT_TEST(TrafficInfo_UpdateTrafficData)
 
   TEST(info.UpdateTrafficData(values1), ());
   for (size_t i = 0; i < keys.size(); ++i)
-    TEST_EQUAL(info.GetSpeedGroup(keys[i]), values1[i], ());
+    TEST_EQUAL(info.GetSpeedGroup(keys[i]), values1[i].m_group, ());
+  TEST(!info.IsCrowdSourced(keys[0]), ());
+  TEST(info.IsCrowdSourced(keys[1]), ());
+  TEST(!info.IsCrowdSourced(keys[2]), ());
 
   TEST(info.UpdateTrafficData(values2), ());
   for (size_t i = 0; i < keys.size(); ++i)
-    TEST_EQUAL(info.GetSpeedGroup(keys[i]), values2[i], ());
+    TEST_EQUAL(info.GetSpeedGroup(keys[i]), values2[i].m_group, ());
+  TEST(info.IsCrowdSourced(keys[0]), ());
+  TEST(!info.IsCrowdSourced(keys[1]), ());
+  // A segment without a known speed group carries no provenance.
+  TEST(!info.IsCrowdSourced(keys[2]), ());
+}
+
+UNIT_TEST(TrafficInfo_ValuesV1_RoundTrip)
+{
+  std::vector<TrafficValue> const values = {{SpeedGroup::G0, Provenance::Official},
+                                            {SpeedGroup::G3, Provenance::Crowd},
+                                            {SpeedGroup::TempBlock, Provenance::Official},
+                                            {SpeedGroup::Unknown, Provenance::Official},
+                                            {SpeedGroup::G5, Provenance::Crowd}};
+  std::vector<uint8_t> buf;
+  TrafficInfo::SerializeTrafficValues(values, buf);
+  std::vector<TrafficValue> out;
+  TrafficInfo::DeserializeTrafficValues(buf, out);
+  TEST_EQUAL(values, out, ());
+}
+
+UNIT_TEST(TrafficInfo_BadValuesThrow)
+{
+  std::vector<TrafficValue> out;
+  std::string const html = "<html>Sign in to Wi-Fi</html>";
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues({html.begin(), html.end()}, out); }), ());
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues({}, out); }), ());
+
+  std::vector<uint8_t> good;
+  TrafficInfo::SerializeTrafficValues(std::vector<TrafficValue>(1000, {SpeedGroup::G2, Provenance::Crowd}), good);
+  std::vector<uint8_t> truncated(good.begin(), good.begin() + good.size() / 2);
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(truncated, out); }), ());
+}
+
+UNIT_TEST(TrafficInfo_ValuesOfOtherVersionThrow)
+{
+  // A valid zlib stream with the version byte of the previous format.
+  std::vector<uint8_t> good;
+  TrafficInfo::SerializeTrafficValues({{SpeedGroup::G2, Provenance::Official}}, good);
+  std::vector<uint8_t> v0;
+  TrafficInfo::SerializeTrafficValuesForTesting(0 /* version */, {{SpeedGroup::G2, Provenance::Official}}, v0);
+  std::vector<TrafficValue> out;
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(v0, out); }), ());
+}
+
+UNIT_TEST(TrafficInfo_ValuesCountLargerThanPayloadThrows)
+{
+  // Claims 2^31 values but carries one: must be rejected before allocating.
+  std::vector<uint8_t> buf;
+  TrafficInfo::SerializeTrafficValuesForTesting(TrafficInfo::kLatestValuesVersion,
+                                                {{SpeedGroup::G2, Provenance::Official}}, buf,
+                                                uint64_t{1} << 31 /* declaredCount */);
+  std::vector<TrafficValue> out;
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(buf, out); }), ());
+}
+
+UNIT_TEST(TrafficInfo_BadKeysThrow)
+{
+  std::vector<TrafficInfo::RoadSegmentId> out;
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({0x7F, 0x01, 0x02}, out); }), ());
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({}, out); }), ());
+  // Version 0, then a feature count far beyond what three bytes can hold.
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({0x00, 0xFF, 0xFF, 0xFF, 0x7F, 0x00}, out); }), ());
+}
+
+UNIT_TEST(TrafficInfo_CountMismatchIsNoData)
+{
+  TrafficInfo info;
+  info.SetTrafficKeysForTesting({TrafficInfo::RoadSegmentId(1, 0, 0), TrafficInfo::RoadSegmentId(1, 1, 0)});
+  TEST(info.UpdateTrafficData(std::vector<TrafficValue>(2, {SpeedGroup::G1, Provenance::Crowd})), ());
+  TEST(!info.UpdateTrafficData(std::vector<TrafficValue>(3)), ());
+  TEST_EQUAL(info.GetAvailability(), TrafficInfo::Availability::NoData, ());
+  TEST(info.GetColoring().empty(), ());
+  TEST(!info.IsCrowdSourced(TrafficInfo::RoadSegmentId(1, 0, 0)), ());
 }
 UNIT_TEST(TrafficInfo_MakeRemoteURL)
 {
