@@ -128,6 +128,38 @@ RestartSec=5
 - At start-up `publish` removes the `.tmp-*` files a killed publisher left in `<out>`, so run one
   publisher per directory.
 
+## Without a server: Google Cloud
+
+`python3 -m traffic_server serve` is the same publisher as a small web service that does one cycle
+per `POST /`. On Google Cloud it runs as a Cloud Run service that scales to zero, called once a
+minute by Cloud Scheduler, and writes to Cloud Storage; the app downloads straight from the bucket:
+`https://storage.googleapis.com/<public bucket>/` is the traffic base URL.
+
+| Piece | Setting |
+| --- | --- |
+| Public bucket | `<version>/<Region>.traffic`; everybody may read objects (`roles/storage.legacyObjectReader`, which cannot list), the service may write |
+| Private bucket | `match/<version>/<Region>.match.json`, uploaded by hand per map file, and `state/samples.json`, the service's memory between calls |
+| Cloud Run service | image of `deploy/gcp/Dockerfile`; no unauthenticated calls, one instance at most, one request at a time; `TRAFFIC_PUBLIC_BUCKET`, `TRAFFIC_PRIVATE_BUCKET`; its own service account with `roles/storage.objectUser` on both buckets |
+| Cloud Scheduler job | `* * * * *`, `POST` to the service with an OIDC token of a service account that has `roles/run.invoker` on it |
+
+```bash
+gcloud builds submit tools/python/traffic_server \
+  --config tools/python/traffic_server/deploy/gcp/cloudbuild.yaml --substitutions _IMAGE=<image>
+gcloud run deploy traffic-publisher --image <image> --no-allow-unauthenticated \
+  --max-instances 1 --concurrency 1 --service-account <publisher account> \
+  --set-env-vars TRAFFIC_PUBLIC_BUCKET=<public>,TRAFFIC_PRIVATE_BUCKET=<private> \
+  --command python3 --args="-m,traffic_server,serve,--window,150"
+```
+
+Differences from the loop:
+
+- One sample a minute. `--window 150` keeps three samples for the median.
+- A feed that has stopped is noticed by the clock of the service, and the files then say "no traffic".
+- Nothing clears the files if the service itself stops being called: the last traffic stays in the
+  bucket. A failed cycle answers 500, so alert on failures of the Cloud Scheduler job.
+- The storage provider sees the requests of the app (IP address, region file). No access logs are
+  enabled on the bucket.
+
 ## Not there yet
 
 - Closures and incidents (`incident.xml.gz` has crashes and lane blockages as points).

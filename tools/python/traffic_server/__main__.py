@@ -2,6 +2,7 @@
 
   python3 -m traffic_server match   --roads R.roads.tsv --out match/261110/R.match.json [--config metro_config.xml.gz]
   python3 -m traffic_server publish --match match --out www [--once] [--samples stat_sample.xml.gz]
+  python3 -m traffic_server serve   --public-bucket B --private-bucket P   (on Google Cloud, without a server)
 
 See docs/TRAFFIC_SERVER.md.
 """
@@ -20,7 +21,7 @@ import urllib.request
 import zlib
 from typing import Callable, Optional, Tuple
 
-from traffic_server import matcher, mndot, publisher
+from traffic_server import cloud, gcs, matcher, mndot, publisher, service, storage
 
 # Says what the client is; nothing about who runs it.
 USER_AGENT = "traffic-server/1"
@@ -146,6 +147,33 @@ def cmd_publish(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    if not args.public_bucket or not args.private_bucket:
+        print(
+            "serve needs --public-bucket and --private-bucket, or TRAFFIC_PUBLIC_BUCKET and TRAFFIC_PRIVATE_BUCKET",
+            file=sys.stderr,
+        )
+        return 2
+    if args.public_bucket == args.private_bucket:
+        # The state and the match files are nobody's business, and the app does not look for them.
+        print("serve needs two buckets: everybody can read the public one", file=sys.stderr)
+        return 2
+
+    client = gcs.Client()
+    public = storage.GcsStore(client, args.public_bucket)
+    private = storage.GcsStore(client, args.private_bucket)
+    read = sample_reader(args.samples)
+
+    def cycle() -> dict:
+        return cloud.run_once(public, private, read, time.time(), args.window, args.max_age)
+
+    port = args.port if args.port is not None else service.port_from(os.environ)
+    server = service.make_server(port, cycle)
+    log.info("Serving on port %d: gs://%s for the app, gs://%s for the rest", port, args.public_bucket, args.private_bucket)
+    service.run(server)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="traffic_server", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -165,6 +193,15 @@ def main() -> int:
     p.add_argument("--max-age", type=int, default=300, help="seconds after which the last sample is no longer published")
     p.add_argument("--once", action="store_true", help="publish one sample and exit")
     p.set_defaults(func=cmd_publish)
+
+    s = sub.add_parser("serve", help="an HTTP server that writes the traffic files to a bucket, once per POST /")
+    s.add_argument("--public-bucket", default=os.environ.get("TRAFFIC_PUBLIC_BUCKET"), help="bucket the app downloads from; or TRAFFIC_PUBLIC_BUCKET")
+    s.add_argument("--private-bucket", default=os.environ.get("TRAFFIC_PRIVATE_BUCKET"), help="bucket with match/ and state/; or TRAFFIC_PRIVATE_BUCKET")
+    s.add_argument("--samples", default=mndot.BASE_URL + mndot.SAMPLES_FILE, help="stat_sample.xml(.gz), a file or a URL")
+    s.add_argument("--window", type=int, default=90, help="seconds of samples the published speed is the median of")
+    s.add_argument("--max-age", type=int, default=300, help="seconds after which the last sample is no longer published")
+    s.add_argument("--port", type=int, help=f"or PORT, which Cloud Run sets; {service.DEFAULT_PORT} without")
+    s.set_defaults(func=cmd_serve)
 
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

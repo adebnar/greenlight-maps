@@ -1,0 +1,8 @@
+# Builds the image with Cloud Build. `gcloud run deploy --source` wants the Dockerfile at the top of
+# the source directory, and it is not there. From the root of the repository:
+#   gcloud builds submit tools/python/traffic_server \
+#     --config tools/python/traffic_server/deploy/gcp/cloudbuild.yaml --substitutions _IMAGE=<image>
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "$_IMAGE", "-f", "deploy/gcp/Dockerfile", "."]
+images: ["$_IMAGE"]

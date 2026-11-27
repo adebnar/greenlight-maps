@@ -54,6 +54,11 @@ class Smoother:
     def latest(self) -> Optional[int]:
         return max(self._samples, default=None)
 
+    @property
+    def samples(self) -> Dict[int, Dict[str, float]]:
+        """What it holds, for a publisher that does not live from one cycle to the next. See cloud.py."""
+        return self._samples
+
     def add(self, timestamp: int, speeds: Dict[str, float]) -> None:
         self._samples[timestamp] = dict(speeds)
         newest = max(self._samples)

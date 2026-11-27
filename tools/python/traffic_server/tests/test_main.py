@@ -4,16 +4,18 @@ import http.client
 import io
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.request
 from unittest import mock
 
 from traffic_server import __main__ as main
-from traffic_server import matcher, mndot
+from traffic_server import matcher, mndot, storage
 from traffic_server import traffic_format as tf
 
 TOOLS_PYTHON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -207,6 +209,84 @@ class PublishCommandTest(unittest.TestCase):
                     proc.wait()
                 # Without the publisher the jam would stay on the web server for ever.
                 self.assertEqual(self.published(), [])
+
+
+def serve_args(samples, public="public", private="private"):
+    return argparse.Namespace(public_bucket=public, private_bucket=private, samples=samples, window=90, max_age=300, port=0)
+
+
+class ServeCommandTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.samples = os.path.join(tmp.name, "stat_sample.xml")
+        with open(self.samples, "wb") as f:
+            f.write(samples_xml(time.time() - 30, {"S1": 15}))
+
+    def test_cycle_goes_from_the_feed_to_the_buckets(self):
+        stores = {"public": storage.MemoryStore(), "private": storage.MemoryStore()}
+        stores["private"].objects["match/261110/R.match.json"] = matcher.to_json(MATCHING).encode()
+        with (
+            mock.patch.object(main.storage, "GcsStore", side_effect=lambda client, bucket: stores[bucket]),
+            mock.patch.object(main.service, "make_server") as make_server,
+            mock.patch.object(main.service, "run") as run,
+        ):
+            self.assertEqual(main.cmd_serve(serve_args(self.samples)), 0)
+        run.assert_called_once_with(make_server.return_value)
+        port, cycle = make_server.call_args[0]
+        self.assertEqual(port, 0)
+
+        with self.assertLogs("traffic_server", "INFO"):
+            summary = cycle()
+        self.assertEqual((summary["ok"], summary["changed"], summary["stale"]), (True, 1, False))
+        self.assertEqual(tf.decode(stores["public"].objects["261110/R.traffic"]), JAM)
+        self.assertIn("state/samples.json", stores["private"].objects)
+
+    def test_buckets_are_needed_and_not_the_same(self):
+        for public, private in ((None, "private"), ("public", None), ("", ""), ("same", "same")):
+            with self.subTest(public=public, private=private):
+                with mock.patch.object(main.service, "make_server") as make_server, mock.patch("sys.stderr"):
+                    self.assertEqual(main.cmd_serve(serve_args(self.samples, public, private)), 2)
+                make_server.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_serve_answers_the_health_check_and_stops_on_sigterm(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        # GET / does no work: nothing here asks Google for anything.
+        env = dict(os.environ, PORT=str(port), TRAFFIC_PUBLIC_BUCKET="public.invalid", TRAFFIC_PRIVATE_BUCKET="private.invalid")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "traffic_server", "serve", "--samples", self.samples],
+            cwd=TOOLS_PYTHON,
+            env=env,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            url = f"http://127.0.0.1:{port}/"
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            deadline = time.monotonic() + 20
+            body = None
+            while body is None and time.monotonic() < deadline:
+                try:
+                    with opener.open(url, timeout=5) as response:
+                        body = response.read()
+                except OSError:
+                    time.sleep(0.05)
+            self.assertEqual(body, b"ok\n")
+            proc.send_signal(signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=20), 0)
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_serve_without_buckets_does_not_start(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TRAFFIC_")}
+        proc = subprocess.run(
+            [sys.executable, "-m", "traffic_server", "serve"], cwd=TOOLS_PYTHON, env=env, stderr=subprocess.PIPE, timeout=20
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(b"TRAFFIC_PUBLIC_BUCKET", proc.stderr)
 
 
 if __name__ == "__main__":

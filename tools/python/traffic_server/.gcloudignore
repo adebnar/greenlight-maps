@@ -1,0 +1,5 @@
+# What `gcloud builds submit` does not upload from this directory. deploy/ has the Dockerfile and stays.
+.gcloudignore
+tests/
+__pycache__/
+*.pyc

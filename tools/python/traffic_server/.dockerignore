@@ -1,0 +1,4 @@
+# For builds with this directory as the context, see deploy/gcp/Dockerfile.
+tests
+**/__pycache__
+**/*.pyc
