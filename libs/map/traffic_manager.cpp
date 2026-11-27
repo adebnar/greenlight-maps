@@ -93,9 +93,14 @@ void TrafficManager::SetEnabled(bool enabled)
   m_drapeEngine.SafeCall(&df::DrapeEngine::EnableTraffic, enabled);
 
   if (enabled)
+  {
     Invalidate();
+  }
   else
+  {
     m_observer.OnTrafficInfoClear();
+    traffic::ClearKeysCache();
+  }
 }
 
 void TrafficManager::Clear()
@@ -243,17 +248,19 @@ void TrafficManager::ThreadRoutine()
 
       if (info.ReceiveTrafficData(tag))
       {
+        {
+          // The tag is kept only for the data that is in use: not after a failure
+          // and not if the traffic was switched off or the region was dropped meanwhile.
+          std::lock_guard<std::mutex> lock(m_mutex);
+          if (m_mwmCache.find(mwm) != m_mwmCache.end())
+            m_trafficETags[mwm] = tag;
+        }
         OnTrafficDataResponse(std::move(info));
       }
       else
       {
         LOG(LWARNING, ("Traffic request failed. Mwm =", mwm));
         OnTrafficRequestFailed(std::move(info));
-      }
-
-      {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_trafficETags[mwm] = tag;
       }
     }
     mwms.clear();
@@ -337,6 +344,22 @@ void TrafficManager::OnTrafficRequestFailed(traffic::TrafficInfo && info)
   // that is down is asked once per update interval and is noticed when it is back.
   if (info.GetAvailability() == traffic::TrafficInfo::Availability::Unknown)
     ++it->second.m_failedRequestsCount;
+
+  if (it->second.m_isLoaded &&
+      ShouldDropData(info.GetAvailability(), steady_clock::now() - it->second.m_lastResponseTime))
+  {
+    LOG(LINFO, ("Removing the traffic of", info.GetMwmId(), "after", info.GetAvailability()));
+    ASSERT_GREATER_OR_EQUAL(m_currentCacheSizeBytes, it->second.m_dataSize, ());
+    m_currentCacheSizeBytes -= it->second.m_dataSize;
+    it->second.m_dataSize = 0;
+    it->second.m_isLoaded = false;
+    // The next answer must carry the data even if it is the one that was shown before.
+    m_trafficETags.erase(info.GetMwmId());
+
+    m_drapeEngine.SafeCall(&df::DrapeEngine::ClearTrafficCache, info.GetMwmId());
+    GetPlatform().RunTask(Platform::Thread::Gui,
+                          [this, mwmId = info.GetMwmId()]() { m_observer.OnTrafficInfoRemoved(mwmId); });
+  }
 
   UpdateState();
 }
@@ -433,6 +456,24 @@ void TrafficManager::ClearCache(MwmSet::MwmId const & mwmId)
 bool TrafficManager::IsEnabled() const
 {
   return m_state != TrafficState::Disabled;
+}
+
+// static
+bool TrafficManager::ShouldDropData(traffic::TrafficInfo::Availability availability,
+                                    steady_clock::duration timeSinceLastResponse)
+{
+  using Availability = traffic::TrafficInfo::Availability;
+  switch (availability)
+  {
+  case Availability::IsAvailable: return false;
+  // The server answered that it has nothing usable for the region.
+  case Availability::NoData:
+  case Availability::ExpiredData:
+  case Availability::ExpiredApp: return true;
+  // There was no answer: the last known traffic is good for a while.
+  case Availability::Unknown: return timeSinceLastResponse >= kOutdatedDataTimeout;
+  }
+  UNREACHABLE();
 }
 
 // static

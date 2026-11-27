@@ -73,6 +73,12 @@ public:
   // Returns true if traffic data should be requested in |state|.
   static bool ShouldRequestData(TrafficState state, bool isPaused);
 
+  // Returns true if the traffic of a region that is shown and used for routing must be removed
+  // after a failed request: |availability| is the result of the request and
+  // |timeSinceLastResponse| is the age of the traffic.
+  static bool ShouldDropData(traffic::TrafficInfo::Availability availability,
+                             std::chrono::steady_clock::duration timeSinceLastResponse);
+
   void UpdateViewport(ScreenBase const & screen);
   void UpdateMyPosition(MyPosition const & myPosition);
 

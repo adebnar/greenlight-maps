@@ -4,9 +4,14 @@ Traffic is a map layer and an input to car routing. It is off by default.
 
 ## What leaves the device
 
-Nothing about the user. While the traffic layer is on, the app downloads small static files for the
-map regions on the screen and around the current position, the same way it downloads maps. The server
-sees which region files were requested and nothing else: no position, no route, no identifier.
+Nothing that the app adds about the user: no position, no route, no account and no device or
+install identifier. While the traffic layer is on, the app downloads small static files for the map
+regions on the screen and around the current position, the same way it downloads maps.
+
+What a traffic server can still see is what any web server sees: the IP address and the user agent
+of the request, which region files were asked for (so, roughly, where the map is being looked at
+and which region the device is in), and the `ETag` it issued itself coming back in the next request
+for the same file.
 
 While the layer is off, no traffic request is made.
 
@@ -18,8 +23,10 @@ While the layer is off, no traffic request is made.
    car routing (`libs/routing/edge_estimator.cpp` through `routing::TrafficStash`). A change of the
    traffic on an active route rebuilds the route.
 
-When the server cannot be reached, has no files for a region or sends something unreadable, the region
-simply has no traffic. Nothing is shown to the user and the request is repeated with the next update.
+When the server has no files for a region or sends something unreadable, the region has no traffic:
+what was shown before is removed from the map and from routing. When the server cannot be reached,
+the last known traffic stays for six minutes and is removed then. Nothing is shown to the user in
+either case and the request is repeated with the next update.
 
 ## Speed groups
 
