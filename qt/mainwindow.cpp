@@ -269,10 +269,9 @@ void MainWindow::CreateNavigationBar()
   {
     m_layers = new PopupMenuHolder(this);
 
-    /// @todo Uncomment when we will integrate a traffic provider.
-    // m_layers->addAction(QIcon(":/navig64/traffic.png"), Tr("button_layer_traffic"),
-    //                     std::bind(&MainWindow::OnLayerEnabled, this, TRAFFIC), true);
-    // m_layers->setChecked(TRAFFIC, Framework::LoadTrafficEnabled());
+    m_layers->addAction(QIcon(":/navig64/traffic.png"), Tr("button_layer_traffic"),
+                        std::bind(&MainWindow::OnLayerEnabled, this, TRAFFIC), true);
+    m_layers->setChecked(TRAFFIC, Framework::LoadTrafficEnabled());
 
     m_layers->addAction(QIcon(":/navig64/subway.png"), Tr("button_layer_subway"),
                         std::bind(&MainWindow::OnLayerEnabled, this, TRANSIT), true);
@@ -887,11 +886,10 @@ void MainWindow::SetLayerEnabled(LayerType type, bool enable)
   auto & frm = m_pDrawWidget->GetFramework();
   switch (type)
   {
-  // @todo Uncomment when we will integrate a traffic provider.
-  // case TRAFFIC:
-  //   frm.GetTrafficManager().SetEnabled(enable);
-  //   frm.SaveTrafficEnabled(enable);
-  //   break;
+  case TRAFFIC:
+    frm.GetTrafficManager().SetEnabled(enable);
+    frm.SaveTrafficEnabled(enable);
+    break;
   case TRANSIT:
     frm.GetTransitManager().EnableTransitSchemeMode(enable);
     frm.SaveTransitSchemeEnabled(enable);
