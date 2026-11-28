@@ -348,6 +348,7 @@ void TrafficManager::OnTrafficRequestFailed(traffic::TrafficInfo && info)
     m_currentCacheSizeBytes -= it->second.m_dataSize;
     it->second.m_dataSize = 0;
     it->second.m_isLoaded = false;
+    it->second.m_dataTimestamp = 0;
     // The next answer must carry the data even if it is the one that was shown before.
     m_trafficETags.erase(info.GetMwmId());
 
@@ -360,16 +361,35 @@ void TrafficManager::OnTrafficRequestFailed(traffic::TrafficInfo && info)
 }
 
 // static
-TrafficManager::ResponseAction TrafficManager::ActionForResponse(bool isNewData, bool hasTraffic, bool isLoaded)
+TrafficManager::ResponseAction TrafficManager::ActionForResponse(bool isNewData, bool hasTraffic, bool isLoaded,
+                                                                 bool isOutdated)
 {
   if (!isNewData)
-    return isLoaded ? ResponseAction::Keep : ResponseAction::RequestAgain;
-  return hasTraffic ? ResponseAction::Update : ResponseAction::Clear;
+  {
+    if (!isLoaded)
+      return ResponseAction::RequestAgain;
+    return isOutdated ? ResponseAction::Clear : ResponseAction::Keep;
+  }
+  return hasTraffic && !isOutdated ? ResponseAction::Update : ResponseAction::Clear;
+}
+
+// static
+bool TrafficManager::ChangesTraffic(ResponseAction action, bool hadTraffic, bool isSameTraffic)
+{
+  switch (action)
+  {
+  case ResponseAction::Update: return !hadTraffic || !isSameTraffic;
+  case ResponseAction::Clear: return hadTraffic;
+  case ResponseAction::Keep:
+  case ResponseAction::RequestAgain: return false;
+  }
+  return false;
 }
 
 void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
 {
   ResponseAction action;
+  bool changesTraffic = false;
   {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -377,7 +397,16 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
     if (it == m_mwmCache.end())
       return;
 
-    action = ActionForResponse(info.IsNewData(), !info.GetColoring().empty(), it->second.m_isLoaded);
+    // The server answers but the traffic it has may be old: a publisher that stopped leaves its last files behind.
+    // By the clock of the server if it says the time, so that a device with a wrong clock sees the same traffic.
+    auto const now = info.GetServerTime() != 0
+                         ? info.GetServerTime()
+                         : static_cast<uint64_t>(duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
+    auto const timestamp = info.IsNewData() ? info.GetTimestamp() : it->second.m_dataTimestamp;
+    bool const isOutdated = traffic::TrafficInfo::IsOutdated(timestamp, now);
+    action = ActionForResponse(info.IsNewData(), !info.GetColoring().empty(), it->second.m_isLoaded, isOutdated);
+    if (isOutdated)
+      LOG(LINFO, ("The traffic of", info.GetMwmId(), "is", now - timestamp, "seconds old and is not used."));
 
     it->second.m_isWaitingForResponse = false;
     it->second.m_failedRequestsCount = 0;
@@ -398,7 +427,13 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
     {
       // Update cache.
       size_t constexpr kElementSize = sizeof(traffic::TrafficInfo::RoadSegmentId) + sizeof(traffic::SpeedGroup);
-      size_t const dataSize = info.GetColoring().size() * kElementSize;
+      // Nothing is kept of traffic that is not used. Its timestamp is dropped with it, so that
+      // "not modified" after it does not remove the traffic, and rebuild the route, again and again.
+      size_t const dataSize = action == ResponseAction::Update ? info.GetColoring().size() * kElementSize : 0;
+      uint64_t const dataHash = action == ResponseAction::Update ? info.GetContentHash() : 0;
+      changesTraffic = ChangesTraffic(action, it->second.m_dataSize != 0, dataHash == it->second.m_dataHash);
+      it->second.m_dataHash = dataHash;
+      it->second.m_dataTimestamp = action == ResponseAction::Update ? info.GetTimestamp() : 0;
       ASSERT_GREATER_OR_EQUAL(m_currentCacheSizeBytes, it->second.m_dataSize, ());
       m_currentCacheSizeBytes = m_currentCacheSizeBytes - it->second.m_dataSize + dataSize;
       it->second.m_dataSize = dataSize;
@@ -407,6 +442,10 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
 
     UpdateState();
   }
+
+  // The same traffic again, or none where there was none: the roads and the route stay as they are.
+  if (!changesTraffic)
+    return;
 
   if (action == ResponseAction::Update)
   {

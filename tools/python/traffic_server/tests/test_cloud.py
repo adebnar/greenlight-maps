@@ -4,7 +4,8 @@ import unittest
 from traffic_server import cloud, matcher, storage
 from traffic_server import traffic_format as tf
 
-T0 = 1795806270
+# Ten seconds into a step of the timestamp of the files: the minutes that follow are in the same step.
+T0 = 1795806010
 A, B, C = "261110/A.traffic", "261110/B.traffic", "261110/Cote d'Ivoire.traffic"
 MATCHING_A = {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}
 MATCHING_B = {"S2": matcher.Station(60.0, [(20, 0, 1, False)])}
@@ -108,6 +109,22 @@ class RunOnceTest(CloudTestCase):
         self.assertEqual((summary["changed"], summary["accepted"], summary["sample_time"]), (0, True, T0 + 60))
         self.assertTrue(summary["ok"])
 
+    def test_unchanged_traffic_is_written_again_when_its_timestamp_gets_old(self):
+        # The app takes traffic older than a quarter of an hour for none: a file that says nothing
+        # new must still say that the service is alive.
+        now = 1795806000 + 10
+        self.run_once(now, (now - 20, SPEEDS))
+        self.assertEqual(tf.timestamp(self.public.objects[A]), 1795806000)
+        self.public.writes.clear()
+        for minute in range(1, 5):
+            self.run_once(now + 60 * minute, (now + 60 * minute - 20, SPEEDS), cold=True)
+        self.assertEqual(self.public.writes, [])
+        summary = self.run_once(now + 300, (now + 280, SPEEDS), cold=True)
+        self.assertEqual(sorted(self.public.writes), [A, B])
+        self.assertEqual(summary["changed"], 2)
+        self.assertEqual(tf.timestamp(self.public.objects[A]), 1795806300)
+        self.assertEqual(tf.decode(self.public.objects[A]), JAM_A)
+
     def test_only_the_changed_region_is_rewritten(self):
         self.run_once(T0 + 20, (T0, SPEEDS))
         self.public.writes.clear()
@@ -130,7 +147,8 @@ class RunOnceTest(CloudTestCase):
         for error in (OSError("HTTP 503"), ValueError("Not XML")):
             summary = self.run_once(T0 + 20 + 300, error=error, cold=True, level="WARNING")
             self.assertEqual(self.published(A), JAM_A)
-            self.assertEqual((summary["stale"], summary["accepted"], summary["changed"]), (False, False, 0))
+            # (The files may be written again, with a new timestamp: the service is alive.)
+            self.assertEqual((summary["stale"], summary["accepted"]), (False, False))
             # The feed is not ours: its failure is not a failure of the service.
             self.assertTrue(summary["ok"])
             self.assertEqual(len(summary["errors"]), 1)

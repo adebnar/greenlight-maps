@@ -8,11 +8,24 @@ class TrafficFormatTest(unittest.TestCase):
     def test_one_run_matches_the_bytes_the_app_reads(self):
         # The same bytes are in TrafficInfo_MalformedRunsThrow of libs/traffic/traffic_tests.
         data = tf.encode([tf.Run(fid=5, first=2, count=3, reverse=True, group=tf.G1)])
-        self.assertEqual(zlib.decompress(data), bytes([2, 1, 5, 2, 2, 0x11]))
+        self.assertEqual(zlib.decompress(data), bytes([3, 0, 1, 5, 2, 2, 0x11]))
 
     def test_no_traffic(self):
-        self.assertEqual(zlib.decompress(tf.encode([])), bytes([2, 0]))
+        self.assertEqual(zlib.decompress(tf.encode([])), bytes([3, 0, 0]))
         self.assertEqual(tf.decode(tf.encode([])), [])
+
+    def test_timestamp(self):
+        runs = [tf.Run(fid=5, first=2, count=3, reverse=True, group=tf.G1)]
+        # 300 is 0xAC 0x02 as a varuint.
+        self.assertEqual(zlib.decompress(tf.encode(runs, 300)), bytes([3, 0xAC, 0x02, 1, 5, 2, 2, 0x11]))
+        for timestamp in (0, 1, 1795825650, 1 << 40):
+            data = tf.encode(runs, timestamp)
+            self.assertEqual(tf.timestamp(data), timestamp)
+            self.assertEqual(tf.decode(data), runs)
+        self.assertEqual(tf.timestamp(tf.encode(runs)), 0)
+        for bad in (-1, 1.5, 1 << 64):
+            with self.assertRaises(ValueError):
+                tf.encode(runs, bad)
 
     def test_round_trip_is_sorted_by_feature(self):
         runs = [

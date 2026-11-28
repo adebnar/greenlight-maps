@@ -84,14 +84,19 @@ public:
   {
     // Show the traffic of the answer and use it for routing.
     Update,
-    // The answer says that there is no traffic: remove what was shown before.
+    // The answer says that there is no traffic, or the traffic it has is too old: remove what was shown before.
     Clear,
     // The traffic has not changed since the last answer.
     Keep,
     // "Not changed", but the traffic it refers to is not there any more: ask for the data itself.
     RequestAgain
   };
-  static ResponseAction ActionForResponse(bool isNewData, bool hasTraffic, bool isLoaded);
+  // |isOutdated| is about the traffic of the answer if |isNewData|, and about the traffic in use otherwise.
+  static ResponseAction ActionForResponse(bool isNewData, bool hasTraffic, bool isLoaded, bool isOutdated);
+  // Returns true if |action| changes the traffic that is shown and used for routing: |hadTraffic| says
+  // whether there was any, and |isSameTraffic| whether the traffic of the answer is the same as it.
+  // A server writes its files again every few minutes although nothing has changed.
+  static bool ChangesTraffic(ResponseAction action, bool hadTraffic, bool isSameTraffic);
 
   void UpdateViewport(ScreenBase const & screen);
   void UpdateMyPosition(MyPosition const & myPosition);
@@ -118,6 +123,10 @@ private:
 
     bool m_isLoaded;
     size_t m_dataSize;
+    // When the traffic in use was made, in seconds since the epoch; zero if it is not dated or there is none.
+    uint64_t m_dataTimestamp = 0;
+    // TrafficInfo::GetContentHash() of the traffic in use.
+    uint64_t m_dataHash = 0;
 
     std::chrono::time_point<std::chrono::steady_clock> m_lastActiveTime;
     std::chrono::time_point<std::chrono::steady_clock> m_lastRequestTime;

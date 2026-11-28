@@ -25,8 +25,10 @@ While the layer is off, no traffic request is made.
 
 When the server has no files for a region or sends something unreadable, the region has no traffic:
 what was shown before is removed from the map and from routing. When the server cannot be reached,
-the last known traffic stays for six minutes and is removed then. Nothing is shown to the user in
-either case and the request is repeated with the next update.
+the last known traffic stays for six minutes and is removed then. A traffic file says when it was
+made, and traffic made more than 15 minutes ago is not used either: a server can go on answering
+long after whatever made its files has stopped. Nothing is shown to the user in any of these cases
+and the request is repeated with the next update.
 
 ## Speed groups
 
@@ -62,7 +64,8 @@ The app sends `If-None-Match` with the `ETag` of the previous `.traffic` respons
 The file lists the road segments that have traffic; all other segments have none. A road segment is
 named as the map file names it: the feature id, the index of the segment in the feature and the direction.
 
-Layout, zlib-compressed: a version byte (2), the number of runs as a varuint, then the runs. A run is a
+Layout, zlib-compressed: a version byte (3), the time the file was made as a varuint (seconds since
+1970 UTC), the number of runs as a varuint, then the runs. A run is a
 stretch of consecutive segments of one feature in one direction with one value:
 
 | Field | Encoding |
@@ -75,15 +78,22 @@ stretch of consecutive segments of one feature in one direction with one value:
 A varuint is a number in groups of 7 bits, lowest first, one group per byte; the highest bit of a byte
 says that another byte follows. Runs are ordered by feature id. If a segment is in two runs, the later one counts.
 
+The app compares the time of the file with the time of the server, the `Date` header of its answer,
+and takes traffic older than 15 minutes for no traffic, also when the server answers "not modified"
+for a file it got earlier. Without a `Date` header it goes by its own clock. So a server has to make
+the file anew every few minutes even if the traffic stays the same; the same traffic again is not
+drawn again and does not rebuild a route. The time 0 means "not dated": such a file never gets old;
+`traffic_tool` writes it. A time ahead of the clock is accepted.
+
 The file comes from the network, so the decoder rejects anything that is not a complete file of this
 version, and a file with traffic for more than 2^20 segments.
 
 The app cannot tell whether a file was made for its build of the map: feature ids of another build
 would colour the wrong roads. The server must publish a file only under the map version it was made for.
 
-Earlier versions (0 and 1) had one value for every road segment of the map and needed a second file,
-`<Region>.traffic.keys`, with the list of all segments: about 400 KB per region. The app no longer
-requests it.
+Earlier versions: 2 was the same without the time; 0 and 1 had one value for every road segment of
+the map and needed a second file, `<Region>.traffic.keys`, with the list of all segments, about
+400 KB per region. The app reads none of them and no longer requests the second file.
 
 ### Measured sizes
 
@@ -95,8 +105,11 @@ requests it.
 | Two jams, 1,110 segments | 410 bytes |
 | All 80,233 motorway and trunk segments slowed down | 11,158 bytes |
 
-One region on the screen for an hour is 60 requests of this size at most; with an `ETag` an unchanged
-file is not sent again.
+These are sizes of version 2. The time adds one byte to a file that is not dated and five to one that is.
+
+One region on the screen for an hour is 60 requests of this size at most; with an `ETag` a file that
+is still the same is not sent again. A server that dates its files in steps of five minutes sends
+traffic that does not change 12 times an hour.
 
 ## Traffic server
 

@@ -89,6 +89,30 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(os.stat(path).st_mtime, 1)
             self.assertEqual(publisher.publish(regions, {"S2": 20.0}, out), 1)
 
+    def test_file_says_when_it_was_made(self):
+        # In steps of REFRESH_S, so that traffic that does not change is the same file for a while.
+        self.assertEqual(publisher.REFRESH_S, 300)
+        self.assertEqual(publisher.file_timestamp(1795806270.9), 1795806000)
+        self.assertEqual(publisher.file_timestamp(1795806300), 1795806300)
+        with tempfile.TemporaryDirectory() as out:
+            regions = {(261110, "R"): MATCHING}
+            path = os.path.join(out, "261110", "R.traffic")
+
+            def stamp():
+                with open(path, "rb") as f:
+                    return tf.timestamp(f.read())
+
+            self.assertEqual(publisher.write_files(regions, {"S2": 59.0}, out, 1795806010), (1, 0))
+            self.assertEqual(stamp(), 1795806000)
+            # The same traffic a minute later is the same file, and the web server says "not modified".
+            self.assertEqual(publisher.write_files(regions, {"S2": 59.0}, out, 1795806070), (0, 0))
+            # After REFRESH_S it is written again: the app takes traffic that is too old for none.
+            self.assertEqual(publisher.write_files(regions, {"S2": 59.0}, out, 1795806300), (1, 0))
+            self.assertEqual(stamp(), 1795806300)
+            # Changed traffic is written at once, with the time of its step.
+            self.assertEqual(publisher.write_files(regions, {"S2": 20.0}, out, 1795806330), (1, 0))
+            self.assertEqual(stamp(), 1795806300)
+
     def test_load_regions(self):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "261110"))

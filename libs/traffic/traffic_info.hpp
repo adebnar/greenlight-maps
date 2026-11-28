@@ -56,6 +56,9 @@ public:
   // Traffic values for more road segments than this are not accepted: every segment with
   // traffic takes memory in the coloring, and real traffic covers a small share of the roads.
   static size_t constexpr kMaxSegmentsCount = size_t{1} << 20;
+  // Traffic made longer ago than this is not shown: the server has stopped making it.
+  // A server renews the timestamp of traffic that does not change every few minutes.
+  static uint64_t constexpr kMaxDataAgeSec = 15 * 60;
 
   enum class Availability
   {
@@ -122,6 +125,14 @@ public:
 
   static TrafficInfo BuildForTesting(Coloring && coloring);
 
+  // Returns true if traffic made at |timestamp| is too old at |now|, both in seconds since the epoch.
+  // A zero timestamp means that the traffic is not dated, and it is never too old.
+  static bool IsOutdated(uint64_t timestamp, uint64_t now);
+
+  // The seconds since the epoch of the Date header of an HTTP answer ("Sat, 28 Nov 2026 16:04:44 GMT"),
+  // zero if |date| is not one.
+  static uint64_t ParseHttpDate(std::string_view date);
+
   // Fetches the latest traffic data from the server and updates the coloring and ETag.
   // Construct the url by passing an MwmId.
   // The ETag or entity tag is part of HTTP, the protocol for the World Wide Web.
@@ -143,6 +154,15 @@ public:
   // Returns true if the last ReceiveTrafficData() brought the traffic from the server,
   // false if the server answered that it has not changed.
   bool IsNewData() const { return m_isNewData; }
+  // When the traffic of the last ReceiveTrafficData() was made, in seconds since the epoch.
+  // Zero if it is not dated or if IsNewData() is false.
+  uint64_t GetTimestamp() const { return m_timestamp; }
+  // The time of the server when it answered the last ReceiveTrafficData(), in seconds since the epoch.
+  // Zero if the server did not say. The age of traffic is measured against it rather than against the
+  // clock of the device, which may be wrong.
+  uint64_t GetServerTime() const { return m_serverTime; }
+  // The same for the same traffic, and different for different traffic as good as always.
+  uint64_t GetContentHash() const;
 
   // Extracts RoadSegmentIds from mwm and stores them in a sorted order.
   static void ExtractTrafficKeys(std::string const & mwmPath, std::vector<RoadSegmentId> & result);
@@ -161,18 +181,20 @@ public:
   static void DeserializeTrafficKeys(std::vector<uint8_t> const & data, std::vector<RoadSegmentId> & result);
 
   // The traffic values name the road segments they are for, so no keys are needed to read them.
-  // A version byte and the number of runs are followed by the runs, all of it zlib-compressed.
+  // A version byte, the time the values were made (a varuint of seconds since the epoch, zero if
+  // they are not dated) and the number of runs are followed by the runs, all of it zlib-compressed.
   // A run is a stretch of consecutive segments of one feature in one direction with one value:
   //   varuint  the feature id minus the feature id of the previous run
   //   varuint  the index of the first segment
   //   varuint  the number of segments minus one
   //   byte     bits 0-2 the speed group, bit 3 the provenance, bit 4 the direction, bits 5-7 zero
   // The segments of |values| may come in any order but each of them only once.
-  static void SerializeTrafficValues(SegmentValues const & values, std::vector<uint8_t> & result);
+  static void SerializeTrafficValues(SegmentValues const & values, uint64_t timestamp, std::vector<uint8_t> & result);
 
   // Throws Reader::Exception if |data| is not a complete set of values of the latest version.
   // The data comes from the network, so nothing about it is assumed.
-  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result);
+  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result,
+                                       uint64_t & timestamp);
 
 private:
   enum class ServerDataStatus
@@ -185,6 +207,7 @@ private:
 
   friend void UnitTest_TrafficInfo_UpdateTrafficData();
   friend void UnitTest_TrafficInfo_UpdateTrafficData_LastValueOfSegmentWins();
+  friend void UnitTest_TrafficInfo_ContentHash();
 
   // Tries to read the traffic values from server into |values|.
   // |etag| is changed only if new values were read.
@@ -204,6 +227,8 @@ private:
   MwmSet::MwmId m_mwmId;
   Availability m_availability = Availability::Unknown;
   bool m_isNewData = false;
+  uint64_t m_timestamp = 0;
+  uint64_t m_serverTime = 0;
   int64_t m_currentDataVersion = 0;
 };
 

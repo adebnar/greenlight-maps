@@ -101,6 +101,10 @@ road (S1270 and S1271 of U.S.12 are 400 m from it).
   alone and the exit code is 1.
 - A file that did not change is not rewritten, so the web server keeps answering `304 Not Modified`.
   Files are replaced in one step.
+- A file says when it was made, in steps of five minutes: traffic that stays the same is written
+  again once per step. The app does not use traffic older than 15 minutes by the clock of the web
+  server (its `Date` header), so the clocks of the publisher and of the web server have to agree, and
+  an app that is asking for a region stops using the files of a dead publisher 10 to 15 minutes later.
 
 For Minneapolis (map version 261110) the matching covers 1,745 stations and 22,678 road segments,
 and the published file is about 4.7 KB.
@@ -158,7 +162,8 @@ Differences from the loop:
 - One sample a minute. `--window 150` keeps three samples for the median.
 - A feed that has stopped is noticed by the clock of the service, and the files then say "no traffic".
 - Nothing clears the files if the service itself stops being called: the last traffic stays in the
-  bucket. Set up the alert below.
+  bucket. The app stops using it after 15 minutes, by the time in the file. Set up the alert below
+  to hear of it.
 - The storage provider sees the requests of the app (IP address, region file). No access logs are
   enabled on the bucket.
 

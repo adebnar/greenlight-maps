@@ -100,6 +100,18 @@ def load_regions(match_dir: str) -> Regions:
     return regions
 
 
+# The timestamp of a traffic file moves in steps of this many seconds. Within a step, traffic that
+# does not change is the same file, which is not written again and for which the web server answers
+# "not modified". The app takes traffic older than 15 minutes for none (TrafficInfo::kMaxDataAgeSec),
+# so three steps may be missed before it does.
+REFRESH_S = 300
+
+
+def file_timestamp(now: float) -> int:
+    """What a traffic file made at |now| says about when it was made."""
+    return int(now // REFRESH_S) * REFRESH_S
+
+
 def _write_file(path: str, data: bytes, out_dir: str) -> bool:
     try:
         with open(path, "rb") as f:
@@ -120,17 +132,19 @@ def _write_file(path: str, data: bytes, out_dir: str) -> bool:
     return True
 
 
-def write_files(regions: Regions, speeds: Dict[str, float], out_dir: str) -> Tuple[int, int]:
+def write_files(regions: Regions, speeds: Dict[str, float], out_dir: str, now: Optional[float] = None) -> Tuple[int, int]:
     """Writes <out_dir>/<map version>/<Region>.traffic. Returns the numbers of files that changed and that failed.
 
     A file is replaced in one step, so a web server never sends half of it, and a file that
-    did not change is left alone, so the web server keeps answering "not modified".
+    did not change is left alone, so the web server keeps answering "not modified". The files say
+    that they were made at |now|, by default the clock of this machine: see file_timestamp().
     """
+    timestamp = file_timestamp(time.time() if now is None else now)
     changed = failed = 0
     for (version, region), matching in regions.items():
         # A region that cannot be written must not keep the others from being written.
         try:
-            data = tf.encode(build_runs(matching, speeds))
+            data = tf.encode(build_runs(matching, speeds), timestamp)
             version_dir = os.path.join(out_dir, str(version))
             os.makedirs(version_dir, exist_ok=True)
             changed += _write_file(os.path.join(version_dir, region + TRAFFIC_SUFFIX), data, out_dir)
@@ -249,14 +263,14 @@ class Publisher:
             log.exception("No new sample")
 
         speeds = self._speeds()
-        changed, failed = write_files(self._regions, speeds, self._out_dir)
+        changed, failed = write_files(self._regions, speeds, self._out_dir, self._clock())
         log.info("%d stations with a speed, %d of %d files changed", len(speeds), changed, len(self._regions))
         if not failed:
             _touch(os.path.join(self._out_dir, HEARTBEAT_FILE))
 
     def clear(self) -> None:
         """Writes "no traffic" for every region."""
-        changed, failed = write_files(self._regions, {}, self._out_dir)
+        changed, failed = write_files(self._regions, {}, self._out_dir, self._clock())
         log.info("No traffic: %d of %d files changed, %d failed", changed, len(self._regions), failed)
 
     def run(self, interval_s: float, sleep: Callable[[float], None] = time.sleep) -> None:

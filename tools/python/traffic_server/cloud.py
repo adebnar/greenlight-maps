@@ -200,18 +200,20 @@ def _accept(smoother: publisher.Smoother, timestamp: int, speeds: Dict[str, floa
 
 
 def _write_files(
-    regions: publisher.Regions, speeds: Dict[str, float], store: Store, hashes: Dict[str, str], errors: List[str]
+    regions: publisher.Regions, speeds: Dict[str, float], store: Store, hashes: Dict[str, str], errors: List[str], now: float
 ) -> Tuple[Dict[str, str], int, int]:
     """Writes the files that are not what |hashes| says. Returns the hashes of what the store has now,
     and the numbers of files that changed and that failed.
     """
     written: Dict[str, str] = {}
     changed = failed = 0
+    # In steps: traffic that does not change is written again once per step, not once per cycle.
+    timestamp = publisher.file_timestamp(now)
     for (version, region), matching in regions.items():
         name = f"{version}/{region}{publisher.TRAFFIC_SUFFIX}"
         # A region that cannot be written must not keep the others from being written.
         try:
-            data = tf.encode(publisher.build_runs(matching, speeds))
+            data = tf.encode(publisher.build_runs(matching, speeds), timestamp)
             digest = hashlib.sha256(data).hexdigest()
             if hashes.get(name) != digest:
                 # Without a hash until it is written: after a failure nobody knows what the store has.
@@ -275,7 +277,7 @@ def run_once(
     speeds = {} if stale or latest is None else smoother.speeds(latest)
 
     hashes = {} if memory.state_lost else state.hashes
-    state.hashes, changed, failed = _write_files(regions, speeds, public_store, hashes, errors)
+    state.hashes, changed, failed = _write_files(regions, speeds, public_store, hashes, errors, now)
     state.samples = smoother.samples
 
     # Last, so that it never says more than was done.

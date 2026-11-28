@@ -283,7 +283,8 @@ int main(int argc, char ** argv)
   std::cout << "Segments with traffic: " << segmentValues.size() << std::endl;
 
   std::vector<uint8_t> valuesData;
-  TrafficInfo::SerializeTrafficValues(segmentValues, valuesData);
+  // Not dated: a file made by hand is for trying things out and must not expire while one does.
+  TrafficInfo::SerializeTrafficValues(segmentValues, 0 /* timestamp */, valuesData);
 
   return WriteFile(base::JoinPath(dir, region + TRAFFIC_FILE_EXTENSION), valuesData) ? 0 : 1;
 }

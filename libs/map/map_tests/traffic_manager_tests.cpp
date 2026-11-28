@@ -50,11 +50,12 @@ UNIT_TEST(TrafficManager_DropsDataAfterLongNetworkLoss)
 UNIT_TEST(TrafficManager_NewEmptyDataClearsTraffic)
 {
   using Action = TrafficManager::ResponseAction;
-  TEST_EQUAL(TrafficManager::ActionForResponse(true /* isNewData */, true /* hasTraffic */, true /* isLoaded */),
+  TEST_EQUAL(TrafficManager::ActionForResponse(true /* isNewData */, true /* hasTraffic */, true /* isLoaded */,
+                                               false /* isOutdated */),
              Action::Update, ());
-  TEST_EQUAL(TrafficManager::ActionForResponse(true, false, true), Action::Clear, ());
-  TEST_EQUAL(TrafficManager::ActionForResponse(true, false, false), Action::Clear, ());
-  TEST_EQUAL(TrafficManager::ActionForResponse(false, false, true), Action::Keep, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(true, false, true, false), Action::Clear, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(true, false, false, false), Action::Clear, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(false, false, true, false), Action::Keep, ());
 }
 
 // "Not modified" for a region whose traffic is not there any more (it was switched off and on
@@ -62,7 +63,40 @@ UNIT_TEST(TrafficManager_NewEmptyDataClearsTraffic)
 UNIT_TEST(TrafficManager_NotModifiedWithoutDataIsRequestedAgain)
 {
   using Action = TrafficManager::ResponseAction;
-  TEST_EQUAL(TrafficManager::ActionForResponse(false /* isNewData */, false /* hasTraffic */, false /* isLoaded */),
+  TEST_EQUAL(TrafficManager::ActionForResponse(false /* isNewData */, false /* hasTraffic */, false /* isLoaded */,
+                                               false /* isOutdated */),
              Action::RequestAgain, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(false, false, false, true), Action::RequestAgain, ());
+}
+
+// A server that still answers but has stopped making traffic files: what it has is old, and old
+// traffic is removed whether it comes as a file or as "not modified".
+UNIT_TEST(TrafficManager_OutdatedDataClearsTraffic)
+{
+  using Action = TrafficManager::ResponseAction;
+  TEST_EQUAL(TrafficManager::ActionForResponse(true /* isNewData */, true /* hasTraffic */, true /* isLoaded */,
+                                               true /* isOutdated */),
+             Action::Clear, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(true, true, false, true), Action::Clear, ());
+  TEST_EQUAL(TrafficManager::ActionForResponse(false, false, true, true), Action::Clear, ());
+}
+
+// A server writes its files again every few minutes so that they say they are fresh. The same
+// traffic again must not draw the roads or build the route again, and neither must "no traffic"
+// where there was none.
+UNIT_TEST(TrafficManager_SameTrafficAgainChangesNothing)
+{
+  using Action = TrafficManager::ResponseAction;
+  TEST(TrafficManager::ChangesTraffic(Action::Update, false /* hadTraffic */, false /* isSameTraffic */), ());
+  TEST(TrafficManager::ChangesTraffic(Action::Update, true, false), ());
+  TEST(!TrafficManager::ChangesTraffic(Action::Update, true, true), ());
+  // Nothing was there: what the hash of nothing was does not matter.
+  TEST(TrafficManager::ChangesTraffic(Action::Update, false, true), ());
+
+  TEST(TrafficManager::ChangesTraffic(Action::Clear, true, false), ());
+  TEST(!TrafficManager::ChangesTraffic(Action::Clear, false, false), ());
+
+  TEST(!TrafficManager::ChangesTraffic(Action::Keep, true, true), ());
+  TEST(!TrafficManager::ChangesTraffic(Action::RequestAgain, false, false), ());
 }
 }  // namespace traffic_manager_tests

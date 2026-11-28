@@ -1,9 +1,9 @@
 """The traffic file the app downloads: <map version>/<Region>.traffic, see docs/TRAFFIC.md."""
 
 import zlib
-from typing import Iterable, List, NamedTuple
+from typing import Iterable, List, NamedTuple, Tuple
 
-VERSION = 2
+VERSION = 3
 
 # traffic::SpeedGroup of libs/traffic/speed_groups.hpp.
 G0, G1, G2, G3, G4, G5, TEMP_BLOCK = range(7)
@@ -36,8 +36,12 @@ def _varuint(value: int) -> bytes:
     return bytes(out)
 
 
-def encode(runs: Iterable[Run]) -> bytes:
-    """Raises ValueError for anything the app would not read."""
+def encode(runs: Iterable[Run], timestamp: int = 0) -> bytes:
+    """|timestamp| is when the traffic was made, in seconds since the epoch; 0 for a file that is not
+    dated and that the app never takes for too old. Raises ValueError for anything the app would not read.
+    """
+    if type(timestamp) is not int or not 0 <= timestamp < 1 << 64:
+        raise ValueError(f"Not a timestamp: {timestamp!r}")
     runs = sorted(runs, key=lambda r: (r.fid, r.reverse, r.first))
     body = bytearray()
     prev_fid = 0
@@ -57,11 +61,20 @@ def encode(runs: Iterable[Run]) -> bytes:
         prev_fid = r.fid
     if num_segments > MAX_SEGMENTS:
         raise ValueError(f"Traffic for {num_segments} segments; the app accepts {MAX_SEGMENTS}")
-    return zlib.compress(bytes([VERSION]) + _varuint(len(runs)) + bytes(body), 9)
+    return zlib.compress(bytes([VERSION]) + _varuint(timestamp) + _varuint(len(runs)) + bytes(body), 9)
+
+
+def timestamp(data: bytes) -> int:
+    """The timestamp of what encode() wrote."""
+    return _decode(data)[0]
 
 
 def decode(data: bytes) -> List[Run]:
     """Reads what encode() wrote. It is for tests and diagnostics and does not check its input."""
+    return _decode(data)[1]
+
+
+def _decode(data: bytes) -> Tuple[int, List[Run]]:
     raw = zlib.decompress(data)
     pos = 1
 
@@ -78,6 +91,7 @@ def decode(data: bytes) -> List[Run]:
 
     if raw[0] != VERSION:
         raise ValueError(f"Version {raw[0]}")
+    made_at = varuint()
     runs = []
     fid = 0
     for _ in range(varuint()):
@@ -87,4 +101,4 @@ def decode(data: bytes) -> List[Run]:
         flags = raw[pos]
         pos += 1
         runs.append(Run(fid, first, count, bool(flags & _REVERSE_FLAG), flags & 0x07, bool(flags & _CROWD_FLAG)))
-    return runs
+    return made_at, runs

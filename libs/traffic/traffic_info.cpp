@@ -21,6 +21,7 @@
 #include "base/assert.hpp"
 #include "base/logging.hpp"
 #include "base/string_utils.hpp"
+#include "base/timegm.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -37,6 +38,7 @@ namespace traffic
 namespace
 {
 char const kETag[] = "etag";
+char const kDate[] = "date";
 
 // A run of traffic values ends with a byte of flags.
 uint8_t constexpr kGroupMask = 0x07;
@@ -135,7 +137,7 @@ TrafficInfo::RoadSegmentId::RoadSegmentId(uint32_t fid, uint16_t idx, uint8_t di
 
 // static
 uint8_t const TrafficInfo::kLatestKeysVersion = 0;
-uint8_t const TrafficInfo::kLatestValuesVersion = 2;
+uint8_t const TrafficInfo::kLatestValuesVersion = 3;
 
 TrafficInfo::TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion)
   : m_mwmId(mwmId)
@@ -182,6 +184,72 @@ TrafficInfo TrafficInfo::BuildForTesting(Coloring && coloring)
   return info;
 }
 
+// static
+bool TrafficInfo::IsOutdated(uint64_t timestamp, uint64_t now)
+{
+  return timestamp != 0 && now > timestamp && now - timestamp > kMaxDataAgeSec;
+}
+
+// static
+uint64_t TrafficInfo::ParseHttpDate(std::string_view date)
+{
+  // The one format servers send (RFC 9110, IMF-fixdate): "Sat, 28 Nov 2026 16:04:44 GMT".
+  strings::Trim(date);
+  size_t constexpr kLength = 29;
+  if (date.size() != kLength || date.substr(3, 2) != ", " || date[7] != ' ' || date[11] != ' ' || date[16] != ' ' ||
+      date[19] != ':' || date[22] != ':' || date.substr(25) != " GMT")
+  {
+    return 0;
+  }
+
+  auto const number = [&date](size_t pos, size_t count, int & result)
+  {
+    result = 0;
+    for (size_t i = pos; i < pos + count; ++i)
+    {
+      if (date[i] < '0' || date[i] > '9')
+        return false;
+      result = result * 10 + (date[i] - '0');
+    }
+    return true;
+  };
+
+  static constexpr std::string_view kMonths = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  auto const monthPos = kMonths.find(date.substr(8, 3));
+  int day, year, hour, min, sec;
+  if (monthPos == std::string_view::npos || monthPos % 3 != 0 || !number(5, 2, day) || !number(12, 4, year) ||
+      !number(17, 2, hour) || !number(20, 2, min) || !number(23, 2, sec))
+  {
+    return 0;
+  }
+  int const month = static_cast<int>(monthPos / 3) + 1;
+  if (year < 1970 || day < 1 || day > base::DaysOfMonth(year, month) || hour > 23 || min > 59 || sec > 60)
+    return 0;
+
+  auto const time = base::TimeGM(year, month, day, hour, min, sec);
+  return time > 0 ? static_cast<uint64_t>(time) : 0;
+}
+
+uint64_t TrafficInfo::GetContentHash() const
+{
+  // FNV-1a over the segments in their order, which is that of the map.
+  uint64_t hash = 14695981039346656037ULL;
+  auto const add = [&hash](uint64_t value)
+  {
+    for (int i = 0; i < 8; ++i)
+    {
+      hash ^= (value >> (8 * i)) & 0xFF;
+      hash *= 1099511628211ULL;
+    }
+  };
+  for (auto const & [id, group] : m_coloring)
+  {
+    add((uint64_t{id.GetFid()} << 16) | (uint64_t{id.GetIdx()} << 1) | id.GetDir());
+    add((uint64_t{static_cast<uint8_t>(group)} << 1) | (m_crowdSourced.contains(id) ? 1 : 0));
+  }
+  return hash;
+}
+
 bool TrafficInfo::ReceiveTrafficData(std::string & etag)
 {
   // Without a data source there is nothing to request and nothing to report as an error.
@@ -193,6 +261,8 @@ bool TrafficInfo::ReceiveTrafficData(std::string & etag)
 
   SegmentValues values;
   m_isNewData = false;
+  m_timestamp = 0;
+  m_serverTime = 0;
   switch (ReceiveTrafficValues(etag, values))
   {
   case ServerDataStatus::New:
@@ -402,7 +472,8 @@ void TrafficInfo::DeserializeTrafficKeys(std::vector<uint8_t> const & data,
 }
 
 // static
-void TrafficInfo::SerializeTrafficValues(SegmentValues const & values, std::vector<uint8_t> & result)
+void TrafficInfo::SerializeTrafficValues(SegmentValues const & values, uint64_t timestamp,
+                                         std::vector<uint8_t> & result)
 {
   // Consecutive segments of one direction of a feature follow each other in this order.
   SegmentValues sorted = values;
@@ -459,6 +530,7 @@ void TrafficInfo::SerializeTrafficValues(SegmentValues const & values, std::vect
   std::vector<uint8_t> buf;
   MemWriter<std::vector<uint8_t>> memWriter(buf);
   WriteToSink(memWriter, kLatestValuesVersion);
+  WriteVarUint(memWriter, timestamp);
   WriteVarUint(memWriter, numRuns);
   memWriter.Write(runs.data(), runs.size());
 
@@ -469,7 +541,8 @@ void TrafficInfo::SerializeTrafficValues(SegmentValues const & values, std::vect
 }
 
 // static
-void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result)
+void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result,
+                                           uint64_t & timestamp)
 {
   using Inflate = coding::ZLib::Inflate;
 
@@ -478,8 +551,8 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, Se
 
   std::vector<uint8_t> decompressedData;
 
-  // A version byte, the number of runs and the runs themselves.
-  size_t constexpr kMaxDecompressedSize = 1 + 10 + kMaxSegmentsCount * kMaxRunSize;
+  // A version byte, the timestamp, the number of runs and the runs themselves.
+  size_t constexpr kMaxDecompressedSize = 1 + 10 + 10 + kMaxSegmentsCount * kMaxRunSize;
   Inflate inflate(Inflate::Format::ZLib);
   if (!inflate(data.data(), data.size(), BoundedInserter(decompressedData, kMaxDecompressedSize)))
     MYTHROW(Reader::Exception, ("Traffic values are not a complete zlib stream."));
@@ -490,6 +563,8 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, Se
   auto const version = ReadPrimitiveFromSource<uint8_t>(src);
   if (version != kLatestValuesVersion)
     MYTHROW(Reader::Exception, ("Unsupported version of traffic values:", version));
+
+  auto const madeAt = ReadVarUintChecked(src);
 
   auto const numRuns = ReadVarUintChecked(src);
   if (numRuns > src.Size() / kMinRunSize)
@@ -530,6 +605,7 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, Se
     MYTHROW(Reader::Exception, ("Unexpected", src.Size(), "bytes after traffic values."));
 
   result = std::move(values);
+  timestamp = madeAt;
 }
 
 TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, SegmentValues & values)
@@ -551,13 +627,21 @@ TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & et
   request.LoadHeaders(true);
   request.SetRawHeader("If-None-Match", etag);
 
-  if (!request.RunHttpRequest() || request.ErrorCode() != 200)
+  bool const isAnswered = request.RunHttpRequest();
+  if (isAnswered)
+  {
+    // Of any answer: "not modified" comes with the time of the server as well.
+    auto const & answerHeaders = request.GetHeaders();
+    if (auto const date = answerHeaders.find(kDate); date != answerHeaders.end())
+      m_serverTime = ParseHttpDate(date->second);
+  }
+  if (!isAnswered || request.ErrorCode() != 200)
     return ProcessFailure(request, version);
   try
   {
     std::string const & response = request.ServerResponse();
     std::vector<uint8_t> contents(response.cbegin(), response.cend());
-    DeserializeTrafficValues(contents, values);
+    DeserializeTrafficValues(contents, values, m_timestamp);
   }
   catch (Reader::Exception const & e)
   {
