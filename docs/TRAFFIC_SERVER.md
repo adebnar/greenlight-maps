@@ -162,6 +162,31 @@ Differences from the loop:
 - The storage provider sees the requests of the app (IP address, region file). No access logs are
   enabled on the bucket.
 
+### New map versions and new stations
+
+A match file is for one build of one map file and for the stations of the feed on the day it was
+made. `rematch` keeps the match files of the bucket up to date; run it once a day where the
+repository and a built `traffic_tool` are:
+
+```bash
+python3 -m traffic_server rematch --private-bucket <private> \
+  --token-command "gcloud auth print-access-token" \
+  --work <directory it may keep> --traffic-tool build/debug/traffic_tool
+```
+
+- The map version is that of `data/countries.json`, the one an app built from the repository
+  downloads (`--map-version` overrides it). The regions are those of the newest map version in the
+  bucket (`--regions` overrides them).
+- For a map version it has not seen, it downloads each map file, exports its roads with
+  `traffic_tool` and keeps only the roads, in `--work`.
+- Every run matches against the configuration of the feed of that day and uploads a match file only
+  if it differs from the one in the bucket. The service reads new match files within ten minutes.
+- A matching with less than 80 % of the stations of the one before (of the same map version, or of
+  the newest earlier one) is not uploaded: that is more likely a broken map file or feed than the truth.
+- The exit code is 1 if a region failed or was refused; the other regions are still done.
+- Match files of old map versions stay and are still published, for apps with older maps. Remove
+  them by hand.
+
 ### Alert
 
 Every cycle writes one line of JSON to the log. `deploy/gcp/healthy-cycles-metric.json` counts the

@@ -3,6 +3,7 @@
   python3 -m traffic_server match   --roads R.roads.tsv --out match/261110/R.match.json [--config metro_config.xml.gz]
   python3 -m traffic_server publish --match match --out www [--once] [--samples stat_sample.xml.gz]
   python3 -m traffic_server serve   --public-bucket B --private-bucket P   (on Google Cloud, without a server)
+  python3 -m traffic_server rematch --private-bucket P --token-command "..." --work W --traffic-tool T   (once a day)
 
 See docs/TRAFFIC_SERVER.md.
 """
@@ -13,7 +14,9 @@ import http.client
 import io
 import logging
 import os
+import shlex
 import signal
+import subprocess
 import sys
 import time
 import urllib.error
@@ -21,13 +24,22 @@ import urllib.request
 import zlib
 from typing import Callable, Optional, Tuple
 
-from traffic_server import cloud, gcs, matcher, mndot, publisher, service, storage
+from traffic_server import cloud, gcs, matcher, mndot, publisher, rematch, service, storage
 
 # Says what the client is; nothing about who runs it.
 USER_AGENT = "traffic-server/1"
 TIMEOUT_S = 20
 # The feed is a few hundred kilobytes; anything much larger is not the feed.
 MAX_DOWNLOAD = 8 << 20
+
+# Map files are tens to hundreds of megabytes.
+MAX_MAP_DOWNLOAD = 4 << 30
+MAP_TIMEOUT_S = 60
+TOOL_TIMEOUT_S = 900
+TOKEN_COMMAND_TIMEOUT_S = 60
+_MAX_TOOL_TEXT = 300
+# tools/python/traffic_server/__main__.py
+REPOSITORY = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 log = logging.getLogger("traffic_server")
 
@@ -174,6 +186,84 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def token_command(command: str) -> Callable[[], str]:
+    """An access token is what |command| prints. Its output is in no message: it may be the token."""
+    argv = shlex.split(command)
+
+    def token() -> str:
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=TOKEN_COMMAND_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise OSError(f"Token command: {type(e).__name__}") from None
+        if done.returncode != 0:
+            raise OSError(f"Token command: exit code {done.returncode}")
+        return done.stdout.strip()
+
+    return token
+
+
+def download(url: str, path: str, max_size: int = MAX_MAP_DOWNLOAD) -> None:
+    """Writes the whole of |url| to |path|. Raises OSError, or ValueError if it is larger than |max_size|."""
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    size = 0
+    try:
+        with urllib.request.urlopen(request, timeout=MAP_TIMEOUT_S) as response, open(path, "wb") as f:
+            while True:
+                block = response.read(1 << 20)
+                if not block:
+                    break
+                size += len(block)
+                if size > max_size:
+                    raise ValueError(f"{url} is larger than {max_size} bytes")
+                f.write(block)
+    except http.client.HTTPException as e:
+        raise OSError(f"{url}: {type(e).__name__}: {e}") from e
+    except urllib.error.HTTPError as e:
+        raise OSError(f"{url}: HTTP {e.code} {e.reason}") from e
+
+
+def roads_exporter(traffic_tool: str, resources: str) -> Callable[[str, str], None]:
+    """traffic_tool --dump_roads, as a function of the map file and the output path."""
+
+    def export(mwm: str, out: str) -> None:
+        argv = [traffic_tool, "--mwm", mwm, "--resources_path", resources, "--dump_roads", out]
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=TOOL_TIMEOUT_S)
+        except subprocess.SubprocessError as e:
+            raise OSError(f"{traffic_tool}: {type(e).__name__}") from None
+        if done.returncode != 0:
+            said = " ".join(done.stderr.split())[-_MAX_TOOL_TEXT:]
+            raise OSError(f"{traffic_tool}: exit code {done.returncode}: {said}")
+
+    return export
+
+
+def cmd_rematch(args) -> int:
+    if not args.private_bucket:
+        print("rematch needs --private-bucket or TRAFFIC_PRIVATE_BUCKET", file=sys.stderr)
+        return 2
+    try:
+        version = args.map_version or rematch.map_version(args.countries)
+        client = gcs.Client(token_source=token_command(args.token_command) if args.token_command else None)
+        store = storage.GcsStore(client, args.private_bucket)
+        regions = args.regions or rematch.served_regions(store)
+        if not regions:
+            print("The bucket has no match files to take the regions from: name them with --regions", file=sys.stderr)
+            return 1
+        data, _ = _read(args.config)
+        corridors = mndot.parse_config(io.BytesIO(data))
+    except (OSError, ValueError) as e:
+        print(f"Nothing was matched: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+
+    roads_of = rematch.roads_source(args.work, args.maps_url, download, roads_exporter(args.traffic_tool, args.resources))
+    results = rematch.rematch(version, regions, corridors, roads_of, store, args.min_share)
+    for r in results:
+        detail = f" ({r.detail})" if r.detail else ""
+        print(f"{version}/{r.region}: {r.action}, {r.stations} stations with roads{detail}")
+    return 0 if rematch.ok(results) else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="traffic_server", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -202,6 +292,20 @@ def main() -> int:
     s.add_argument("--max-age", type=int, default=300, help="seconds after which the last sample is no longer published")
     s.add_argument("--port", type=int, help=f"or PORT, which Cloud Run sets; {service.DEFAULT_PORT} without")
     s.set_defaults(func=cmd_serve)
+
+    r = sub.add_parser("rematch", help="match the map version of the app against today's stations and upload what changed")
+    r.add_argument("--private-bucket", default=os.environ.get("TRAFFIC_PRIVATE_BUCKET"), help="bucket with match/; or TRAFFIC_PRIVATE_BUCKET")
+    r.add_argument("--token-command", help="command that prints an access token for the bucket; without it the metadata server is asked")
+    r.add_argument("--map-version", type=int, help="by default that of --countries")
+    r.add_argument("--countries", default=os.path.join(REPOSITORY, "data", "countries.json"), help="countries.json of the app")
+    r.add_argument("--regions", nargs="+", help="by default the regions of the newest map version in the bucket")
+    r.add_argument("--work", required=True, help="directory that keeps the exported roads")
+    r.add_argument("--traffic-tool", required=True, help="the built traffic_tool")
+    r.add_argument("--resources", default=os.path.join(REPOSITORY, "data"), help="the data directory of the repository")
+    r.add_argument("--maps-url", default="https://cdn.organicmaps.app/maps/", help="<maps url>/<map version>/<Region>.mwm is downloaded")
+    r.add_argument("--config", default=mndot.BASE_URL + mndot.CONFIG_FILE, help="metro_config.xml(.gz), a file or a URL")
+    r.add_argument("--min-share", type=float, default=rematch.MIN_SHARE, help="a matching with fewer stations than this share of the one before is not uploaded")
+    r.set_defaults(func=cmd_rematch)
 
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

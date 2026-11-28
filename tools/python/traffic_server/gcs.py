@@ -1,7 +1,8 @@
 """The little of Google Cloud Storage the traffic server needs, over its JSON API with urllib.
 
 It runs where Google provides a metadata server (Cloud Run, Compute Engine), as the service account
-of the machine. No message and no log has the access token in it.
+of the machine; elsewhere the access token comes from a function. No message and no log has the
+access token in it.
 """
 
 import http.client
@@ -22,6 +23,8 @@ TIMEOUT_S = 15
 TOKEN_TIMEOUT_S = 5
 # A token is asked for again this long before it expires: one that expires on the way is of no use.
 TOKEN_MARGIN_S = 60
+# A token of a token source does not say how long it lasts; it is asked for again after this long.
+TOKEN_SOURCE_LIFETIME_S = 600
 # A match file is a few megabytes; anything much larger is not ours.
 MAX_READ = 64 << 20
 # Of a listing. A thousand names come in a page.
@@ -48,10 +51,18 @@ def _error_text(e: urllib.error.HTTPError) -> str:
 
 
 class Client:
-    def __init__(self, opener: Callable[..., Any] = urllib.request.urlopen, clock: Callable[[], float] = time.monotonic):
-        """|opener| stands for urllib.request.urlopen in tests."""
+    def __init__(
+        self,
+        opener: Callable[..., Any] = urllib.request.urlopen,
+        clock: Callable[[], float] = time.monotonic,
+        token_source: Optional[Callable[[], str]] = None,
+    ):
+        """|opener| stands for urllib.request.urlopen in tests. |token_source| returns an access token,
+        for where there is no metadata server.
+        """
         self._opener = opener
         self._clock = clock
+        self._token_source = token_source
         self._token: Optional[str] = None
         self._token_until = 0.0
 
@@ -77,6 +88,18 @@ class Client:
         return data
 
     def _access_token(self) -> str:
+        if self._token_source is not None:
+            if self._token is None or self._clock() >= self._token_until:
+                try:
+                    token = self._token_source()
+                except Exception:
+                    token = None
+                if not isinstance(token, str) or not token:
+                    # Not what the source said: it may have the token in it.
+                    raise OSError("Access token of the token source: none")
+                self._token = token
+                self._token_until = self._clock() + TOKEN_SOURCE_LIFETIME_S
+            return self._token
         if self._token is None or self._clock() >= self._token_until:
             request = urllib.request.Request(TOKEN_URL, headers={"Metadata-Flavor": "Google"})
             what = "Access token of the metadata server"

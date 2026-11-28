@@ -1,0 +1,186 @@
+"""Keeps the match files of the serverless publisher up to date, to be run once a day.
+
+A match file is for one build of one map file and for the stations of the feed as they were that day.
+Both change: the app gets a new map version with every release, and the feed gets and loses stations.
+For every region this matches the map version of the app against the configuration of today and
+uploads the result if it differs from what the store has.
+
+The roads of a map file are exported once (by traffic_tool, from a downloaded map file) and kept in
+the work directory; the map file is not kept.
+"""
+
+import json
+import os
+import urllib.parse
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+
+from traffic_server import cloud, matcher, mndot, publisher
+from traffic_server.storage import Store
+
+UPLOADED = "uploaded"
+UNCHANGED = "unchanged"
+# The new matching has far fewer stations than the one before: more likely a broken map file,
+# configuration or matcher than the truth. What the store has stays.
+REFUSED = "refused"
+FAILED = "failed"
+
+# Of the stations with roads of the matching before.
+MIN_SHARE = 0.8
+
+MATCH_CONTENT_TYPE = "application/json"
+MATCH_CACHE_CONTROL = "no-store"
+MWM_SUFFIX = ".mwm"
+ROADS_SUFFIX = ".roads.tsv"
+_MAX_ERROR_TEXT = 200
+
+RoadsOf = Callable[[int, str], List[matcher.Road]]
+
+
+class Result(NamedTuple):
+    region: str
+    action: str
+    # Stations with road segments in the new matching; 0 if there is none.
+    stations: int
+    detail: str
+
+
+def ok(results: List[Result]) -> bool:
+    return bool(results) and all(r.action in (UPLOADED, UNCHANGED) for r in results)
+
+
+def with_roads(matching: Dict[str, matcher.Station]) -> int:
+    return sum(1 for st in matching.values() if st.runs)
+
+
+def map_version(countries_path: str) -> int:
+    """The map version an app built from this countries.json downloads."""
+    with open(countries_path, encoding="utf-8") as f:
+        try:
+            version = json.load(f)["v"]
+        except (ValueError, KeyError, TypeError):
+            raise ValueError(f"{countries_path} has no map version") from None
+    if type(version) is not int or version <= 0:
+        raise ValueError(f"{countries_path} has no map version")
+    return version
+
+
+def _names(store: Store) -> List[Tuple[int, str]]:
+    """(map version, region) of the match files of the store."""
+    found = []
+    for name in store.list(cloud.MATCH_PREFIX):
+        parts = name.split("/")
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].endswith(publisher.MATCH_SUFFIX):
+            region = parts[2][: -len(publisher.MATCH_SUFFIX)]
+            if region:
+                found.append((int(parts[1]), region))
+    return found
+
+
+def _name(version: int, region: str) -> str:
+    return f"{cloud.MATCH_PREFIX}{version}/{region}{publisher.MATCH_SUFFIX}"
+
+
+def served_regions(store: Store) -> List[str]:
+    """The regions of the newest map version in the store: what is served is what gets a new version."""
+    names = _names(store)
+    if not names:
+        return []
+    newest = max(version for version, _ in names)
+    return sorted(region for version, region in names if version == newest)
+
+
+def _reference(store: Store, names: List[Tuple[int, str]], version: int, region: str) -> Tuple[Optional[bytes], Optional[int]]:
+    """(the match file of this version, stations with roads of the matching to compare with).
+
+    The matching to compare with is that of this version, or of the newest version before it.
+    One that cannot be read is no reference.
+    """
+    current = store.read(_name(version, region)) if (version, region) in names else None
+    data = current
+    if data is None:
+        before = [v for v, r in names if r == region and v < version]
+        data = store.read(_name(max(before), region)) if before else None
+    if data is None:
+        return current, None
+    try:
+        return current, with_roads(matcher.from_json(data.decode("utf-8")))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return current, None
+
+
+def rematch(
+    version: int,
+    regions: List[str],
+    corridors: List[mndot.Corridor],
+    roads_of: RoadsOf,
+    store: Store,
+    min_share: float = MIN_SHARE,
+) -> List[Result]:
+    """Matches every region for |version| and writes what changed to match/<version>/ of |store|.
+
+    A region that fails does not stop the others.
+    """
+    results = []
+    names: Optional[List[Tuple[int, str]]] = None
+    for region in regions:
+        stations = 0
+        try:
+            if names is None:
+                names = _names(store)
+            matching = matcher.match(corridors, roads_of(version, region), matcher.Params())
+            stations = with_roads(matching)
+            data = matcher.to_json(matching).encode("utf-8")
+            current, reference = _reference(store, names, version, region)
+            if data == current:
+                results.append(Result(region, UNCHANGED, stations, ""))
+            elif reference is not None and stations < min_share * reference:
+                results.append(Result(region, REFUSED, stations, f"{stations} stations with roads, {reference} before"))
+            else:
+                store.write(_name(version, region), data, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
+                detail = f"{reference} stations with roads before" if reference is not None else "new"
+                results.append(Result(region, UPLOADED, stations, detail))
+        except (OSError, ValueError) as e:
+            results.append(Result(region, FAILED, stations, f"{type(e).__name__}: {e}"[:_MAX_ERROR_TEXT]))
+    return results
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def roads_source(
+    work_dir: str,
+    maps_url: str,
+    download: Callable[[str, str], None],
+    export: Callable[[str, str], None],
+) -> RoadsOf:
+    """The roads of <maps_url>/<version>/<Region>.mwm, kept as <work_dir>/<version>/<Region>.roads.tsv.
+
+    |download(url, path)| fetches a map file and |export(mwm path, roads path)| is traffic_tool --dump_roads.
+    """
+
+    def roads_of(version: int, region: str) -> List[matcher.Road]:
+        version_dir = os.path.join(work_dir, str(version))
+        path = os.path.join(version_dir, region + ROADS_SUFFIX)
+        if not os.path.exists(path):
+            os.makedirs(version_dir, exist_ok=True)
+            mwm = os.path.join(version_dir, region + MWM_SUFFIX)
+            # Under another name until it is whole: a half-written file must not be read the next day.
+            part = path + ".part"
+            try:
+                download(f"{maps_url.rstrip('/')}/{version}/{urllib.parse.quote(region + MWM_SUFFIX, safe='')}", mwm)
+                export(mwm, part)
+                with open(part, encoding="utf-8") as f:
+                    if not matcher.load_roads(f):
+                        raise ValueError(f"No roads in {region} of {version}")
+                os.replace(part, path)
+            finally:
+                _remove(mwm)
+                _remove(part)
+        with open(path, encoding="utf-8") as f:
+            return matcher.load_roads(f)
+
+    return roads_of

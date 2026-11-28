@@ -105,6 +105,45 @@ class TokenTest(unittest.TestCase):
         self.assertEqual(opener.requests[3].get_header("Authorization"), "Bearer new")
 
 
+class TokenSourceTest(unittest.TestCase):
+    """Outside Google Cloud there is no metadata server: the token comes from a function."""
+
+    def test_token_of_the_source_is_used_and_no_metadata_server_is_asked(self):
+        opener = FakeOpener(b"data")
+        c = gcs.Client(opener, Clock(), token_source=lambda: "mine")
+        self.assertEqual(c.read("b", "n"), b"data")
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(opener.requests[0].get_header("Authorization"), "Bearer mine")
+
+    def test_source_is_asked_again_after_a_while_and_after_a_rejection(self):
+        tokens = iter(["one", "two", "three"])
+        clock = Clock()
+        opener = FakeOpener(b"1", b"2", b"3", http_error(401, "Unauthorized"), b"4")
+        c = gcs.Client(opener, clock, token_source=lambda: next(tokens))
+        c.read("b", "n")
+        c.read("b", "n")
+        clock.now += gcs.TOKEN_SOURCE_LIFETIME_S
+        c.read("b", "n")
+        with self.assertRaises(OSError):
+            c.read("b", "n")
+        c.read("b", "n")
+        self.assertEqual(
+            [r.get_header("Authorization") for r in opener.requests],
+            ["Bearer one", "Bearer one", "Bearer two", "Bearer two", "Bearer three"],
+        )
+
+    def test_failure_of_the_source_is_an_oserror_without_its_output(self):
+        def source():
+            raise RuntimeError("secret-output")
+
+        for bad in (source, lambda: "", lambda: None):
+            c = gcs.Client(FakeOpener(), Clock(), token_source=bad)
+            with self.assertRaises(OSError) as raised:
+                c.read("b", "n")
+            self.assertIn("token", str(raised.exception))
+            self.assertNotIn("secret-output", str(raised.exception))
+
+
 class ReadTest(unittest.TestCase):
     def test_read(self):
         c, opener = client(token_json(), b"data")

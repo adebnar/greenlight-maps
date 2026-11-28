@@ -289,5 +289,151 @@ class ServeCommandTest(unittest.TestCase):
         self.assertIn(b"TRAFFIC_PUBLIC_BUCKET", proc.stderr)
 
 
+CONFIG_XML = b"""<tms_config>
+<corridor route='I-94' dir='EB'>
+<r_node name='n0' n_type='Station' station_id='S1' lon='-93.30' lat='45.0' s_limit='60'/>
+<r_node name='n1' n_type='Station' station_id='S2' lon='-93.29' lat='45.0' s_limit='60'/>
+<r_node name='n2' n_type='Station' station_id='S3' lon='-93.28' lat='45.0' s_limit='60'/>
+<r_node name='n3' n_type='Station' station_id='S4' lon='-93.27' lat='45.0' s_limit='60'/>
+</corridor>
+</tms_config>"""
+ROADS_TSV = "7\t1\ttrunk\t0\tI 94\t45.0,-93.30;45.0,-93.29;45.0,-93.28;45.0,-93.27\n"
+# Stands for traffic_tool: writes the roads, or fails, and leaves its arguments behind.
+FAKE_TOOL = """#!/bin/sh
+echo "$@" >> "$(dirname "$0")/calls"
+while [ $# -gt 0 ]; do
+  case "$1" in --dump_roads) out="$2";; --mwm) mwm="$2";; esac
+  shift
+done
+[ -f "$mwm" ] || { echo "no map file" >&2; exit 1; }
+if grep -q broken "$mwm"; then echo "cannot read the map" >&2; exit 1; fi
+printf '%s' '7\t1\ttrunk\t0\tI 94\t45.0,-93.30;45.0,-93.29;45.0,-93.28;45.0,-93.27\n' > "$out"
+"""
+
+
+class StreamResponse(FakeResponse):
+    """Read block by block until it is empty, as a download is."""
+
+    def read(self, amount=-1):
+        if self._error:
+            raise self._error
+        block, self._body = (self._body, b"") if amount < 0 else (self._body[:amount], self._body[amount:])
+        return block
+
+
+@unittest.skipIf(os.name == "nt", "a shell script stands for traffic_tool")
+class RematchCommandTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.tool = os.path.join(self.dir, "traffic_tool")
+        with open(self.tool, "w") as f:
+            f.write(FAKE_TOOL)
+        os.chmod(self.tool, 0o755)
+        self.config = os.path.join(self.dir, "metro_config.xml")
+        with open(self.config, "wb") as f:
+            f.write(CONFIG_XML)
+        self.countries = os.path.join(self.dir, "countries.json")
+        with open(self.countries, "w") as f:
+            f.write('{"v": 261201}')
+        self.store = storage.MemoryStore()
+        self.mwm = b"mwm"
+
+    def args(self, **changes):
+        values = dict(
+            private_bucket="private",
+            token_command="echo token",
+            map_version=None,
+            countries=self.countries,
+            regions=None,
+            work=os.path.join(self.dir, "work"),
+            traffic_tool=self.tool,
+            resources=self.dir,
+            maps_url="https://maps.invalid/maps/",
+            config=self.config,
+            min_share=0.8,
+        )
+        values.update(changes)
+        return argparse.Namespace(**values)
+
+    def run_command(self, **changes):
+        def opened(request, timeout=None):
+            self.urls.append(request.full_url)
+            return StreamResponse(self.mwm)
+
+        self.urls = []
+        with (
+            mock.patch.object(main.storage, "GcsStore", side_effect=lambda client, bucket: self.store),
+            mock.patch.object(main.urllib.request, "urlopen", side_effect=opened),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+            mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+        ):
+            code = main.cmd_rematch(self.args(**changes))
+        return code, out.getvalue() + err.getvalue()
+
+    def test_new_map_version_gets_the_regions_that_are_served(self):
+        self.store.objects["match/261110/R S.match.json"] = matcher.to_json(MATCHING).encode()
+        code, text = self.run_command()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.urls, ["https://maps.invalid/maps/261201/R%20S.mwm"])
+        new = matcher.from_json(self.store.objects["match/261201/R S.match.json"].decode())
+        self.assertGreaterEqual(sum(1 for st in new.values() if st.runs), 3)
+        self.assertIn("R S", text)
+        self.assertIn("uploaded", text)
+        with open(os.path.join(self.dir, "calls")) as f:
+            self.assertIn(f"--resources_path {self.dir}", f.read())
+
+    def test_second_run_downloads_and_uploads_nothing(self):
+        self.assertEqual(self.run_command(regions=["R"])[0], 0)
+        code, text = self.run_command(regions=["R"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.urls, [])
+        self.assertEqual(len(self.store.writes), 1)
+        self.assertIn("unchanged", text)
+
+    def test_map_version_can_be_given(self):
+        self.assertEqual(self.run_command(regions=["R"], map_version=261305, countries=None)[0], 0)
+        self.assertIn("match/261305/R.match.json", self.store.objects)
+
+    def test_failing_tool_is_reported_with_what_it_said(self):
+        self.mwm = b"broken"
+        code, text = self.run_command(regions=["R"])
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read the map", text)
+        self.assertEqual(self.store.writes, [])
+
+    def test_no_regions_is_a_failure(self):
+        code, text = self.run_command()
+        self.assertEqual(code, 1)
+        self.assertIn("--regions", text)
+
+    def test_refusal_is_a_failure(self):
+        self.store.objects["match/261110/R.match.json"] = matcher.to_json(
+            {f"S{i}": matcher.Station(60.0, [(i, 0, 1, False)]) for i in range(100)}
+        ).encode()
+        code, text = self.run_command()
+        self.assertEqual(code, 1)
+        self.assertIn("refused", text)
+        self.assertNotIn("match/261201/R.match.json", self.store.objects)
+
+    def test_token_command(self):
+        self.assertEqual(main.token_command("echo abc")(), "abc")
+        with self.assertRaises(OSError) as raised:
+            main.token_command("sh -c 'echo secret; exit 3'")()
+        self.assertNotIn("secret", str(raised.exception))
+
+    def test_download_is_whole_or_an_error(self):
+        path = os.path.join(self.dir, "x.mwm")
+        with urlopen(StreamResponse(b"abc")):
+            main.download("https://maps.invalid/x.mwm", path)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), b"abc")
+        with urlopen(StreamResponse(error=http.client.IncompleteRead(b"half"))), self.assertRaises(OSError):
+            main.download("https://maps.invalid/x.mwm", path)
+        with urlopen(StreamResponse(b"abc")), self.assertRaises(ValueError):
+            main.download("https://maps.invalid/x.mwm", path, max_size=2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,251 @@
+import json
+import os
+import tempfile
+import unittest
+
+from traffic_server import matcher, mndot, rematch, storage
+
+# One eastbound corridor along a road of four points, with a station on every node.
+NODES = [(45.0, -93.30), (45.0, -93.29), (45.0, -93.28), (45.0, -93.27)]
+
+
+def corridors(stations=("S1", "S2", "S3", "S4")):
+    nodes = [
+        mndot.Node(f"n{i}", "Station", stations[i] if i < len(stations) else None, lat, lon, 60.0, True)
+        for i, (lat, lon) in enumerate(NODES)
+    ]
+    return [mndot.Corridor("I-94", "EB", nodes)]
+
+
+def roads():
+    return [matcher.Road(7, True, "trunk", False, "I 94", list(NODES))]
+
+
+def name(version, region):
+    return f"match/{version}/{region}.match.json"
+
+
+def with_roads(store, version, region):
+    return rematch.with_roads(matcher.from_json(store.objects[name(version, region)].decode()))
+
+
+class Calls:
+    """Stands for the download and the export of the roads."""
+
+    def __init__(self, result=None, error=None):
+        self.calls = []
+        self._result, self._error = result if result is not None else roads(), error
+
+    def __call__(self, version, region):
+        self.calls.append((version, region))
+        if self._error:
+            raise self._error
+        return self._result
+
+
+class NodeTest(unittest.TestCase):
+    def test_fixture_matches(self):
+        # The tests below are about nothing if the matcher finds no road here.
+        matching = matcher.match(corridors(), roads(), matcher.Params())
+        self.assertGreaterEqual(rematch.with_roads(matching), 3)
+
+
+class RegionsTest(unittest.TestCase):
+    def test_regions_are_those_of_the_newest_version(self):
+        store = storage.MemoryStore()
+        for n in (name(261001, "A"), name(261001, "Old"), name(261110, "A"), name(261110, "B C"), "state/samples.json"):
+            store.objects[n] = b"{}"
+        self.assertEqual(rematch.served_regions(store), ["A", "B C"])
+
+    def test_no_regions(self):
+        self.assertEqual(rematch.served_regions(storage.MemoryStore()), [])
+
+
+class RematchTest(unittest.TestCase):
+    def test_new_version_is_matched_and_uploaded(self):
+        store, roads_of = storage.MemoryStore(), Calls()
+        results = rematch.rematch(261201, ["R"], corridors(), roads_of, store)
+        self.assertEqual([(r.region, r.action) for r in results], [("R", rematch.UPLOADED)])
+        self.assertEqual(roads_of.calls, [(261201, "R")])
+        self.assertGreaterEqual(with_roads(store, 261201, "R"), 3)
+        self.assertEqual(store.metadata[name(261201, "R")][0], "application/json")
+
+    def test_same_matching_is_not_uploaded_again(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(results[0].action, rematch.UNCHANGED)
+        self.assertEqual(store.writes, [name(261201, "R")])
+
+    def test_changed_configuration_is_uploaded(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(("S1", "S2", "S3")), Calls(), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(results[0].action, rematch.UPLOADED)
+        self.assertEqual(len(store.writes), 2)
+
+    def test_collapse_against_the_same_version_is_refused(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        before = store.objects[name(261201, "R")]
+        # A map file whose roads are elsewhere: nothing matches.
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        self.assertEqual(results[0].action, rematch.REFUSED)
+        self.assertEqual(store.objects[name(261201, "R")], before)
+
+    def test_collapse_against_the_version_before_is_refused(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261110, ["R"], corridors(), Calls(), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        self.assertEqual(results[0].action, rematch.REFUSED)
+        self.assertNotIn(name(261201, "R"), store.objects)
+
+    def test_the_newest_version_before_is_the_reference(self):
+        store = storage.MemoryStore()
+        store.objects[name(261001, "R")] = matcher.to_json({}).encode()
+        rematch.rematch(261110, ["R"], corridors(), Calls(), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        self.assertEqual(results[0].action, rematch.REFUSED)
+
+    def test_a_later_version_is_not_a_reference(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        results = rematch.rematch(261110, ["R"], corridors(), Calls(result=[]), store)
+        self.assertEqual(results[0].action, rematch.UPLOADED)
+
+    def test_small_loss_is_accepted(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store, min_share=0.5)
+        results = rematch.rematch(261201, ["R"], corridors(("S1", "S2", "S3")), Calls(), store, min_share=0.5)
+        self.assertEqual(results[0].action, rematch.UPLOADED)
+
+    def test_unreadable_reference_does_not_block(self):
+        store = storage.MemoryStore()
+        store.objects[name(261110, "R")] = b"not json"
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(results[0].action, rematch.UPLOADED)
+
+    def test_failure_of_one_region_leaves_the_others(self):
+        class Roads:
+            def __call__(self, version, region):
+                if region == "Bad":
+                    raise OSError("no such map")
+                return roads()
+
+        store = storage.MemoryStore()
+        results = rematch.rematch(261201, ["Bad", "Good"], corridors(), Roads(), store)
+        self.assertEqual([r.action for r in results], [rematch.FAILED, rematch.UPLOADED])
+        self.assertIn("no such map", results[0].detail)
+        self.assertEqual(store.writes, [name(261201, "Good")])
+
+    def test_failed_upload_is_a_failure(self):
+        class Broken(storage.MemoryStore):
+            def write(self, *args):
+                raise OSError("denied")
+
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(), Broken())
+        self.assertEqual(results[0].action, rematch.FAILED)
+
+    def test_ok_only_if_nothing_failed_or_was_refused(self):
+        store = storage.MemoryStore()
+        self.assertTrue(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(), store)))
+        self.assertTrue(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(), store)))
+        self.assertFalse(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)))
+        self.assertFalse(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(error=OSError("x")), store)))
+        self.assertFalse(rematch.ok([]))
+
+
+class MapVersionTest(unittest.TestCase):
+    def test_version_of_the_countries_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "countries.json")
+            with open(path, "w") as f:
+                json.dump({"v": 261110, "id": "Countries", "g": []}, f)
+            self.assertEqual(rematch.map_version(path), 261110)
+
+    def test_not_a_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "countries.json")
+            for content in ('{"v": "new"}', "{}", "[1]", '{"v": -3}', '{"v": true}'):
+                with open(path, "w") as f:
+                    f.write(content)
+                with self.assertRaises(ValueError, msg=content):
+                    rematch.map_version(path)
+
+
+class RoadsOfTest(unittest.TestCase):
+    """The roads of a map file: downloaded and exported once, then read from the work directory."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.work = self._dir.name
+        self.downloads, self.exports = [], []
+
+    def download(self, url, path):
+        self.downloads.append(url)
+        with open(path, "wb") as f:
+            f.write(b"mwm")
+
+    def export(self, mwm, out):
+        self.exports.append(os.path.basename(mwm))
+        self.assertTrue(os.path.exists(mwm))
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("7\t1\ttrunk\t0\tI 94\t45.0,-93.30;45.0,-93.29\n")
+
+    def roads_of(self, download=None, export=None):
+        return rematch.roads_source(self.work, "https://maps.invalid/maps/", download or self.download, export or self.export)
+
+    def test_downloads_and_exports(self):
+        result = self.roads_of()(261201, "US_Saint Cloud")
+        self.assertEqual([r.fid for r in result], [7])
+        self.assertEqual(self.downloads, ["https://maps.invalid/maps/261201/US_Saint%20Cloud.mwm"])
+        self.assertEqual(self.exports, ["US_Saint Cloud.mwm"])
+
+    def test_second_time_from_the_work_directory(self):
+        self.roads_of()(261201, "R")
+        self.roads_of()(261201, "R")
+        self.assertEqual(len(self.downloads), 1)
+        self.assertEqual(len(self.exports), 1)
+
+    def test_another_version_is_another_map(self):
+        self.roads_of()(261110, "R")
+        self.roads_of()(261201, "R")
+        self.assertEqual(len(self.downloads), 2)
+
+    def test_map_file_is_not_kept(self):
+        self.roads_of()(261201, "R")
+        left = [f for _, _, files in os.walk(self.work) for f in files]
+        self.assertEqual(left, ["R.roads.tsv"])
+
+    def test_failed_export_leaves_nothing_to_read_next_time(self):
+        def export(mwm, out):
+            with open(out, "w") as f:
+                f.write("7\t1\ttr")
+            raise OSError("traffic_tool failed")
+
+        with self.assertRaises(OSError):
+            self.roads_of(export=export)(261201, "R")
+        self.assertEqual([f for _, _, files in os.walk(self.work) for f in files], [])
+        self.assertEqual(len(self.roads_of()(261201, "R")), 1)
+
+    def test_failed_download_leaves_nothing(self):
+        def download(url, path):
+            with open(path, "wb") as f:
+                f.write(b"half")
+            raise OSError("connection lost")
+
+        with self.assertRaises(OSError):
+            self.roads_of(download=download)(261201, "R")
+        self.assertEqual([f for _, _, files in os.walk(self.work) for f in files], [])
+
+    def test_export_without_roads_is_an_error(self):
+        def export(mwm, out):
+            open(out, "w").close()
+
+        with self.assertRaises(ValueError):
+            self.roads_of(export=export)(261201, "R")
+
+
+if __name__ == "__main__":
+    unittest.main()
