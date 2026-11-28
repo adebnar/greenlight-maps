@@ -15,6 +15,23 @@ for the same file.
 
 While the layer is off, no traffic request is made.
 
+The one exception is sharing anonymous speeds, which is off by default and which the user has to
+turn on (on Android, *Share anonymous speeds*; it needs the traffic layer). With it on, during car
+navigation, the app sends a report for each stretch of motorway that is clearly slower than the map
+shows, at least 1 km from where the trip starts and ends:
+
+| Key | Meaning |
+| --- | --- |
+| `r`, `v` | Region and version of the map file |
+| `f`, `a`, `b`, `d` | Feature id, first and last segment index, direction of the road |
+| `g` | Observed speed group, 0–5 |
+| `t` | Time, rounded down to 5 minutes |
+
+Nothing else: no position, no speed, no route and no identifier. A report server sees the IP
+address, the time of arrival (delayed at random by up to a minute) and these fields.
+[TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md) says exactly when a report is sent, how to switch it off
+and how to build without it.
+
 ## How it works
 
 1. `TrafficManager` (`libs/map/traffic_manager.cpp`) asks for the traffic of every active region once a minute.
