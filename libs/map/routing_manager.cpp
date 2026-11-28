@@ -2176,10 +2176,13 @@ void RoutingManager::OnExtrapolatedLocationUpdate(location::GpsInfo const & info
 void RoutingManager::ReportCrowdTraffic(location::GpsInfo const & info)
 {
   Route const * route = m_routingSession.GetRoute();
+  bool const isFollowing = m_routingSession.IsFollowing();
   CrowdReporter::Context const context{
       .m_isVehicle = m_currentRouterType == RouterType::Vehicle,
-      .m_isOnRouteAndFollowing = m_routingSession.IsOnRoute() && m_routingSession.IsFollowing(),
+      .m_isOnRouteAndFollowing = m_routingSession.IsOnRoute() && isFollowing,
       .m_isTrack = IsFollowingTrack() || (route && route->IsTrack()),
+      .m_isRebuilding = isFollowing && (m_crowdSessionState == SessionState::RouteNeedRebuild ||
+                                        m_crowdSessionState == SessionState::RouteRebuilding),
   };
   traffic::RoutePosition position;
   if (m_crowdReporter.IsObserving(context))
@@ -2257,6 +2260,7 @@ RoutingManager::CrowdRoad const & RoutingManager::GetCrowdRoad(NumMwmId numMwmId
 
 void RoutingManager::OnCrowdSessionState(SessionState state)
 {
+  m_crowdSessionState = state;
   switch (state)
   {
   case SessionState::RouteRebuilding:

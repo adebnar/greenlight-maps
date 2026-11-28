@@ -14,6 +14,11 @@ bool CrowdReporter::IsObserving(Context const & context) const
          !m_getBaseUrl().empty();
 }
 
+bool CrowdReporter::IsPausing(Context const & context) const
+{
+  return m_enabled && context.m_isVehicle && context.m_isRebuilding && !context.m_isTrack && !m_getBaseUrl().empty();
+}
+
 double CrowdReporter::GetDistFromOrigin(double distOnRouteM)
 {
   if (!m_routeStartM)
@@ -24,10 +29,13 @@ double CrowdReporter::GetDistFromOrigin(double distOnRouteM)
 
 void CrowdReporter::OnLocation(Context const & context, traffic::RoutePosition const & position)
 {
-  // A stretch never spans a gap in the gating.
+  // A stretch never spans a gap in the gating; a rebuilt route is only a moment without positions.
   if (!IsObserving(context))
   {
-    m_tracker.Reset();
+    if (IsPausing(context))
+      m_tracker.Pause();
+    else
+      m_tracker.Reset();
     return;
   }
 
@@ -37,7 +45,7 @@ void CrowdReporter::OnLocation(Context const & context, traffic::RoutePosition c
 
 void CrowdReporter::OnRouteChanged()
 {
-  m_tracker.Reset();
+  m_tracker.Pause();
   // A rebuilt route begins where the car is: what was driven so far keeps counting from the same origin.
   if (m_routeStartM)
     m_previousRoutesM += m_routeLastM - *m_routeStartM;

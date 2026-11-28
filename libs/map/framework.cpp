@@ -3266,9 +3266,10 @@ void Framework::SaveTrafficSharingEnabled(bool enabled)
 void Framework::SetTrafficSharingEnabled(bool enabled)
 {
 #ifdef TRAFFIC_CROWD_REPORTS
-  enabled = enabled && m_trafficManager.IsEnabled();
+  // The saved traffic setting, not the live one: power saving may suspend traffic for a while.
+  enabled = enabled && LoadTrafficEnabled();
   SaveTrafficSharingEnabled(enabled);
-  m_routingManager.SetCrowdReportsEnabled(enabled);
+  m_routingManager.SetCrowdReportsEnabled(enabled && m_trafficManager.IsEnabled());
 #else
   UNUSED_VALUE(enabled);
 #endif
@@ -3277,7 +3278,7 @@ void Framework::SetTrafficSharingEnabled(bool enabled)
 bool Framework::IsTrafficSharingEnabled() const
 {
 #ifdef TRAFFIC_CROWD_REPORTS
-  return m_routingManager.IsCrowdReportsEnabled();
+  return LoadTrafficSharingEnabled() && LoadTrafficEnabled();
 #else
   return false;
 #endif

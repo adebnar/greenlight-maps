@@ -18,6 +18,9 @@ public:
     bool m_isVehicle = false;
     bool m_isOnRouteAndFollowing = false;
     bool m_isTrack = false;
+    // Following, and the session is rebuilding the route (it left it, or traffic changed): a moment without
+    // positions that does not end the stretch in progress.
+    bool m_isRebuilding = false;
   };
 
   using GetBaseUrlFn = std::function<std::string()>;
@@ -31,15 +34,19 @@ public:
   // beginning of the current route. The routes before the last OnRouteChanged() count with what was driven on them.
   double GetDistFromOrigin(double distOnRouteM);
 
-  // Called on the GUI thread for every matched location.
+  // Called on the GUI thread for every matched location. When a gate fails the stretch in progress is dropped, unless
+  // the only one that fails is that the route is being rebuilt: then the stretch is paused.
   void OnLocation(Context const & context, traffic::RoutePosition const & position);
-  // Navigation ended or the route is being rebuilt.
+  // The route is being rebuilt while following: the stretch in progress is paused, the origin stays.
   void OnRouteChanged();
+  // Navigation ended: the stretch in progress, the unsent reports and the origin are dropped.
   void OnNavigationEnded();
   void SetEnabled(bool enabled);  // sharing on and traffic on
   bool IsEnabled() const { return m_enabled; }
 
 private:
+  bool IsPausing(Context const & context) const;
+
   traffic::CrowdReportSender m_sender;
   GetBaseUrlFn m_getBaseUrl;
   traffic::StretchTracker m_tracker;

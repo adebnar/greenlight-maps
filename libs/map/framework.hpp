@@ -808,8 +808,10 @@ public:
   // Sharing anonymous speeds during car navigation (crowd reports); off by default.
   static bool LoadTrafficSharingEnabled();
   static void SaveTrafficSharingEnabled(bool enabled);
-  // Saves and applies; sharing is off whenever traffic is off. Without TRAFFIC_CROWD_REPORTS it is always off.
+  // Saves and applies; sharing is saved off whenever traffic is saved off. Reports are made only while traffic is
+  // also on at the moment (power saving may suspend it). Without TRAFFIC_CROWD_REPORTS it is always off.
   void SetTrafficSharingEnabled(bool enabled);
+  // The saved choice, as the UI shows it.
   bool IsTrafficSharingEnabled() const;
 
   static bool LoadTrafficSimplifiedColors();

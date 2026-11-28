@@ -165,17 +165,39 @@ UNIT_TEST(CrowdReporter_GateGapDropsStretch)
   TEST(f.m_posted.empty(), ());
 }
 
-UNIT_TEST(CrowdReporter_RouteChangeDropsStretch)
+// Traffic changes rebuild the route every minute or so: a slow stretch must survive it.
+UNIT_TEST(CrowdReporter_RouteChangeKeepsStretch)
 {
   Fixture f;
   f.m_reporter.SetEnabled(true);
   f.LeaveOrigin();
   f.Drive(1, 300.0);
-  f.m_reporter.OnRouteChanged();
+  f.Reroute();
   f.Drive(1, 300.0);
   f.Drive(2, kSlowMPS);
   f.RunPending();
-  TEST(f.m_posted.empty(), ());
+  TEST_EQUAL(f.m_posted.size(), 1, ());
+  TEST(f.m_posted[0].second.find("\"f\":1,") != std::string::npos, (f.m_posted[0].second));
+}
+
+UNIT_TEST(CrowdReporter_RebuildingPausesOtherGatesReset)
+{
+  auto constexpr kRebuilding = CrowdReporter::Context{true, false, false, true};
+  auto constexpr kRebuildingTrack = CrowdReporter::Context{true, false, true, true};
+  auto constexpr kRebuildingNotVehicle = CrowdReporter::Context{false, false, false, true};
+  auto constexpr kNotFollowing = CrowdReporter::Context{true, false, false, false};
+  for (auto const & context : {kRebuilding, kRebuildingTrack, kRebuildingNotVehicle, kNotFollowing})
+  {
+    Fixture f;
+    f.m_reporter.SetEnabled(true);
+    f.LeaveOrigin();
+    f.Drive(1, 300.0);
+    f.Drive(1, 3 * kSlowMPS, context);
+    f.Drive(1, 300.0);
+    f.Drive(2, kSlowMPS);
+    f.RunPending();
+    TEST_EQUAL(f.m_posted.size(), context.m_isRebuilding && context.m_isVehicle && !context.m_isTrack ? 1 : 0, ());
+  }
 }
 
 UNIT_TEST(CrowdReporter_NavigationEndDropsPending)
@@ -216,29 +238,31 @@ UNIT_TEST(CrowdReporter_DistFromOriginAcrossReroutes)
   TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5000.0), 0.0, 1e-9, ());
 }
 
-// A reroute soon after the start does not move the origin: the stretch is still near it.
+// A reroute does not move the origin, and what was driven before it counts.
 UNIT_TEST(CrowdReporter_RerouteKeepsOrigin)
 {
+  // Rerouted at 900 m: the slow stretch from 1200 m to 1800 m of the trip is reported. Were the origin moved to the
+  // reroute, the stretch would be within 1000 m of it.
   Fixture f;
   f.m_reporter.SetEnabled(true);
-  f.Drive(3, 400.0);
+  f.Drive(3, 900.0);
   f.Reroute();
-  f.Drive(1, 550.0);
+  f.Drive(3, 300.0);
+  f.Drive(1, 600.0);
   f.Drive(2, kSlowMPS);
   f.RunPending();
-  TEST(f.m_posted.empty(), ());
+  TEST_EQUAL(f.m_posted.size(), 1, ());
 
-  // Without the first route the same drive would be reported.
+  // Rerouted at 300 m: the slow stretch from 400 m to 950 m of the trip is near the origin.
   Fixture g;
   g.m_reporter.SetEnabled(true);
-  g.Drive(3, 400.0);
-  g.m_reporter.OnNavigationEnded();
-  g.m_onRouteM = 0.0;
-  g.Drive(3, 1100.0);
+  g.Drive(3, 300.0);
+  g.Reroute();
+  g.Drive(3, 100.0);
   g.Drive(1, 550.0);
   g.Drive(2, kSlowMPS);
   g.RunPending();
-  TEST_EQUAL(g.m_posted.size(), 1, ());
+  TEST(g.m_posted.empty(), ());
 }
 
 // The settings and the traffic layer, through Framework.
@@ -270,6 +294,11 @@ private:
   std::vector<std::pair<std::string, std::optional<std::string>>> m_saved;
 };
 
+bool IsReporting(Framework & framework)
+{
+  return framework.GetRoutingManager().IsCrowdReportsEnabled();
+}
+
 void SetTraffic(Framework & framework, bool enabled)
 {
   // As the platforms do it.
@@ -300,6 +329,7 @@ UNIT_TEST(CrowdReporter_SharingNeedsTraffic)
   framework.SetTrafficSharingEnabled(true);
   TEST(framework.IsTrafficSharingEnabled(), ());
   TEST(Framework::LoadTrafficSharingEnabled(), ());
+  TEST(IsReporting(framework), ());
 }
 
 UNIT_TEST(CrowdReporter_TrafficOffTurnsSharingOff)
@@ -313,9 +343,33 @@ UNIT_TEST(CrowdReporter_TrafficOffTurnsSharingOff)
   SetTraffic(framework, false);
   TEST(!framework.IsTrafficSharingEnabled(), ());
   TEST(!Framework::LoadTrafficSharingEnabled(), ());
+  TEST(!IsReporting(framework), ());
 
   SetTraffic(framework, true);
   TEST(!framework.IsTrafficSharingEnabled(), ());
+  TEST(!IsReporting(framework), ());
+}
+
+// Power saving suspends traffic without saving it off: the choice to share stays, reports wait for traffic.
+UNIT_TEST(CrowdReporter_SuspendedTrafficKeepsSharingChoice)
+{
+  ScopedSettings const guard;
+  Framework framework({}, false /* loadMaps */);
+  SetTraffic(framework, true);
+  framework.SetTrafficSharingEnabled(true);
+  TEST(IsReporting(framework), ());
+
+  framework.GetTrafficManager().SetEnabled(false);
+  TEST(framework.IsTrafficSharingEnabled(), ());
+  TEST(!IsReporting(framework), ());
+
+  framework.SetTrafficSharingEnabled(true);
+  TEST(framework.IsTrafficSharingEnabled(), ());
+  TEST(Framework::LoadTrafficSharingEnabled(), ());
+  TEST(!IsReporting(framework), ());
+
+  framework.GetTrafficManager().SetEnabled(true);
+  TEST(IsReporting(framework), ());
 }
 
 // On start the reporter is on only if both sharing and traffic were saved on.
@@ -327,11 +381,13 @@ UNIT_TEST(CrowdReporter_SharingRestoredOnStart)
   {
     Framework framework({}, false /* loadMaps */);
     TEST(framework.IsTrafficSharingEnabled(), ());
+    TEST(IsReporting(framework), ());
   }
   Framework::SaveTrafficSharingEnabled(false);
   {
     Framework framework({}, false /* loadMaps */);
     TEST(!framework.IsTrafficSharingEnabled(), ());
+    TEST(!IsReporting(framework), ());
   }
 }
 

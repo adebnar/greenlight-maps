@@ -528,6 +528,7 @@ private:
 
 #ifdef TRAFFIC_CROWD_REPORTS
   CrowdReporter m_crowdReporter;
+  routing::SessionState m_crowdSessionState = routing::SessionState::NoValidRoute;
   // The roads of the current route, so that the map is not read on every fix.
   std::map<std::pair<routing::NumMwmId, uint32_t>, CrowdRoad> m_crowdRoads;
 #endif
