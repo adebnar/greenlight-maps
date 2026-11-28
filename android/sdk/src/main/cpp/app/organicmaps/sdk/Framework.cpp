@@ -671,6 +671,16 @@ void Framework::DisableTraffic()
   NativeFramework()->SaveTrafficEnabled(false);
 }
 
+bool Framework::IsTrafficSharingEnabled() const
+{
+  return m_work.IsTrafficSharingEnabled();
+}
+
+void Framework::SetTrafficSharingEnabled(bool enabled)
+{
+  m_work.SetTrafficSharingEnabled(enabled);
+}
+
 void Framework::SetMyPositionModeListener(location::TMyPositionModeChanged const & fn)
 {
   m_myPositionModeSignal = fn;

@@ -115,4 +115,19 @@
     app:om_widget_current_speed_position="end"
     app:layout_constraintEnd_toEndOf="parent"
     app:layout_constraintTop_toBottomOf="@id/street_frame" />
+
+  <!-- Shown while anonymous speeds are shared; a tap turns sharing off. -->
+  <ImageView
+    android:id="@+id/nav_traffic_sharing"
+    android:layout_width="40dp"
+    android:layout_height="40dp"
+    android:layout_margin="@dimen/margin_half"
+    android:background="?attr/selectableItemBackgroundBorderless"
+    android:contentDescription="@string/traffic_sharing_indicator"
+    android:elevation="@dimen/nav_elevation"
+    android:src="@drawable/ic_layers_traffic"
+    android:visibility="gone"
+    app:layout_constraintEnd_toEndOf="parent"
+    app:layout_constraintTop_toBottomOf="@id/nav_speed_limit"
+    tools:visibility="visible" />
 </androidx.constraintlayout.widget.ConstraintLayout>

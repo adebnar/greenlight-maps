@@ -39,4 +39,17 @@ JNIEXPORT void Java_app_organicmaps_sdk_maplayer_traffic_TrafficState_nativeDisa
 {
   g_framework->DisableTraffic();
 }
+
+JNIEXPORT jboolean Java_app_organicmaps_sdk_maplayer_traffic_TrafficState_nativeIsSharingEnabled(JNIEnv * env,
+                                                                                              jclass clazz)
+{
+  return static_cast<jboolean>(g_framework->IsTrafficSharingEnabled());
+}
+
+JNIEXPORT void Java_app_organicmaps_sdk_maplayer_traffic_TrafficState_nativeSetSharingEnabled(JNIEnv * env,
+                                                                                           jclass clazz,
+                                                                                           jboolean enabled)
+{
+  g_framework->SetTrafficSharingEnabled(static_cast<bool>(enabled));
+}
 }  // extern "C"

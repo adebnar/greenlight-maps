@@ -1091,6 +1091,7 @@ public class MwmActivity extends BaseMwmFragmentActivity
     LocationState.nativeSetListener(this);
     MwmApplication.from(this).getLocationHelper().addListener(this);
     Utils.keepScreenOn(Config.isKeepScreenOnEnabled() || RoutingController.get().isNavigating(), getWindow());
+    mNavigationController.onStart();
   }
 
   @Override
@@ -1098,6 +1099,7 @@ public class MwmActivity extends BaseMwmFragmentActivity
   {
     super.onStop();
 
+    mNavigationController.onStop();
     Framework.nativeRemovePlacePageActivationListener(this);
     BookmarkManager.INSTANCE.removeLoadingListener(this);
     MwmApplication.from(this).getLocationHelper().removeListener(this);

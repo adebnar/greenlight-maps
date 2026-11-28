@@ -68,6 +68,10 @@ public final class Config
    * True if the first start animation has been seen.
    */
   private static final String KEY_MISC_FIRST_START_DIALOG_SEEN = "FirstStartDialogSeen";
+  /**
+   * True once the user pressed "Share" in the dialog that explains the sharing of anonymous speeds.
+   */
+  private static final String KEY_MISC_TRAFFIC_SHARING_EXPLAINED = "TrafficSharingExplained";
 
   private Config() {}
 
@@ -464,6 +468,16 @@ public final class Config
   public static void setFirstStartDialogSeen(@NonNull Context context)
   {
     mPrefs.edit().putBoolean(KEY_MISC_FIRST_START_DIALOG_SEEN, true).apply();
+  }
+
+  public static boolean isTrafficSharingExplained()
+  {
+    return getBool(KEY_MISC_TRAFFIC_SHARING_EXPLAINED, false);
+  }
+
+  public static void setTrafficSharingExplained()
+  {
+    setBool(KEY_MISC_TRAFFIC_SHARING_EXPLAINED);
   }
 
   public static boolean isSearchHistoryEnabled()

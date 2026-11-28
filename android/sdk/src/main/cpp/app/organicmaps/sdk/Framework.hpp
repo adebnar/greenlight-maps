@@ -151,6 +151,9 @@ public:
   bool IsTrafficEnabled();
   void EnableTraffic();
   void DisableTraffic();
+  // Sharing anonymous speeds; always off without TRAFFIC_CROWD_REPORTS.
+  bool IsTrafficSharingEnabled() const;
+  void SetTrafficSharingEnabled(bool enabled);
 
   void Save3dMode(bool allow3d, bool allow3dBuildings);
   void Set3dMode(bool allow3d, bool allow3dBuildings);

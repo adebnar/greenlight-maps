@@ -98,4 +98,8 @@ enum TrafficState {
   static native void nativeDisable();
 
   static native boolean nativeIsEnabled();
+
+  static native boolean nativeIsSharingEnabled();
+
+  static native void nativeSetSharingEnabled(boolean enabled);
 }

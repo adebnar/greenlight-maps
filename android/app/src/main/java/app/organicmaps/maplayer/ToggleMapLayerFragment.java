@@ -7,12 +7,17 @@ import android.view.View;
 import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.widget.SwitchCompat;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+import app.organicmaps.BuildConfig;
 import app.organicmaps.MwmApplication;
 import app.organicmaps.R;
+import app.organicmaps.maplayer.traffic.TrafficSharingDialog;
 import app.organicmaps.sdk.maplayer.Mode;
+import app.organicmaps.sdk.maplayer.traffic.TrafficManager;
 import app.organicmaps.sdk.util.SharedPropertiesUtils;
 import app.organicmaps.util.ThemeSwitcher;
 import app.organicmaps.util.Utils;
@@ -28,6 +33,14 @@ public class ToggleMapLayerFragment extends Fragment
   @Nullable
   private LayersAdapter mAdapter;
   private MapButtonsController mMapButtonsController;
+  @Nullable
+  private View mSharingRow;
+  @Nullable
+  private SwitchCompat mSharingSwitch;
+  @Nullable
+  private AlertDialog mSharingDialog;
+  @NonNull
+  private final TrafficManager.SharingListener mSharingListener = enabled -> refreshSharing();
 
   @Nullable
   @Override
@@ -42,7 +55,68 @@ public class ToggleMapLayerFragment extends Fragment
     mCloseButton.setOnClickListener(view -> closeLayerBottomSheet());
 
     initRecycler(mRoot);
+    initSharing(mRoot);
     return mRoot;
+  }
+
+  @Override
+  public void onDestroyView()
+  {
+    if (BuildConfig.TRAFFIC_CROWD_REPORTS)
+      TrafficManager.INSTANCE.removeSharingListener(mSharingListener);
+    if (mSharingDialog != null)
+    {
+      final AlertDialog dialog = mSharingDialog;
+      mSharingDialog = null;
+      dialog.dismiss();
+    }
+    mSharingRow = null;
+    mSharingSwitch = null;
+    super.onDestroyView();
+  }
+
+  private void initSharing(@NonNull View root)
+  {
+    if (!BuildConfig.TRAFFIC_CROWD_REPORTS)
+      return;
+
+    mSharingRow = root.findViewById(R.id.traffic_sharing);
+    mSharingSwitch = root.findViewById(R.id.traffic_sharing_switch);
+    mSharingRow.setVisibility(View.VISIBLE);
+    mSharingRow.setOnClickListener(v -> mSharingSwitch.toggle());
+    TrafficManager.INSTANCE.addSharingListener(mSharingListener);
+    refreshSharing();
+  }
+
+  // Off and disabled, with its summary, while traffic is off. Toggling the traffic layer notifies the listener.
+  private void refreshSharing()
+  {
+    if (mSharingRow == null || mSharingSwitch == null)
+      return;
+
+    final boolean trafficEnabled = TrafficManager.INSTANCE.isEnabled();
+    mSharingRow.setEnabled(trafficEnabled);
+    mSharingRow.findViewById(R.id.traffic_sharing_title).setEnabled(trafficEnabled);
+    mSharingRow.findViewById(R.id.traffic_sharing_summary).setEnabled(trafficEnabled);
+    mSharingSwitch.setEnabled(trafficEnabled);
+    mSharingSwitch.setOnCheckedChangeListener(null);
+    // While the explanation is open, the switch stays where the user put it.
+    if (mSharingDialog == null)
+      mSharingSwitch.setChecked(TrafficManager.INSTANCE.isSharingEnabled());
+    mSharingSwitch.setOnCheckedChangeListener((button, isChecked) -> onSharingSwitched(isChecked));
+  }
+
+  private void onSharingSwitched(boolean isChecked)
+  {
+    if (!isChecked)
+    {
+      TrafficManager.INSTANCE.setSharingEnabled(false);
+      return;
+    }
+    mSharingDialog = TrafficSharingDialog.requestEnable(requireContext(), enabled -> {
+      mSharingDialog = null;
+      refreshSharing();
+    });
   }
 
   private void initRecycler(@NonNull View root)

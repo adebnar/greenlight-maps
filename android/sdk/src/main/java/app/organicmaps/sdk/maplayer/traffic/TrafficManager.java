@@ -22,6 +22,9 @@ public enum TrafficManager {
   @NonNull
   private final List<TrafficCallback> mCallbacks = new ArrayList<>();
 
+  @NonNull
+  private final List<SharingListener> mSharingListeners = new ArrayList<>();
+
   private boolean mInitialized = false;
 
   public void initialize()
@@ -45,6 +48,7 @@ public enum TrafficManager {
   {
     Logger.d(TAG, "Enable traffic");
     TrafficState.nativeEnable();
+    notifySharingChanged();
   }
 
   private void disable()
@@ -52,13 +56,57 @@ public enum TrafficManager {
     checkInitialization();
 
     Logger.d(TAG, "Disable traffic");
+    // The core turns the sharing of speeds off together with traffic.
     TrafficState.nativeDisable();
+    notifySharingChanged();
   }
 
   public boolean isEnabled()
   {
     checkInitialization();
     return TrafficState.nativeIsEnabled();
+  }
+
+  /**
+   * The saved choice to share anonymous speeds during car navigation. Off by default, always off while traffic is
+   * off, and always off in a build without crowd reports.
+   */
+  public boolean isSharingEnabled()
+  {
+    checkInitialization();
+    return TrafficState.nativeIsSharingEnabled();
+  }
+
+  /**
+   * Saves and applies the choice to share anonymous speeds. Call it with true only on the user's explicit action.
+   * It stays off while traffic is off.
+   */
+  public void setSharingEnabled(boolean enabled)
+  {
+    checkInitialization();
+
+    Logger.d(TAG, "Set sharing of speeds enabled = " + enabled);
+    TrafficState.nativeSetSharingEnabled(enabled);
+    notifySharingChanged();
+  }
+
+  public void addSharingListener(@NonNull SharingListener listener)
+  {
+    if (!mSharingListeners.contains(listener))
+      mSharingListeners.add(listener);
+  }
+
+  public void removeSharingListener(@NonNull SharingListener listener)
+  {
+    mSharingListeners.remove(listener);
+  }
+
+  private void notifySharingChanged()
+  {
+    final boolean enabled = TrafficState.nativeIsSharingEnabled();
+    // A copy: a listener may remove itself.
+    for (SharingListener listener : new ArrayList<>(mSharingListeners))
+      listener.onSharingChanged(enabled);
   }
 
   public void attach(@NonNull TrafficCallback callback)
@@ -132,6 +180,11 @@ public enum TrafficManager {
       mState = newTrafficState;
       mState.activate(mCallbacks);
     }
+  }
+
+  public interface SharingListener
+  {
+    void onSharingChanged(boolean enabled);
   }
 
   public interface TrafficCallback

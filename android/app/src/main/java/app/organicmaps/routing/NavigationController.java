@@ -8,13 +8,16 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.TooltipCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.lifecycle.ViewModelProvider;
+import app.organicmaps.BuildConfig;
 import app.organicmaps.MwmApplication;
 import app.organicmaps.R;
 import app.organicmaps.maplayer.MapButtonsViewModel;
@@ -57,6 +60,11 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
   @NonNull
   private final CombinedSpeedViewController mSpeedController;
 
+  @NonNull
+  private final View mSharingIndicator;
+  @NonNull
+  private final TrafficManager.SharingListener mSharingListener = enabled -> updateSharingIndicator();
+
   private final MapButtonsViewModel mMapButtonsViewModel;
   private final ViewGroup mTopFrame;
   private final View mNextTurnContainer;
@@ -95,6 +103,16 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
     mSpeedView = mTopFrame.findViewById(R.id.nav_speed_limit);
     mSpeedController = new CombinedSpeedViewController(mSpeedView);
     updateCurrentSpeed();
+
+    mSharingIndicator = mTopFrame.findViewById(R.id.nav_traffic_sharing);
+    if (BuildConfig.TRAFFIC_CROWD_REPORTS)
+    {
+      TooltipCompat.setTooltipText(mSharingIndicator, mSharingIndicator.getContentDescription());
+      mSharingIndicator.setOnClickListener(v -> {
+        TrafficManager.INSTANCE.setSharingEnabled(false);
+        Toast.makeText(v.getContext(), R.string.traffic_sharing_turned_off, Toast.LENGTH_SHORT).show();
+      });
+    }
 
     // Blank rectangle below the navbar that hides menu content behind it.
     final View navigationBarBackground = mFrame.findViewById(R.id.nav_bottom_sheet_nav_bar);
@@ -217,7 +235,31 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
       update(RoutingController.get().getCachedRoutingInfo());
     }
     UiUtils.showIf(show, mFrame);
+    updateSharingIndicator();
     mMapButtonsViewModel.setTopHeaderHeight(computeNavContentHeight());
+  }
+
+  public void onStart()
+  {
+    if (!BuildConfig.TRAFFIC_CROWD_REPORTS)
+      return;
+    TrafficManager.INSTANCE.addSharingListener(mSharingListener);
+    updateSharingIndicator();
+  }
+
+  public void onStop()
+  {
+    if (BuildConfig.TRAFFIC_CROWD_REPORTS)
+      TrafficManager.INSTANCE.removeSharingListener(mSharingListener);
+  }
+
+  // Speeds are shared only while navigating by car on a route, not along a track.
+  private void updateSharingIndicator()
+  {
+    final boolean show = BuildConfig.TRAFFIC_CROWD_REPORTS && UiUtils.isVisible(mFrame)
+                      && Router.get() == Router.Vehicle && !RoutingController.get().isFollowingTrack()
+                      && TrafficManager.INSTANCE.isSharingEnabled();
+    UiUtils.showIf(show, mSharingIndicator);
   }
 
   public boolean isNavMenuCollapsed()
@@ -238,6 +280,7 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
   public void refresh()
   {
     mNavMenu.refreshTts();
+    updateSharingIndicator();
     // Refresh navigation values on resume in case measurement units changed in Settings.
     if (RoutingController.get().isNavigating())
       update(Framework.nativeGetRouteFollowingInfo());

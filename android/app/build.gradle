@@ -72,6 +72,9 @@ android {
     testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     // Should be customized in flavors.
     buildConfigField 'String', 'REVIEW_URL', '""'
+    // The same switch as the native code's TRAFFIC_CROWD_REPORTS (see sdk/build.gradle); OFF hides the sharing UI.
+    def trafficCrowdReports = project.findProperty('app.organicmaps.trafficCrowdReports') ?: 'OFF'
+    buildConfigField 'boolean', 'TRAFFIC_CROWD_REPORTS', trafficCrowdReports == 'ON' ? 'true' : 'false'
     resourceConfigurations += [project.ext.supportedLocalizations]
 
     base.archivesName = rootProject.name.replaceAll('\\s', '') + '-' + defaultConfig.versionCode

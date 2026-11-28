@@ -8,22 +8,26 @@ import android.provider.Settings;
 import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceCategory;
 import androidx.preference.TwoStatePreference;
+import app.organicmaps.BuildConfig;
 import app.organicmaps.MwmApplication;
 import app.organicmaps.R;
 import app.organicmaps.downloader.OnmapDownloader;
 import app.organicmaps.editor.LanguagesFragment;
 import app.organicmaps.editor.ProfileActivity;
 import app.organicmaps.help.HelpActivity;
+import app.organicmaps.maplayer.traffic.TrafficSharingDialog;
 import app.organicmaps.sdk.Framework;
 import app.organicmaps.sdk.Router;
 import app.organicmaps.sdk.downloader.MapManager;
 import app.organicmaps.sdk.editor.OsmOAuth;
 import app.organicmaps.sdk.editor.data.Language;
 import app.organicmaps.sdk.location.LocationHelper;
+import app.organicmaps.sdk.maplayer.traffic.TrafficManager;
 import app.organicmaps.sdk.routing.RoutingOptions;
 import app.organicmaps.sdk.search.SearchRecents;
 import app.organicmaps.sdk.settings.MapLanguageCode;
@@ -42,6 +46,9 @@ import java.util.Locale;
 
 public class SettingsPrefsFragment extends BaseXmlSettingsFragment implements LanguagesFragment.Listener
 {
+  @Nullable
+  private AlertDialog mTrafficSharingDialog;
+
   @Override
   protected int getXmlResources()
   {
@@ -71,6 +78,7 @@ public class SettingsPrefsFragment extends BaseXmlSettingsFragment implements La
     initShowDownloadedRegionsPrefsCallbacks();
     initPlayServicesPrefsCallbacks();
     initSearchPrivacyPrefsCallbacks();
+    initTrafficSharingPrefsCallbacks();
     initBookmarksBackupPrefsCallbacks();
     initScreenSleepEnabledPrefsCallbacks();
     initShowOnLockScreenPrefsCallbacks();
@@ -120,6 +128,19 @@ public class SettingsPrefsFragment extends BaseXmlSettingsFragment implements La
     updateVoiceInstructionsPrefsSummary();
     updateRoutingSettingsPrefsSummary();
     updateMapLanguageCodeSummary();
+    updateTrafficSharingPref();
+  }
+
+  @Override
+  public void onDestroyView()
+  {
+    if (mTrafficSharingDialog != null)
+    {
+      final AlertDialog dialog = mTrafficSharingDialog;
+      mTrafficSharingDialog = null;
+      dialog.dismiss();
+    }
+    super.onDestroyView();
   }
 
   @Override
@@ -338,6 +359,43 @@ public class SettingsPrefsFragment extends BaseXmlSettingsFragment implements La
       }
       return true;
     });
+  }
+
+  private void initTrafficSharingPrefsCallbacks()
+  {
+    final TwoStatePreference pref = getPreference(getString(R.string.pref_traffic_sharing));
+    if (!BuildConfig.TRAFFIC_CROWD_REPORTS)
+    {
+      removePreference(getString(R.string.pref_privacy), pref);
+      return;
+    }
+
+    updateTrafficSharingPref();
+    pref.setOnPreferenceChangeListener((preference, newValue) -> {
+      if (!(Boolean) newValue)
+      {
+        TrafficManager.INSTANCE.setSharingEnabled(false);
+        return true;
+      }
+      mTrafficSharingDialog = TrafficSharingDialog.requestEnable(requireContext(), enabled -> {
+        mTrafficSharingDialog = null;
+        updateTrafficSharingPref();
+      });
+      // The switch follows the saved choice once the request is settled.
+      return false;
+    });
+  }
+
+  // Off and disabled, with its summary, while traffic is off.
+  private void updateTrafficSharingPref()
+  {
+    if (!BuildConfig.TRAFFIC_CROWD_REPORTS)
+      return;
+    final TwoStatePreference pref = findPreference(getString(R.string.pref_traffic_sharing));
+    if (pref == null)
+      return;
+    pref.setEnabled(TrafficManager.INSTANCE.isEnabled());
+    pref.setChecked(TrafficManager.INSTANCE.isSharingEnabled());
   }
 
   private void initBookmarksBackupPrefsCallbacks()
