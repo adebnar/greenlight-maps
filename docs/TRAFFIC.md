@@ -18,7 +18,8 @@ While the layer is off, no traffic request is made.
 The one exception is sharing anonymous speeds, which is off by default and which the user has to
 turn on (on Android, *Share anonymous speeds*; it needs the traffic layer). With it on, during car
 navigation, the app sends a report for each stretch of motorway that is clearly slower than the map
-shows, at least 1 km from where the trip starts and ends:
+shows, or where the map shows a jam (the report confirms or clears it), at least 1 km from where the
+trip starts and ends:
 
 | Key | Meaning |
 | --- | --- |

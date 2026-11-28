@@ -1,7 +1,8 @@
 # Traffic reports
 
 With the user's consent, during car navigation the app tells a report server where a motorway is
-clearly slower than it should be. The server is not built yet (it is Project 3B); until it exists
+clearly slower than the map shows, and how fast traffic moves where the map shows a jam, which
+confirms or clears it. The server is not built yet (it is Project 3B); until it exists
 the report URL is empty and nothing is observed or sent. This page says what the app sends, when,
 and what it never sends, so that it can be checked against the code:
 
