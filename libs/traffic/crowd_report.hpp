@@ -6,9 +6,18 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace traffic
 {
+inline constexpr std::string_view kReportBaseUrlSettingsKey = "TrafficReportBaseUrl";
+
+// Returns the runtime override of the report URL if it is set, TRAFFIC_REPORT_BASE_URL otherwise.
+// An empty result means that nothing is observed and nothing is sent.
+std::string GetReportBaseUrl();
+// Sets the runtime override of the report URL. An empty |url| removes the override.
+void SetReportBaseUrl(std::string const & url);
+
 // A phone's observation that a stretch of road is slower than normal, as sent to the server.
 struct CrowdReport
 {

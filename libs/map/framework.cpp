@@ -20,6 +20,10 @@
 #include "storage/storage.hpp"
 #include "storage/storage_helpers.hpp"
 
+#ifdef TRAFFIC_CROWD_REPORTS
+#include "traffic/crowd_report.hpp"
+#endif
+
 #include "drape_frontend/clip_splines_builder.hpp"
 #include "drape_frontend/color_constants.hpp"
 #include "drape_frontend/gps_track_point.hpp"
@@ -101,6 +105,7 @@ std::string_view constexpr kAllow3dKey = "Allow3d";
 std::string_view constexpr kAllow3dBuildingsKey = "Buildings3d";
 std::string_view constexpr kAllowAutoZoom = "AutoZoom";
 std::string_view constexpr kTrafficEnabledKey = "TrafficEnabled";
+std::string_view constexpr kTrafficSharingEnabledKey = "TrafficShareSpeeds";
 std::string_view constexpr kTransitSchemeEnabledKey = "TransitSchemeEnabled";
 std::string_view constexpr kIsolinesEnabledKey = "IsolinesEnabled";
 std::string_view constexpr kOutdoorsEnabledKey = "OutdoorsEnabled";
@@ -437,7 +442,15 @@ Framework::Framework(FrameworkParams const & params, bool loadMaps)
 
   m_trafficManager.SetCurrentDataVersion(m_storage.GetCurrentDataVersion());
   m_trafficManager.SetSimplifiedColorScheme(LoadTrafficSimplifiedColors());
+#ifdef TRAFFIC_CROWD_REPORTS
+  // Traffic off is sharing off, whoever turns it off.
+  m_trafficManager.SetEnabledListener([this](bool enabled)
+  { m_routingManager.SetCrowdReportsEnabled(enabled && LoadTrafficSharingEnabled()); });
+#endif
   m_trafficManager.SetEnabled(LoadTrafficEnabled());
+#ifdef TRAFFIC_CROWD_REPORTS
+  m_routingManager.SetCrowdReportsEnabled(m_trafficManager.IsEnabled() && LoadTrafficSharingEnabled());
+#endif
 
   SetIsolinesEnabled(LoadIsolinesEnabled());
 
@@ -3235,6 +3248,39 @@ bool Framework::LoadTrafficEnabled()
 void Framework::SaveTrafficEnabled(bool trafficEnabled)
 {
   settings::Set(kTrafficEnabledKey, trafficEnabled);
+  if (!trafficEnabled)
+    SaveTrafficSharingEnabled(false);
+}
+
+bool Framework::LoadTrafficSharingEnabled()
+{
+  bool enabled;
+  return settings::Get(kTrafficSharingEnabledKey, enabled) && enabled;
+}
+
+void Framework::SaveTrafficSharingEnabled(bool enabled)
+{
+  settings::Set(kTrafficSharingEnabledKey, enabled);
+}
+
+void Framework::SetTrafficSharingEnabled(bool enabled)
+{
+#ifdef TRAFFIC_CROWD_REPORTS
+  enabled = enabled && m_trafficManager.IsEnabled();
+  SaveTrafficSharingEnabled(enabled);
+  m_routingManager.SetCrowdReportsEnabled(enabled);
+#else
+  UNUSED_VALUE(enabled);
+#endif
+}
+
+bool Framework::IsTrafficSharingEnabled() const
+{
+#ifdef TRAFFIC_CROWD_REPORTS
+  return m_routingManager.IsCrowdReportsEnabled();
+#else
+  return false;
+#endif
 }
 
 bool Framework::LoadTrafficSimplifiedColors()
@@ -3645,6 +3691,42 @@ bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
   char const kResetCommand[] = "?no-traffic-server";
   char const kEnableCommand[] = "?traffic-layer";
   char const kDisableCommand[] = "?no-traffic-layer";
+#ifdef TRAFFIC_CROWD_REPORTS
+  char const kSetReportCommand[] = "?traffic-report-server:";
+  char const kResetReportCommand[] = "?no-traffic-report-server";
+  char const kSharingCommand[] = "?traffic-sharing";
+  char const kNoSharingCommand[] = "?no-traffic-sharing";
+
+  if (params.m_query == kSharingCommand || params.m_query == kNoSharingCommand)
+  {
+    SetTrafficSharingEnabled(params.m_query == kSharingCommand);
+    EmitDebugCommandResult(params, std::string("Traffic sharing: ") + (IsTrafficSharingEnabled() ? "on" : "off"));
+    return true;
+  }
+
+  if (params.m_query == kResetReportCommand)
+  {
+    traffic::SetReportBaseUrl({});
+    auto const url = traffic::GetReportBaseUrl();
+    EmitDebugCommandResult(params, "Traffic report server: " + (url.empty() ? "none" : url));
+    return true;
+  }
+
+  if (params.m_query.starts_with(kSetReportCommand))
+  {
+    std::string normalizedUrl;
+    if (storage::NormalizeDebugMapDownloadServer(params.m_query.substr(sizeof(kSetReportCommand) - 1), normalizedUrl))
+    {
+      traffic::SetReportBaseUrl(normalizedUrl);
+      EmitDebugCommandResult(params, "Traffic report server: " + normalizedUrl);
+    }
+    else
+    {
+      EmitDebugCommandResult(params, "Invalid traffic report server URL. Use http:// or https:// without query.");
+    }
+    return true;
+  }
+#endif
 
   if (params.m_query == kEnableCommand || params.m_query == kDisableCommand)
   {

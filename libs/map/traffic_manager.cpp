@@ -80,6 +80,11 @@ void TrafficManager::SetStateListener(TrafficStateChangedFn const & onStateChang
   m_onStateChangedFn = onStateChangedFn;
 }
 
+void TrafficManager::SetEnabledListener(EnabledChangedFn const & onEnabledChangedFn)
+{
+  m_onEnabledChangedFn = onEnabledChangedFn;
+}
+
 void TrafficManager::SetEnabled(bool enabled)
 {
   {
@@ -96,6 +101,9 @@ void TrafficManager::SetEnabled(bool enabled)
     Invalidate();
   else
     m_observer.OnTrafficInfoClear();
+
+  if (m_onEnabledChangedFn)
+    m_onEnabledChangedFn(enabled);
 }
 
 void TrafficManager::Clear()

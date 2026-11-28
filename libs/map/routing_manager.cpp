@@ -37,6 +37,13 @@
 
 #include "coding/file_writer.hpp"
 
+#ifdef TRAFFIC_CROWD_REPORTS
+#include "traffic/crowd_report.hpp"
+#include "traffic/traffic_info.hpp"
+
+#include "indexer/feature_data.hpp"
+#endif
+
 #include "base/logging.hpp"
 #include "base/scope_guard.hpp"
 #include "base/small_map.hpp"
@@ -46,6 +53,7 @@
 #include <glaze/json.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <utility>
 
@@ -371,6 +379,9 @@ RoutingManager::RoutingManager(Callbacks && callbacks, Delegate & delegate)
   {
     if (state == SessionState::RouteBuilding || state == SessionState::RouteRebuilding)
       ClearAlternativeRoutes();
+#ifdef TRAFFIC_CROWD_REPORTS
+    OnCrowdSessionState(state);
+#endif
   });
 
   m_routingSession.SetCheckpointCallback([this](size_t passedCheckpointIdx)
@@ -2153,7 +2164,116 @@ void RoutingManager::OnExtrapolatedLocationUpdate(location::GpsInfo const & info
 
   auto routeMatchingInfo = GetRouteMatchingInfo(gpsInfo);
   m_drapeEngine.SafeCall(&df::DrapeEngine::SetGpsInfo, gpsInfo, m_routingSession.IsNavigable(), routeMatchingInfo);
+
+#ifdef TRAFFIC_CROWD_REPORTS
+  // The extrapolator moves the timestamps of its positions: only the fix itself, matched as the others, is used.
+  if (info.m_timestamp == m_extrapolator.GetLastGpsInfo().m_timestamp)
+    ReportCrowdTraffic(gpsInfo);
+#endif
 }
+
+#ifdef TRAFFIC_CROWD_REPORTS
+void RoutingManager::ReportCrowdTraffic(location::GpsInfo const & info)
+{
+  Route const * route = m_routingSession.GetRoute();
+  CrowdReporter::Context const context{
+      .m_isVehicle = m_currentRouterType == RouterType::Vehicle,
+      .m_isOnRouteAndFollowing = m_routingSession.IsOnRoute() && m_routingSession.IsFollowing(),
+      .m_isTrack = IsFollowingTrack() || (route && route->IsTrack()),
+  };
+  traffic::RoutePosition position;
+  if (m_crowdReporter.IsObserving(context))
+    position = MakeCrowdRoutePosition(info);
+  m_crowdReporter.OnLocation(context, position);
+}
+
+traffic::RoutePosition RoutingManager::MakeCrowdRoutePosition(location::GpsInfo const & info)
+{
+  // Left as it is, a position is not used for reports.
+  traffic::RoutePosition p;
+  Route const * route = m_routingSession.GetRoute();
+  if (!route || !route->IsValid() || info.m_timestamp <= 0.0)
+    return p;
+
+  p.m_time = static_cast<uint64_t>(info.m_timestamp);
+  p.m_accuracyM = info.m_horizontalAccuracy;
+  p.m_distFromOriginM = m_crowdReporter.GetDistFromOrigin(route->GetCurrentDistanceFromBeginMeters());
+  p.m_distToFinishM = route->GetCurrentDistanceToEndMeters();
+
+  auto const & routeSegments = route->GetRouteSegments();
+  size_t const idx = route->GetCurrentIter().m_ind;
+  // The first and the last segments are the fake ones from and to the points of the route.
+  if (idx >= routeSegments.size() || !routeSegments[idx].GetSegment().IsRealSegment())
+    return p;
+
+  auto const & routeSegment = routeSegments[idx];
+  auto const & segment = routeSegment.GetSegment();
+  if (segment.GetSegmentIdx() > std::numeric_limits<uint16_t>::max())
+    return p;
+
+  auto const & road = GetCrowdRoad(segment.GetMwmId(), segment.GetFeatureId());
+  if (!road.m_isReportable)
+    return p;
+
+  // The limit stands for the free flow: without one there is nothing to compare with.
+  auto const limit = routeSegment.GetSpeedLimit(static_cast<time_t>(p.m_time));
+  if (!limit.IsValid() || !limit.IsNumeric())
+    return p;
+
+  p.m_region = road.m_region;
+  p.m_mapVersion = road.m_mapVersion;
+  p.m_featureId = segment.GetFeatureId();
+  p.m_segment = static_cast<uint16_t>(segment.GetSegmentIdx());
+  p.m_direction = segment.IsForward() ? traffic::TrafficInfo::RoadSegmentId::kForwardDirection
+                                      : traffic::TrafficInfo::RoadSegmentId::kReverseDirection;
+  p.m_limitKmPH = limit.GetSpeedKmPH();
+  p.m_shown = routeSegment.GetTraffic();
+  p.m_isReportableRoad = true;
+  return p;
+}
+
+RoutingManager::CrowdRoad const & RoutingManager::GetCrowdRoad(NumMwmId numMwmId, uint32_t featureId)
+{
+  auto const key = std::make_pair(numMwmId, featureId);
+  if (auto const it = m_crowdRoads.find(key); it != m_crowdRoads.end())
+    return it->second;
+
+  // Region and version are those of the segment's own map.
+  CrowdRoad road;
+  auto const mwmId = GetMwmId(numMwmId);
+  if (mwmId.IsAlive())
+  {
+    FeaturesLoaderGuard const guard(m_callbacks.m_dataSourceGetter(), mwmId);
+    if (auto const ft = guard.GetFeatureByIndex(featureId))
+    {
+      auto const & info = mwmId.GetInfo();
+      road.m_region = info->GetCountryName();
+      road.m_mapVersion = info->GetVersion();
+      road.m_isReportable = traffic::IsReportableRoad(feature::TypesHolder(*ft));
+    }
+  }
+  return m_crowdRoads.emplace(key, std::move(road)).first->second;
+}
+
+void RoutingManager::OnCrowdSessionState(SessionState state)
+{
+  switch (state)
+  {
+  case SessionState::RouteRebuilding:
+    m_crowdReporter.OnRouteChanged();
+    m_crowdRoads.clear();
+    break;
+  // A new route is a new trip: following starts again, and so does the origin.
+  case SessionState::RouteBuilding:
+  case SessionState::RouteFinished:
+  case SessionState::NoValidRoute:
+    m_crowdReporter.OnNavigationEnded();
+    m_crowdRoads.clear();
+    break;
+  default: break;
+  }
+}
+#endif
 
 void RoutingManager::DeleteSavedRoutePoints()
 {

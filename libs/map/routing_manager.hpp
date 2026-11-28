@@ -1,6 +1,9 @@
 #pragma once
 
 #include "map/bookmark_manager.hpp"
+#ifdef TRAFFIC_CROWD_REPORTS
+#include "map/crowd_reporter.hpp"
+#endif
 #include "map/elevation_info.hpp"
 #include "map/extrapolation/extrapolator.hpp"
 #include "map/routing_mark.hpp"
@@ -340,6 +343,12 @@ public:
   void OnLocationUpdate(location::GpsInfo const & info);
   void OnLocationLost();
 
+#ifdef TRAFFIC_CROWD_REPORTS
+  // Sharing on and traffic on.
+  void SetCrowdReportsEnabled(bool enabled) { m_crowdReporter.SetEnabled(enabled); }
+  bool IsCrowdReportsEnabled() const { return m_crowdReporter.IsEnabled(); }
+#endif
+
   routing::SpeedCameraManager & GetSpeedCamManager() { return m_routingSession.GetSpeedCamManager(); }
   bool IsSpeedCamLimitExceeded() const;
 
@@ -452,6 +461,21 @@ private:
 
   void OnExtrapolatedLocationUpdate(location::GpsInfo const & info);
 
+#ifdef TRAFFIC_CROWD_REPORTS
+  struct CrowdRoad
+  {
+    std::string m_region;
+    int64_t m_mapVersion = 0;
+    bool m_isReportable = false;
+  };
+
+  // |info| is a GPS fix matched to the route.
+  void ReportCrowdTraffic(location::GpsInfo const & info);
+  traffic::RoutePosition MakeCrowdRoutePosition(location::GpsInfo const & info);
+  CrowdRoad const & GetCrowdRoad(routing::NumMwmId numMwmId, uint32_t featureId);
+  void OnCrowdSessionState(routing::SessionState state);
+#endif
+
   RouteBuildingCallback m_routingBuildingCallback;
   RouteSpeedCamShowCallback m_routeSpeedCamShowCallback;
   RouteSpeedCamsClearCallback m_routeSpeedCamsClearCallback;
@@ -501,6 +525,12 @@ private:
   std::shared_ptr<m4::Tree<routing::NumMwmId>> m_numMwmTree;
 
   TransitReadManager * m_transitReadManager = nullptr;
+
+#ifdef TRAFFIC_CROWD_REPORTS
+  CrowdReporter m_crowdReporter;
+  // The roads of the current route, so that the map is not read on every fix.
+  std::map<std::pair<routing::NumMwmId, uint32_t>, CrowdRoad> m_crowdRoads;
+#endif
 
   DECLARE_THREAD_CHECKER(m_threadChecker);
 };

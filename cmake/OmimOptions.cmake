@@ -32,3 +32,4 @@ option(DRAPE_QUEUE_TRACE "Trace Drape message queue sizes and message counts" OF
 option(DRAPE_SCENARIO "Enable scripted Drape viewport scenarios" OFF)
 option(USE_PPROF "Enable Google Profiler" OFF)
 option(COVERAGE_REPORT "Configure for coverage report" OFF)
+option(TRAFFIC_CROWD_REPORTS "Build the anonymous crowd reports of slow traffic (opt-in in the app)" ON)

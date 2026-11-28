@@ -4,10 +4,30 @@
 
 #include "indexer/ftypes_matcher.hpp"
 
+#include "platform/settings.hpp"
+
 #include <sstream>
+
+#include "private.h"
 
 namespace traffic
 {
+std::string GetReportBaseUrl()
+{
+  std::string url;
+  if (settings::Get(kReportBaseUrlSettingsKey, url) && !url.empty())
+    return url;
+  return TRAFFIC_REPORT_BASE_URL;
+}
+
+void SetReportBaseUrl(std::string const & url)
+{
+  if (url.empty())
+    settings::Delete(kReportBaseUrlSettingsKey);
+  else
+    settings::Set(kReportBaseUrlSettingsKey, url);
+}
+
 uint64_t RoundReportTime(uint64_t secondsSinceEpoch)
 {
   return secondsSinceEpoch / kReportTimeStepSec * kReportTimeStepSec;

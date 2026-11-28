@@ -53,6 +53,7 @@ public:
   };
 
   using TrafficStateChangedFn = std::function<void(TrafficState)>;
+  using EnabledChangedFn = std::function<void(bool enabled)>;
   using GetMwmsByRectFn = std::function<std::vector<MwmSet::MwmId>(m2::RectD const &)>;
 
   TrafficManager(GetMwmsByRectFn const & getMwmsByRectFn, size_t maxCacheSizeBytes,
@@ -63,6 +64,8 @@ public:
 
   TrafficState GetState() const;
   void SetStateListener(TrafficStateChangedFn const & onStateChangedFn);
+  // Called synchronously by SetEnabled() when the layer is turned on or off.
+  void SetEnabledListener(EnabledChangedFn const & onEnabledChangedFn);
 
   void SetDrapeEngine(ref_ptr<df::DrapeEngine> engine);
   void SetCurrentDataVersion(int64_t dataVersion);
@@ -189,6 +192,7 @@ private:
 
   std::atomic<TrafficState> m_state;
   TrafficStateChangedFn m_onStateChangedFn;
+  EnabledChangedFn m_onEnabledChangedFn;
 
   bool m_hasSimplifiedColorScheme = true;
 

@@ -39,6 +39,10 @@ set(SRC
   transit_route_info_tests.cpp
 )
 
+if (TRAFFIC_CROWD_REPORTS)
+  append(SRC crowd_reporter_tests.cpp)
+endif()
+
 omim_add_test(${PROJECT_NAME} ${SRC} REQUIRE_QT REQUIRE_SERVER)
 
 target_link_libraries(${PROJECT_NAME}

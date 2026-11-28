@@ -69,6 +69,11 @@ if (DRAPE_SCENARIO)
   add_compile_definitions(SCENARIO_ENABLE)
 endif()
 
+if (TRAFFIC_CROWD_REPORTS)
+  message(STATUS "Traffic crowd reports are enabled")
+  add_definitions(-DTRAFFIC_CROWD_REPORTS)
+endif()
+
 if (BUILD_DESIGNER)
   message(STATUS "Designer tool building is enabled")
   add_definitions(-DBUILD_DESIGNER)

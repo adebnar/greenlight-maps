@@ -1,0 +1,63 @@
+#include "map/crowd_reporter.hpp"
+
+#include <algorithm>
+#include <utility>
+
+CrowdReporter::CrowdReporter(traffic::CrowdReportSender sender, GetBaseUrlFn getBaseUrl)
+  : m_sender(std::move(sender))
+  , m_getBaseUrl(std::move(getBaseUrl))
+{}
+
+bool CrowdReporter::IsObserving(Context const & context) const
+{
+  return m_enabled && context.m_isVehicle && context.m_isOnRouteAndFollowing && !context.m_isTrack &&
+         !m_getBaseUrl().empty();
+}
+
+double CrowdReporter::GetDistFromOrigin(double distOnRouteM)
+{
+  if (!m_routeStartM)
+    m_routeStartM = distOnRouteM;
+  m_routeLastM = std::max(distOnRouteM, *m_routeStartM);
+  return m_previousRoutesM + (m_routeLastM - *m_routeStartM);
+}
+
+void CrowdReporter::OnLocation(Context const & context, traffic::RoutePosition const & position)
+{
+  // A stretch never spans a gap in the gating.
+  if (!IsObserving(context))
+  {
+    m_tracker.Reset();
+    return;
+  }
+
+  if (auto const report = m_tracker.Add(position))
+    m_sender.Send(m_getBaseUrl(), *report);
+}
+
+void CrowdReporter::OnRouteChanged()
+{
+  m_tracker.Reset();
+  // A rebuilt route begins where the car is: what was driven so far keeps counting from the same origin.
+  if (m_routeStartM)
+    m_previousRoutesM += m_routeLastM - *m_routeStartM;
+  m_routeStartM.reset();
+}
+
+void CrowdReporter::OnNavigationEnded()
+{
+  m_tracker.Reset();
+  m_sender.DropPending();
+  m_previousRoutesM = 0.0;
+  m_routeStartM.reset();
+}
+
+void CrowdReporter::SetEnabled(bool enabled)
+{
+  m_enabled = enabled;
+  if (!enabled)
+  {
+    m_tracker.Reset();
+    m_sender.DropPending();
+  }
+}

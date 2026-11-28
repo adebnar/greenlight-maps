@@ -802,7 +802,15 @@ public:
   IsolinesManager const & GetIsolinesManager() const;
 
   static bool LoadTrafficEnabled();
+  // Saving the traffic off saves the sharing of speeds off as well.
   static void SaveTrafficEnabled(bool trafficEnabled);
+
+  // Sharing anonymous speeds during car navigation (crowd reports); off by default.
+  static bool LoadTrafficSharingEnabled();
+  static void SaveTrafficSharingEnabled(bool enabled);
+  // Saves and applies; sharing is off whenever traffic is off. Without TRAFFIC_CROWD_REPORTS it is always off.
+  void SetTrafficSharingEnabled(bool enabled);
+  bool IsTrafficSharingEnabled() const;
 
   static bool LoadTrafficSimplifiedColors();
   static void SaveTrafficSimplifiedColors(bool simplified);

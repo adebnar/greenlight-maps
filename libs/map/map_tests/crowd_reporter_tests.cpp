@@ -1,0 +1,347 @@
+#include "testing/testing.hpp"
+
+#include "map/crowd_reporter.hpp"
+#include "map/framework.hpp"
+
+#include "traffic/crowd_report.hpp"
+#include "traffic/crowd_report_sender.hpp"
+#include "traffic/stretch_tracker.hpp"
+
+#include "platform/settings.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace crowd_reporter_tests
+{
+using traffic::RoutePosition;
+
+std::string const kUrl = "https://reports.example.org/";
+double constexpr kLimitKmPH = 100.0;
+double constexpr kSlowMPS = 5.0;  // 18 km/h where 100 km/h is the limit
+
+CrowdReporter::Context constexpr kNavigating{
+    .m_isVehicle = true, .m_isOnRouteAndFollowing = true, .m_isTrack = false};
+
+// A reporter with a sender that keeps its delayed tasks until RunPending(), and a made-up drive on a motorway.
+class Fixture
+{
+public:
+  Fixture()
+    : m_reporter(traffic::CrowdReportSender(
+                     [this](std::string const & url, std::string const & body) { m_posted.emplace_back(url, body); },
+                     [this](std::chrono::seconds, std::function<void()> && task) { m_tasks.push_back(std::move(task)); },
+                     [] { return uint32_t{0}; }),
+                 [this] { return m_url; })
+  {}
+
+  // Positions one second apart on feature |featureId|; the distances are those of the current route.
+  void Drive(uint32_t featureId, double lengthM, CrowdReporter::Context const & context = kNavigating)
+  {
+    for (double drivenM = 0.0; drivenM < lengthM; drivenM += kSlowMPS)
+    {
+      ++m_time;
+      m_onRouteM += kSlowMPS;
+      RoutePosition p;
+      p.m_time = m_time;
+      p.m_accuracyM = 5.0;
+      p.m_region = "US_Test";
+      p.m_mapVersion = 261110;
+      p.m_featureId = featureId;
+      p.m_segment = static_cast<uint16_t>(drivenM / 100.0);
+      p.m_limitKmPH = kLimitKmPH;
+      p.m_isReportableRoad = true;
+      p.m_distToFinishM = 100000.0;
+      if (m_reporter.IsObserving(context))
+        p.m_distFromOriginM = m_reporter.GetDistFromOrigin(m_onRouteM);
+      m_reporter.OnLocation(context, p);
+    }
+  }
+
+  // Past the 1000 m of the trip's start, where nothing is reported.
+  void LeaveOrigin(CrowdReporter::Context const & context = kNavigating) { Drive(3, 1100.0, context); }
+
+  // A slow stretch of 600 m on feature 1 away from the origin, closed by the next feature.
+  void DriveSlowStretch(CrowdReporter::Context const & context = kNavigating)
+  {
+    LeaveOrigin(context);
+    Drive(1, 600.0, context);
+    Drive(2, kSlowMPS, context);
+  }
+
+  // A route rebuilt from where the car is: its distances start again from 0.
+  void Reroute()
+  {
+    m_reporter.OnRouteChanged();
+    m_onRouteM = 0.0;
+  }
+
+  void RunPending()
+  {
+    auto tasks = std::move(m_tasks);
+    m_tasks.clear();
+    for (auto & task : tasks)
+      task();
+  }
+
+  std::vector<std::pair<std::string, std::string>> m_posted;
+  std::vector<std::function<void()>> m_tasks;
+  std::string m_url = kUrl;
+  uint64_t m_time = 1795881600;
+  double m_onRouteM = 0.0;
+  CrowdReporter m_reporter;
+};
+
+UNIT_TEST(CrowdReporter_DisabledByDefault)
+{
+  CrowdReporter const reporter;
+  TEST(!reporter.IsEnabled(), ());
+}
+
+UNIT_TEST(CrowdReporter_SlowStretchIsReported)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  TEST(f.m_reporter.IsEnabled(), ());
+  f.DriveSlowStretch();
+  f.RunPending();
+  TEST_EQUAL(f.m_posted.size(), 1, ());
+  TEST_EQUAL(f.m_posted[0].first, kUrl + "report", ());
+  TEST(f.m_posted[0].second.find("\"f\":1,") != std::string::npos, (f.m_posted[0].second));
+}
+
+UNIT_TEST(CrowdReporter_NothingWhenSharingIsOff)
+{
+  Fixture f;
+  TEST(!f.m_reporter.IsObserving(kNavigating), ());
+  f.DriveSlowStretch();
+  f.RunPending();
+  TEST(f.m_tasks.empty() && f.m_posted.empty(), ());
+}
+
+UNIT_TEST(CrowdReporter_NothingOutsideCarNavigation)
+{
+  auto constexpr kNotVehicle = CrowdReporter::Context{false, true, false};
+  auto constexpr kNotFollowing = CrowdReporter::Context{true, false, false};
+  auto constexpr kTrack = CrowdReporter::Context{true, true, true};
+  for (auto const & context : {kNotVehicle, kNotFollowing, kTrack})
+  {
+    Fixture f;
+    f.m_reporter.SetEnabled(true);
+    TEST(!f.m_reporter.IsObserving(context), ());
+    f.DriveSlowStretch(context);
+    f.RunPending();
+    TEST(f.m_posted.empty(), ());
+  }
+}
+
+UNIT_TEST(CrowdReporter_NothingWithoutReportUrl)
+{
+  Fixture f;
+  f.m_url.clear();
+  f.m_reporter.SetEnabled(true);
+  TEST(!f.m_reporter.IsObserving(kNavigating), ());
+  f.DriveSlowStretch();
+  f.RunPending();
+  TEST(f.m_tasks.empty() && f.m_posted.empty(), ());
+}
+
+// A gap in the gating ends the stretch: its two halves are too short to be reported.
+UNIT_TEST(CrowdReporter_GateGapDropsStretch)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.LeaveOrigin();
+  f.Drive(1, 300.0);
+  f.Drive(1, 2 * kSlowMPS, CrowdReporter::Context{true, false, false});
+  f.Drive(1, 300.0);
+  f.Drive(2, kSlowMPS);
+  f.RunPending();
+  TEST(f.m_posted.empty(), ());
+}
+
+UNIT_TEST(CrowdReporter_RouteChangeDropsStretch)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.LeaveOrigin();
+  f.Drive(1, 300.0);
+  f.m_reporter.OnRouteChanged();
+  f.Drive(1, 300.0);
+  f.Drive(2, kSlowMPS);
+  f.RunPending();
+  TEST(f.m_posted.empty(), ());
+}
+
+UNIT_TEST(CrowdReporter_NavigationEndDropsPending)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.DriveSlowStretch();
+  TEST_EQUAL(f.m_tasks.size(), 1, ());
+  f.m_reporter.OnNavigationEnded();
+  f.RunPending();
+  TEST(f.m_posted.empty(), ());
+}
+
+UNIT_TEST(CrowdReporter_SharingOffDropsPending)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.DriveSlowStretch();
+  TEST_EQUAL(f.m_tasks.size(), 1, ());
+  f.m_reporter.SetEnabled(false);
+  TEST(!f.m_reporter.IsEnabled(), ());
+  f.RunPending();
+  TEST(f.m_posted.empty(), ());
+}
+
+// The origin is where the first observed position was; distances of later routes add up.
+UNIT_TEST(CrowdReporter_DistFromOriginAcrossReroutes)
+{
+  CrowdReporter reporter;
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(300.0), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(700.0), 400.0, 1e-9, ());
+  reporter.OnRouteChanged();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(10.0), 400.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(260.0), 650.0, 1e-9, ());
+  // Never less than what was driven before.
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(0.0), 400.0, 1e-9, ());
+  reporter.OnNavigationEnded();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5000.0), 0.0, 1e-9, ());
+}
+
+// A reroute soon after the start does not move the origin: the stretch is still near it.
+UNIT_TEST(CrowdReporter_RerouteKeepsOrigin)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.Drive(3, 400.0);
+  f.Reroute();
+  f.Drive(1, 550.0);
+  f.Drive(2, kSlowMPS);
+  f.RunPending();
+  TEST(f.m_posted.empty(), ());
+
+  // Without the first route the same drive would be reported.
+  Fixture g;
+  g.m_reporter.SetEnabled(true);
+  g.Drive(3, 400.0);
+  g.m_reporter.OnNavigationEnded();
+  g.m_onRouteM = 0.0;
+  g.Drive(3, 1100.0);
+  g.Drive(1, 550.0);
+  g.Drive(2, kSlowMPS);
+  g.RunPending();
+  TEST_EQUAL(g.m_posted.size(), 1, ());
+}
+
+// The settings and the traffic layer, through Framework.
+class ScopedSettings
+{
+public:
+  ScopedSettings()
+  {
+    for (auto const & key : kKeys)
+    {
+      std::string value;
+      m_saved.emplace_back(key, settings::Get(key, value) ? std::optional(value) : std::nullopt);
+      settings::Delete(key);
+    }
+  }
+
+  ~ScopedSettings()
+  {
+    for (auto const & [key, value] : m_saved)
+      if (value)
+        settings::Set(key, *value);
+      else
+        settings::Delete(key);
+  }
+
+private:
+  static inline std::vector<std::string> const kKeys = {"TrafficEnabled", "TrafficShareSpeeds",
+                                                        "TrafficReportBaseUrl"};
+  std::vector<std::pair<std::string, std::optional<std::string>>> m_saved;
+};
+
+void SetTraffic(Framework & framework, bool enabled)
+{
+  // As the platforms do it.
+  framework.GetTrafficManager().SetEnabled(enabled);
+  Framework::SaveTrafficEnabled(enabled);
+}
+
+UNIT_TEST(CrowdReporter_SharingIsOffByDefault)
+{
+  ScopedSettings const guard;
+  TEST(!Framework::LoadTrafficSharingEnabled(), ());
+  Framework framework({}, false /* loadMaps */);
+  SetTraffic(framework, true);
+  TEST(!framework.IsTrafficSharingEnabled(), ());
+}
+
+UNIT_TEST(CrowdReporter_SharingNeedsTraffic)
+{
+  ScopedSettings const guard;
+  Framework framework({}, false /* loadMaps */);
+  SetTraffic(framework, false);
+  framework.SetTrafficSharingEnabled(true);
+  TEST(!framework.IsTrafficSharingEnabled(), ());
+  TEST(!Framework::LoadTrafficSharingEnabled(), ());
+
+  SetTraffic(framework, true);
+  TEST(!framework.IsTrafficSharingEnabled(), ());
+  framework.SetTrafficSharingEnabled(true);
+  TEST(framework.IsTrafficSharingEnabled(), ());
+  TEST(Framework::LoadTrafficSharingEnabled(), ());
+}
+
+UNIT_TEST(CrowdReporter_TrafficOffTurnsSharingOff)
+{
+  ScopedSettings const guard;
+  Framework framework({}, false /* loadMaps */);
+  SetTraffic(framework, true);
+  framework.SetTrafficSharingEnabled(true);
+  TEST(framework.IsTrafficSharingEnabled(), ());
+
+  SetTraffic(framework, false);
+  TEST(!framework.IsTrafficSharingEnabled(), ());
+  TEST(!Framework::LoadTrafficSharingEnabled(), ());
+
+  SetTraffic(framework, true);
+  TEST(!framework.IsTrafficSharingEnabled(), ());
+}
+
+// On start the reporter is on only if both sharing and traffic were saved on.
+UNIT_TEST(CrowdReporter_SharingRestoredOnStart)
+{
+  ScopedSettings const guard;
+  Framework::SaveTrafficEnabled(true);
+  Framework::SaveTrafficSharingEnabled(true);
+  {
+    Framework framework({}, false /* loadMaps */);
+    TEST(framework.IsTrafficSharingEnabled(), ());
+  }
+  Framework::SaveTrafficSharingEnabled(false);
+  {
+    Framework framework({}, false /* loadMaps */);
+    TEST(!framework.IsTrafficSharingEnabled(), ());
+  }
+}
+
+UNIT_TEST(CrowdReporter_ReportUrlSetting)
+{
+  ScopedSettings const guard;
+  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+  traffic::SetReportBaseUrl("http://127.0.0.1:8000/");
+  TEST_EQUAL(traffic::GetReportBaseUrl(), "http://127.0.0.1:8000/", ());
+  traffic::SetReportBaseUrl({});
+  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+}
+}  // namespace crowd_reporter_tests

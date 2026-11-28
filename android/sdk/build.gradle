@@ -14,6 +14,7 @@ def onOffProperty = { String name ->
 }
 
 def enableVulkanDiagnostics = onOffProperty('app.organicmaps.enableVulkanDiagnostics')
+def trafficCrowdReports = onOffProperty('app.organicmaps.trafficCrowdReports')
 
 android {
   namespace = 'app.organicmaps.sdk'
@@ -40,7 +41,8 @@ android {
         arguments '-DANDROID_TOOLCHAIN=clang', '-DANDROID_STL=c++_static',
             '-DBUILD_TESTING=OFF', '-DSKIP_TOOLS=ON', "-DUSE_PCH=$pchFlag",
             "-DNJOBS=$njobs", "-DENABLE_VULKAN_DIAGNOSTICS=$enableVulkanDiagnostics",
-            "-DENABLE_TRACE=$enableTrace", "-DDRAPE_QUEUE_TRACE=$drapeBenchmark", "-DDRAPE_SCENARIO=$drapeBenchmark"
+            "-DENABLE_TRACE=$enableTrace", "-DDRAPE_QUEUE_TRACE=$drapeBenchmark", "-DDRAPE_SCENARIO=$drapeBenchmark",
+            "-DTRAFFIC_CROWD_REPORTS=$trafficCrowdReports"
         // Passed through only when set, so CMake keeps owning the defaults.
         if (cmakeUnityBuild)
           arguments "-DCMAKE_UNITY_BUILD=$cmakeUnityBuild"
