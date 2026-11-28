@@ -1,0 +1,282 @@
+#include "testing/testing.hpp"
+
+#include "traffic/crowd_report.hpp"
+#include "traffic/speed_groups.hpp"
+#include "traffic/stretch_tracker.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace stretch_tracker_test
+{
+using namespace traffic;
+
+double constexpr kLimitKmPH = 100.0;
+double constexpr kSegmentLengthM = 100.0;
+double constexpr kSlowKmPH = 0.2 * kLimitKmPH;
+
+// Drives a tracker along a made-up road, one position per second, and collects the reports.
+class Driver
+{
+public:
+  explicit Driver(double startDistM = 2000.0, double totalM = 100000.0)
+    : m_distM(startDistM)
+    , m_totalM(totalM)
+  {
+    m_proto.m_region = "US_Test";
+    m_proto.m_mapVersion = 261110;
+    m_proto.m_featureId = 1;
+    m_proto.m_accuracyM = 5.0;
+    m_proto.m_limitKmPH = kLimitKmPH;
+    m_proto.m_isReportableRoad = true;
+  }
+
+  // A new feature starts counting its segments from 0.
+  void SetFeature(uint32_t id)
+  {
+    m_proto.m_featureId = id;
+    m_offsetM = 0.0;
+  }
+
+  // |copies| > 1 adds extrapolated positions that carry the timestamp of the real one.
+  void Drive(double lengthM, double speedKmPH, int copies = 1)
+  {
+    double const speed = speedKmPH / 3.6;
+    int const steps = static_cast<int>(std::lround(lengthM / speed));
+    for (int i = 0; i < steps; ++i)
+    {
+      ++m_time;
+      m_distM += speed;
+      m_offsetM += speed;
+      for (int c = 0; c < copies; ++c)
+        AddPosition(0.1 * c);
+    }
+  }
+
+  // Time passes without positions.
+  void Pause(uint64_t seconds) { m_time += seconds; }
+
+  std::vector<CrowdReport> m_reports;
+  RoutePosition m_proto;
+  StretchTracker m_tracker;
+  uint64_t m_time = 1795881600 + 17;
+
+private:
+  void AddPosition(double extrapolatedM)
+  {
+    RoutePosition p = m_proto;
+    p.m_time = m_time;
+    p.m_distFromOriginM = m_distM + extrapolatedM;
+    p.m_distToFinishM = m_totalM - m_distM - extrapolatedM;
+    p.m_segment = static_cast<uint16_t>(m_offsetM / kSegmentLengthM);
+    if (auto const report = m_tracker.Add(p))
+      m_reports.push_back(*report);
+  }
+
+  double m_distM;
+  double m_totalM;
+  double m_offsetM = 0.0;
+};
+
+// Crosses to the next feature, which ends the stretch on the previous one.
+void LeaveFeature(Driver & d)
+{
+  d.SetFeature(d.m_proto.m_featureId + 1);
+  d.Drive(100.0, kSlowKmPH);
+}
+
+UNIT_TEST(StretchTracker_FreeFlowReportsNothing)
+{
+  Driver d;
+  d.Drive(3000.0, kLimitKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_SlowStretchIsReported)
+{
+  Driver d;
+  d.m_proto.m_direction = 1;
+  d.Drive(795.0, kSlowKmPH);
+  uint64_t const lastTime = d.m_time;
+  LeaveFeature(d);
+
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  CrowdReport const & r = d.m_reports[0];
+  TEST_EQUAL(r.m_region, "US_Test", ());
+  TEST_EQUAL(r.m_mapVersion, 261110, ());
+  TEST_EQUAL(r.m_featureId, 1, ());
+  TEST_EQUAL(r.m_firstSegment, 0, ());
+  TEST_EQUAL(r.m_lastSegment, 7, ());
+  TEST_EQUAL(r.m_direction, 1, ());
+  TEST(r.m_group == SpeedGroup::G2, (r.m_group));
+  TEST_EQUAL(r.m_time, RoundReportTime(lastTime), ());
+}
+
+UNIT_TEST(StretchTracker_ExtrapolatedCopiesAreIgnored)
+{
+  Driver plain;
+  plain.Drive(795.0, kSlowKmPH);
+  LeaveFeature(plain);
+
+  Driver copies;
+  copies.Drive(795.0, kSlowKmPH, 5);
+  LeaveFeature(copies);
+
+  TEST_EQUAL(plain.m_reports.size(), 1, ());
+  TEST(copies.m_reports == plain.m_reports, ());
+}
+
+UNIT_TEST(StretchTracker_ShortSlowStretchReportsNothing)
+{
+  Driver d;
+  d.Drive(300.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_NearOriginReportsNothing)
+{
+  Driver d(0.0);
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_NearFinishReportsNothing)
+{
+  Driver d(2000.0, 3300.0);
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_BadAccuracyInTheMiddleReportsNothing)
+{
+  Driver d;
+  d.Drive(600.0, kSlowKmPH);
+  d.m_proto.m_accuracyM = 80.0;
+  d.Drive(10.0, kSlowKmPH);
+  d.m_proto.m_accuracyM = 5.0;
+  d.Drive(400.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_StretchStartsFreshAfterBadAccuracy)
+{
+  Driver d;
+  d.m_proto.m_accuracyM = 80.0;
+  d.Drive(10.0, kSlowKmPH);
+  d.m_proto.m_accuracyM = 5.0;
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+}
+
+UNIT_TEST(StretchTracker_GapInTheMiddleReportsNothing)
+{
+  Driver d;
+  d.Drive(600.0, kSlowKmPH);
+  d.Pause(30);
+  d.Drive(400.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_TimeGoingBackwardsReportsNothing)
+{
+  Driver d;
+  d.Drive(600.0, kSlowKmPH);
+  d.m_time -= 300;
+  d.Drive(400.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_NoLimitReportsNothing)
+{
+  Driver d;
+  d.m_proto.m_limitKmPH = 0.0;
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_NotReportableRoadReportsNothing)
+{
+  Driver d;
+  d.m_proto.m_isReportableRoad = false;
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_ResetDropsStretchInProgress)
+{
+  Driver d;
+  d.Drive(400.0, kSlowKmPH);
+  d.m_tracker.Reset();
+  d.Drive(400.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_FullStretchAfterResetIsReported)
+{
+  Driver d;
+  d.Drive(400.0, kSlowKmPH);
+  d.m_tracker.Reset();
+  d.SetFeature(5);
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  TEST_EQUAL(d.m_reports[0].m_featureId, 5, ());
+}
+
+UNIT_TEST(StretchTracker_ShownSlowdownIsClearedAtFreeFlow)
+{
+  Driver d;
+  d.m_proto.m_shown = SpeedGroup::G2;
+  d.Drive(795.0, kLimitKmPH);
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  TEST(d.m_reports[0].m_group == SpeedGroup::G5, (d.m_reports[0].m_group));
+}
+
+UNIT_TEST(StretchTracker_TempBlockShownReportsNothing)
+{
+  Driver d;
+  d.m_proto.m_shown = SpeedGroup::TempBlock;
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+UNIT_TEST(StretchTracker_LongJamIsReportedInPartsWithoutSharedSegments)
+{
+  Driver d;
+  d.Drive(5000.0, kSlowKmPH);
+  LeaveFeature(d);
+
+  TEST_EQUAL(d.m_reports.size(), 3, ());
+  for (auto const & r : d.m_reports)
+    TEST_EQUAL(r.m_featureId, 1, ());
+  for (size_t i = 1; i < d.m_reports.size(); ++i)
+    TEST_LESS(d.m_reports[i - 1].m_lastSegment, d.m_reports[i].m_firstSegment, ());
+}
+
+UNIT_TEST(StretchTracker_NewMapVersionOnSameFeatureIsNewStretch)
+{
+  Driver d;
+  d.Drive(795.0, kSlowKmPH);
+  d.m_proto.m_mapVersion = 261111;
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+
+  TEST_EQUAL(d.m_reports.size(), 2, ());
+  TEST_EQUAL(d.m_reports[0].m_mapVersion, 261110, ());
+  TEST_EQUAL(d.m_reports[1].m_mapVersion, 261111, ());
+}
+}  // namespace stretch_tracker_test

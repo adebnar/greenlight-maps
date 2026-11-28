@@ -5,6 +5,8 @@ set(SRC
   crowd_report.hpp
   speed_groups.cpp
   speed_groups.hpp
+  stretch_tracker.cpp
+  stretch_tracker.hpp
   traffic_cache.cpp
   traffic_cache.hpp
   traffic_info.cpp
