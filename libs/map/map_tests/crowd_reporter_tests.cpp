@@ -42,7 +42,8 @@ public:
   Fixture()
     : m_reporter(traffic::CrowdReportSender(
                      [this](std::string const & url, std::string const & body) { m_posted.emplace_back(url, body); },
-                     [this](std::chrono::seconds, std::function<void()> && task) { m_tasks.push_back(std::move(task)); },
+                     [this](std::chrono::seconds, std::function<void()> && task)
+                     { m_tasks.push_back(std::move(task)); },
                      [] { return uint32_t{0}; }),
                  [this] { return m_url; })
   {}

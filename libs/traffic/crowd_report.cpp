@@ -15,7 +15,8 @@ namespace traffic
 {
 bool IsAcceptableReportUrl(std::string_view url, bool allowCleartext)
 {
-  auto const hasScheme = [url](std::string_view scheme) { return url.starts_with(scheme) && url.size() > scheme.size(); };
+  auto const hasScheme = [url](std::string_view scheme)
+  { return url.starts_with(scheme) && url.size() > scheme.size(); };
   return hasScheme("https://") || (allowCleartext && hasScheme("http://"));
 }
 
