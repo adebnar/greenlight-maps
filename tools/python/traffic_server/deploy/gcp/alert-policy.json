@@ -1,0 +1,30 @@
+{
+  "displayName": "Traffic publisher: no healthy cycle for 10 minutes",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "No cycle of `traffic-publisher` has written traffic from a fresh sample for 10 minutes: the scheduler stopped, the service fails, or the feed stopped. If the service is not called at all, the last traffic files stay in the bucket and the app keeps showing them. See docs/TRAFFIC_SERVER.md."
+  },
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "No healthy cycles reported",
+      "conditionAbsent": {
+        "filter": "metric.type=\"logging.googleapis.com/user/traffic_healthy_cycles\" AND resource.type=\"cloud_run_revision\"",
+        "duration": "600s",
+        "aggregations": [{"alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM", "crossSeriesReducer": "REDUCE_SUM"}]
+      }
+    },
+    {
+      "displayName": "Healthy cycles at zero",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/traffic_healthy_cycles\" AND resource.type=\"cloud_run_revision\"",
+        "comparison": "COMPARISON_LT",
+        "thresholdValue": 1,
+        "duration": "300s",
+        "aggregations": [{"alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM", "crossSeriesReducer": "REDUCE_SUM"}]
+      }
+    }
+  ],
+  "alertStrategy": {"autoClose": "86400s"},
+  "severity": "ERROR"
+}

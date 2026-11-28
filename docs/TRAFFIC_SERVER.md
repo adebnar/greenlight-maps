@@ -104,6 +104,8 @@ road (S1270 and S1271 of U.S.12 are 400 m from it).
 
 For Minneapolis (map version 261110) the matching covers 1,745 stations and 22,678 road segments,
 and the published file is about 4.7 KB.
+The other three map files of Minnesota have few detectors: 128 stations in Saint Cloud (I-94), 31 in
+North (Duluth) and 27 in Rochester, with files of 100 to 350 bytes.
 
 ## Running it as a service
 
@@ -156,9 +158,26 @@ Differences from the loop:
 - One sample a minute. `--window 150` keeps three samples for the median.
 - A feed that has stopped is noticed by the clock of the service, and the files then say "no traffic".
 - Nothing clears the files if the service itself stops being called: the last traffic stays in the
-  bucket. A failed cycle answers 500, so alert on failures of the Cloud Scheduler job.
+  bucket. Set up the alert below.
 - The storage provider sees the requests of the app (IP address, region file). No access logs are
   enabled on the bucket.
+
+### Alert
+
+Every cycle writes one line of JSON to the log. `deploy/gcp/healthy-cycles-metric.json` counts the
+cycles that wrote traffic from a fresh sample (`ok` and not `stale`), and `deploy/gcp/alert-policy.json`
+opens an incident when there was none for ten minutes: the scheduler stopped, the service fails or
+the feed stopped.
+
+```bash
+gcloud logging metrics create traffic_healthy_cycles \
+  --config-from-file=tools/python/traffic_server/deploy/gcp/healthy-cycles-metric.json
+```
+
+Then create a notification channel and the policy, in the console (Monitoring → Alerting) or with
+`POST https://monitoring.googleapis.com/v3/projects/<project>/alertPolicies` and the policy file
+with `"notificationChannels": ["<channel name>"]` added. The alert tells that something is wrong;
+it does not remove the files.
 
 ## Not there yet
 
