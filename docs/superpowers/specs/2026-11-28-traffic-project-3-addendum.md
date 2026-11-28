@@ -8,9 +8,10 @@ the interface between the phone and the server so that the two can be built sepa
 
 1. **No segment keys on the server.** Format 2 removed the list of all road segments. Reports are
    checked against the exported roads of the map file (`traffic_tool --dump_roads`): the feature
-   must be there and the segment indices must be inside it. So crowd reports are accepted for
-   trunk, primary and secondary roads that are not links. The phone applies the same rule and
-   sends nothing for other roads. (My call.)
+   must be there and the segment indices must be inside it. The exported roads are the trunk,
+   primary and secondary roads, link roads included, so the server's check accepts links too. The
+   phone is stricter: it sends only for motorway and trunk roads that are not links (item 4), and
+   nothing for other roads. (My call.)
 2. **Traffic files are dated** (format 3). A crowd-derived state needs no expiry of its own on the
    phone; the server stops publishing it 15 minutes after the last confirming report, as designed.
 3. **Hosting** (Andrew, 2026-11-28): the report endpoint runs on a small VM in Google Cloud, in the
@@ -60,6 +61,8 @@ phone ◀──<Region>.traffic── public bucket ◀── publisher (Cloud R
 Nothing else is in the body, and the request has no cookies and a fixed, generic user agent.
 The server answers `204` to anything it could parse, whether or not it used it, so that an answer
 says nothing; `400` to what it could not parse; `429` over the rate limit. The phone does not retry.
+A report may still arrive twice, and the reports of one drive may arrive in driving order; the
+server must not rely on either.
 
 ## Two plans
 
