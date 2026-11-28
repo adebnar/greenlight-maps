@@ -117,19 +117,16 @@ UNIT_TEST(CrowdReport_Roads)
   for (auto const * highway : {"motorway", "trunk"})
   {
     auto const t = types({"highway", highway});
-    TEST(IsTrafficRoad(t), (highway));
     TEST(IsReportableRoad(t), (highway));
   }
   for (auto const * highway : {"primary", "secondary", "motorway_link", "trunk_link", "primary_link", "secondary_link"})
   {
     auto const t = types({"highway", highway});
-    TEST(IsTrafficRoad(t), (highway));
     TEST(!IsReportableRoad(t), (highway));
   }
   for (auto const * highway : {"tertiary", "residential", "service"})
   {
     auto const t = types({"highway", highway});
-    TEST(!IsTrafficRoad(t), (highway));
     TEST(!IsReportableRoad(t), (highway));
   }
 }

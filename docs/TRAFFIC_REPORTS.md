@@ -158,10 +158,13 @@ cmake --preset debug -DTRAFFIC_CROWD_REPORTS=OFF
 cd android && ./gradlew assembleFdroidDebug -Papp.organicmaps.trafficCrowdReports=OFF
 ```
 
-Without it navigation is not connected to reporting (`libs/map/crowd_reporter.cpp` is not built
-and the `TRAFFIC_CROWD_REPORTS` blocks are left out), sharing always reads as off, the four debug
-commands do not exist and the Android switch is hidden. The report format and the sender in
-`libs/traffic` are still compiled, but nothing calls them.
+Without it no report code is built: not `libs/map/crowd_reporter.cpp`, not the report, the tracker
+or the sender in `libs/traffic` (`crowd_report`, `stretch_tracker`, `crowd_report_sender` and their
+tests), and the `TRAFFIC_CROWD_REPORTS` blocks are left out. Sharing always reads as off and its
+setting is never written, the four debug commands do not exist and the Android switch is hidden.
+`nm` of such a desktop binary shows no symbol with `CrowdReport`, `StretchTracker` or
+`ReportBaseUrl`. What stays is `traffic::IsTrafficRoad` (`libs/traffic/traffic_roads.cpp`), the
+roads traffic is matched for, which `traffic_tool` needs.
 
 ## Limits of this version
 

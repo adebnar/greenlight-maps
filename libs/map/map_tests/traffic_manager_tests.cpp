@@ -1,12 +1,47 @@
 #include "testing/testing.hpp"
 
+#include "map/framework.hpp"
 #include "map/traffic_manager.hpp"
 
+#include "platform/settings.hpp"
+
 #include <chrono>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace traffic_manager_tests
 {
 using State = TrafficManager::TrafficState;
+
+// Turning traffic off turns sharing off. A build without crowd reports has no sharing and writes no such setting.
+UNIT_TEST(TrafficManager_TrafficOffAndSharingSetting)
+{
+  std::string_view constexpr kKeys[] = {"TrafficEnabled", "TrafficShareSpeeds"};
+  std::vector<std::optional<std::string>> saved;
+  for (auto const key : kKeys)
+  {
+    std::string value;
+    saved.push_back(settings::Get(key, value) ? std::optional(value) : std::nullopt);
+  }
+
+  settings::Delete(kKeys[1]);
+  Framework::SaveTrafficEnabled(false);
+  bool sharing = true;
+  bool const isWritten = settings::Get(kKeys[1], sharing);
+#ifdef TRAFFIC_CROWD_REPORTS
+  TEST(isWritten && !sharing, ());
+#else
+  TEST(!isWritten, (sharing));
+#endif
+
+  for (size_t i = 0; i < saved.size(); ++i)
+    if (saved[i])
+      settings::Set(kKeys[i], *saved[i]);
+    else
+      settings::Delete(kKeys[i]);
+}
 
 // A failed request must not stop the updates: the server or the network may come back.
 UNIT_TEST(TrafficManager_KeepsRequestingAfterNetworkError)

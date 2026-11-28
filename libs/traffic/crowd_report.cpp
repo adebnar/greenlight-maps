@@ -1,7 +1,5 @@
 #include "traffic/crowd_report.hpp"
 
-#include "routing_common/car_model.hpp"
-
 #include "indexer/ftypes_matcher.hpp"
 
 #include "platform/settings.hpp"
@@ -89,20 +87,6 @@ bool IsReportDue(SpeedGroup observed, SpeedGroup shown)
   // The map shows a heavy slowdown or nothing: report only if it is at least two groups worse.
   auto const shownGroup = shown == SpeedGroup::Unknown ? SpeedGroup::G5 : shown;
   return static_cast<int>(observed) <= static_cast<int>(shownGroup) - 2;
-}
-
-bool IsTrafficRoad(feature::TypesHolder const & types)
-{
-  if (!routing::CarModel::AllLimitsInstance().IsRoad(types))
-    return false;
-
-  switch (ftypes::GetHighwayClass(types))
-  {
-  case ftypes::HighwayClass::Trunk:
-  case ftypes::HighwayClass::Primary:
-  case ftypes::HighwayClass::Secondary: return true;
-  default: return false;
-  }
 }
 
 bool IsReportableRoad(feature::TypesHolder const & types)

@@ -1,19 +1,27 @@
 project(traffic)
 
 set(SRC
-  crowd_report.cpp
-  crowd_report.hpp
-  crowd_report_sender.cpp
-  crowd_report_sender.hpp
   speed_groups.cpp
   speed_groups.hpp
-  stretch_tracker.cpp
-  stretch_tracker.hpp
   traffic_cache.cpp
   traffic_cache.hpp
   traffic_info.cpp
   traffic_info.hpp
+  traffic_roads.cpp
+  traffic_roads.hpp
 )
+
+# The crowd reports: without the switch no report, sender or tracker code is built.
+if (TRAFFIC_CROWD_REPORTS)
+  append(SRC
+    crowd_report.cpp
+    crowd_report.hpp
+    crowd_report_sender.cpp
+    crowd_report_sender.hpp
+    stretch_tracker.cpp
+    stretch_tracker.hpp
+  )
+endif()
 
 omim_add_library(${PROJECT_NAME} ${SRC})
 

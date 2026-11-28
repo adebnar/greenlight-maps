@@ -5,8 +5,8 @@
 //   <out>/<map version>/<Region>.traffic
 #include "traffic_tool/jam_spec.hpp"
 
-#include "traffic/crowd_report.hpp"
 #include "traffic/traffic_info.hpp"
+#include "traffic/traffic_roads.hpp"
 
 #include "routing_common/car_model.hpp"
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "traffic/speed_groups.hpp"
+#include "traffic/traffic_roads.hpp"
 
 #include "indexer/feature_data.hpp"
 
@@ -67,9 +68,6 @@ std::string ToJson(CrowdReport const & report);
 
 // |shown| is what the traffic data says for the stretch; Unknown if it says nothing.
 bool IsReportDue(SpeedGroup observed, SpeedGroup shown);
-
-// The roads traffic is matched and reported for: trunk, primary, secondary, links included.
-bool IsTrafficRoad(feature::TypesHolder const & types);
 
 // The roads the app reports for in this version: motorway and trunk of IsTrafficRoad(), not links.
 bool IsReportableRoad(feature::TypesHolder const & types);

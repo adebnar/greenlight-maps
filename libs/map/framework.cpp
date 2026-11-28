@@ -3248,8 +3248,10 @@ bool Framework::LoadTrafficEnabled()
 void Framework::SaveTrafficEnabled(bool trafficEnabled)
 {
   settings::Set(kTrafficEnabledKey, trafficEnabled);
+#ifdef TRAFFIC_CROWD_REPORTS
   if (!trafficEnabled)
     SaveTrafficSharingEnabled(false);
+#endif
 }
 
 bool Framework::LoadTrafficSharingEnabled()
