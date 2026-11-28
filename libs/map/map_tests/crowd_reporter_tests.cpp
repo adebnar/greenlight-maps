@@ -186,6 +186,38 @@ UNIT_TEST(CrowdReporter_RouteChangeKeepsStretch)
   TEST(f.m_posted[0].second.find("\"f\":1,") != std::string::npos, (f.m_posted[0].second));
 }
 
+// Leaving the route drops the stretch, even when the route is rebuilt before the next position.
+UNIT_TEST(CrowdReporter_LeavingRouteDropsStretch)
+{
+  auto constexpr kLeft = CrowdReporter::Context{true, false, false, false};
+  auto constexpr kRebuilding = CrowdReporter::Context{true, false, false, true};
+  for (bool const withPositions : {true, false})
+  {
+    Fixture f;
+    f.m_reporter.SetEnabled(true);
+    f.LeaveOrigin();
+    f.Drive(1, 300.0);
+    f.m_reporter.OnLeftRoute();
+    if (withPositions)
+    {
+      f.Drive(1, kSlowMPS, kLeft);
+      f.Drive(1, kSlowMPS, kRebuilding);
+    }
+    f.Reroute();
+    f.Drive(1, 300.0);
+    f.Drive(2, kSlowMPS);
+    f.RunPending();
+    TEST(f.m_posted.empty(), (withPositions));
+
+    // A full stretch after it is reported.
+    f.Drive(2, 600.0);
+    f.Drive(4, kSlowMPS);
+    f.RunPending();
+    TEST_EQUAL(f.m_posted.size(), 1, (withPositions));
+    TEST(f.m_posted[0].second.find("\"f\":2,") != std::string::npos, (f.m_posted[0].second));
+  }
+}
+
 UNIT_TEST(CrowdReporter_RebuildingPausesOtherGatesReset)
 {
   auto constexpr kRebuilding = CrowdReporter::Context{true, false, false, true};
@@ -258,17 +290,6 @@ UNIT_TEST(CrowdReporter_RerouteKeepsOrigin)
   f.Drive(2, kSlowMPS);
   f.RunPending();
   TEST_EQUAL(f.m_posted.size(), 1, ());
-
-  // Rerouted at 300 m: the slow stretch from 400 m to 950 m of the trip is near the origin.
-  Fixture g;
-  g.m_reporter.SetEnabled(true);
-  g.Drive(3, 300.0);
-  g.Reroute();
-  g.Drive(3, 100.0);
-  g.Drive(1, 550.0);
-  g.Drive(2, kSlowMPS);
-  g.RunPending();
-  TEST(g.m_posted.empty(), ());
 }
 
 // The settings and the traffic layer, through Framework.

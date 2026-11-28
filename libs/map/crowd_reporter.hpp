@@ -31,8 +31,8 @@ public:
     bool m_isVehicle = false;
     bool m_isOnRouteAndFollowing = false;
     bool m_isTrack = false;
-    // Following, and the session is rebuilding the route (it left it, or traffic changed): a moment without
-    // positions that does not end the stretch in progress.
+    // Following, and the session is rebuilding the route while the car is on it (traffic changed): a moment without
+    // positions that does not end the stretch in progress. A car that left the route is OnLeftRoute().
     bool m_isRebuilding = false;
   };
 
@@ -52,6 +52,9 @@ public:
   void OnLocation(Context const & context, traffic::RoutePosition const & position);
   // The route is being rebuilt while following: the stretch in progress is paused, the origin stays.
   void OnRouteChanged();
+  // The car left the route: the stretch in progress is dropped (its last positions did not move on the route), the
+  // origin and the unsent reports stay.
+  void OnLeftRoute();
   // Navigation ended: the stretch in progress, the unsent reports and the origin are dropped.
   void OnNavigationEnded();
   void SetEnabled(bool enabled);  // sharing on and traffic on

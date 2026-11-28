@@ -74,6 +74,11 @@ void CrowdReporter::OnRouteChanged()
   m_routeStartM.reset();
 }
 
+void CrowdReporter::OnLeftRoute()
+{
+  m_tracker.Reset();
+}
+
 void CrowdReporter::OnNavigationEnded()
 {
   m_tracker.Reset();

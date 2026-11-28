@@ -2181,8 +2181,7 @@ void RoutingManager::ReportCrowdTraffic(location::GpsInfo const & info)
       .m_isVehicle = m_currentRouterType == RouterType::Vehicle,
       .m_isOnRouteAndFollowing = m_routingSession.IsOnRoute() && isFollowing,
       .m_isTrack = IsFollowingTrack() || (route && route->IsTrack()),
-      .m_isRebuilding = isFollowing && (m_crowdSessionState == SessionState::RouteNeedRebuild ||
-                                        m_crowdSessionState == SessionState::RouteRebuilding),
+      .m_isRebuilding = isFollowing && m_crowdSessionState == SessionState::RouteRebuilding,
   };
   traffic::RoutePosition position;
   if (m_crowdReporter.IsObserving(context))
@@ -2263,6 +2262,8 @@ void RoutingManager::OnCrowdSessionState(SessionState state)
   m_crowdSessionState = state;
   switch (state)
   {
+  // While the car was moving away the route position stood still: those positions must not count.
+  case SessionState::RouteNeedRebuild: m_crowdReporter.OnLeftRoute(); break;
   case SessionState::RouteRebuilding:
     m_crowdReporter.OnRouteChanged();
     m_crowdRoads.clear();
