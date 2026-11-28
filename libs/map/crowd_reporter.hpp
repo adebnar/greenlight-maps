@@ -44,14 +44,18 @@ public:
   bool IsObserving(Context const & context) const;
 
   // Metres driven along the routes since the first observed position, from |distOnRouteM|, the distance from the
-  // beginning of the current route. The routes before the last OnRouteChanged() count with what was driven on them.
+  // beginning of the current route. The routes before the last OnNewRoute() count with what was driven on them.
   double GetDistFromOrigin(double distOnRouteM);
 
   // Called on the GUI thread for every matched location. When a gate fails the stretch in progress is dropped, unless
   // the only one that fails is that the route is being rebuilt: then the stretch is paused.
   void OnLocation(Context const & context, traffic::RoutePosition const & position);
-  // The route is being rebuilt while following: the stretch in progress is paused, the origin stays.
+  // The route is being rebuilt while following: the stretch in progress is paused. The old route stays in use, and
+  // the distances are measured on it, until OnNewRoute(), or for good if the rebuild brings no route.
   void OnRouteChanged();
+  // A rebuilt route replaced the one the distances were measured on: what was driven on the old one is kept, the
+  // next distance is the start of the new one, and the stretch in progress is paused across the swap.
+  void OnNewRoute();
   // The car left the route: the stretch in progress is dropped (its last positions did not move on the route), the
   // origin and the unsent reports stay.
   void OnLeftRoute();

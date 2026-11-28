@@ -67,6 +67,12 @@ void CrowdReporter::OnLocation(Context const & context, traffic::RoutePosition c
 
 void CrowdReporter::OnRouteChanged()
 {
+  // The old route stays in use until the new one is installed: the distances are still measured on it.
+  m_tracker.Pause();
+}
+
+void CrowdReporter::OnNewRoute()
+{
   m_tracker.Pause();
   // A rebuilt route begins where the car is: what was driven so far keeps counting from the same origin.
   if (m_routeStartM)

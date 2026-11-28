@@ -80,10 +80,14 @@ public:
     Drive(2, kSlowMPS, context);
   }
 
-  // A route rebuilt from where the car is: its distances start again from 0.
-  void Reroute()
+  // A route rebuilt from where the car is, as the session does it: the rebuild starts, the car keeps driving on the
+  // old route for |oldRouteM| (on feature |featureId|) until the new one is installed, whose distances start again
+  // from 0.
+  void Reroute(uint32_t featureId = 1, double oldRouteM = kSlowMPS)
   {
     m_reporter.OnRouteChanged();
+    Drive(featureId, oldRouteM);
+    m_reporter.OnNewRoute();
     m_onRouteM = 0.0;
   }
 
@@ -203,7 +207,7 @@ UNIT_TEST(CrowdReporter_LeavingRouteDropsStretch)
       f.Drive(1, kSlowMPS, kLeft);
       f.Drive(1, kSlowMPS, kRebuilding);
     }
-    f.Reroute();
+    f.Reroute(1, 0.0 /* oldRouteM */);
     f.Drive(1, 300.0);
     f.Drive(2, kSlowMPS);
     f.RunPending();
@@ -268,12 +272,48 @@ UNIT_TEST(CrowdReporter_DistFromOriginAcrossReroutes)
   TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(300.0), 0.0, 1e-9, ());
   TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(700.0), 400.0, 1e-9, ());
   reporter.OnRouteChanged();
+  reporter.OnNewRoute();
   TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(10.0), 400.0, 1e-9, ());
   TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(260.0), 650.0, 1e-9, ());
   // Never less than what was driven before.
   TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(0.0), 400.0, 1e-9, ());
   reporter.OnNavigationEnded();
   TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5000.0), 0.0, 1e-9, ());
+}
+
+// The session keeps the old route until the rebuilt one is installed: the distance follows the route in use.
+UNIT_TEST(CrowdReporter_DistFromOriginFollowsRouteInUse)
+{
+  CrowdReporter reporter;
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(300.0), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5000.0), 4700.0, 1e-9, ());
+  reporter.OnRouteChanged();
+  // Still the old route.
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5020.0), 4720.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5040.0), 4740.0, 1e-9, ());
+  // The new route begins where the car is; its first reading is its start.
+  reporter.OnNewRoute();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(10.0), 4740.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(30.0), 4760.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(50.0), 4780.0, 1e-9, ());
+  // And again.
+  reporter.OnRouteChanged();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(70.0), 4800.0, 1e-9, ());
+  reporter.OnNewRoute();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5.0), 4800.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(25.0), 4820.0, 1e-9, ());
+}
+
+// A rebuild that brings no new route: the session goes on with the old one, and so does the distance.
+UNIT_TEST(CrowdReporter_DistFromOriginWhenRebuildFails)
+{
+  CrowdReporter reporter;
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(300.0), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5000.0), 4700.0, 1e-9, ());
+  reporter.OnRouteChanged();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5020.0), 4720.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5040.0), 4740.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromOrigin(5600.0), 5300.0, 1e-9, ());
 }
 
 // A reroute does not move the origin, and what was driven before it counts.
@@ -284,12 +324,31 @@ UNIT_TEST(CrowdReporter_RerouteKeepsOrigin)
   Fixture f;
   f.m_reporter.SetEnabled(true);
   f.Drive(3, 900.0);
-  f.Reroute();
+  f.Reroute(3);
   f.Drive(3, 300.0);
   f.Drive(1, 600.0);
   f.Drive(2, kSlowMPS);
   f.RunPending();
   TEST_EQUAL(f.m_posted.size(), 1, ());
+}
+
+// With live traffic the route is rebuilt about once a minute: a 3 km slow motorway stretch is still reported, cut at
+// kMaxStretchM and closed by the next feature.
+UNIT_TEST(CrowdReporter_ReportedWithRebuildEveryMinute)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.LeaveOrigin();
+  for (int i = 0; i < 10; ++i)
+  {
+    f.Drive(1, 60 * kSlowMPS - kSlowMPS);
+    f.Reroute(1);
+  }
+  f.Drive(2, kSlowMPS);
+  f.RunPending();
+  TEST_EQUAL(f.m_posted.size(), 2, ());
+  for (auto const & [url, body] : f.m_posted)
+    TEST(body.find("\"f\":1,") != std::string::npos, (body));
 }
 
 // The settings and the traffic layer, through Framework.

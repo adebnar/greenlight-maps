@@ -491,6 +491,13 @@ void RoutingManager::OnRebuildRouteReady(RoutesResult const & result, RouterResu
   if (code != RouterResultCode::NoError)
     return;
 
+#ifdef TRAFFIC_CROWD_REPORTS
+  // The session has just installed the rebuilt route (RoutingSession::AssignRoute), before the next position, which
+  // is measured on it. An invalid result leaves the old route in use.
+  if (result.IsValid())
+    m_crowdReporter.OnNewRoute();
+#endif
+
   auto const hasWarnings = InsertRoute(result);
   CallRouteBuilded(hasWarnings ? RouterResultCode::HasWarnings : code, storage::CountriesSet());
 }
