@@ -9,6 +9,7 @@
 #include "indexer/feature_data.hpp"
 
 #include <initializer_list>
+#include <locale>
 #include <string>
 
 namespace crowd_report_test
@@ -32,6 +33,26 @@ UNIT_TEST(CrowdReport_Json)
   report.m_region = "a\"b\\c";
   report.m_direction = TrafficInfo::RoadSegmentId::kReverseDirection;
   TEST_EQUAL(ToJson(report), R"({"r":"a\"b\\c","v":261110,"f":48213,"a":4,"b":9,"d":1,"g":1,"t":1795881600})", ());
+}
+
+// A global locale that groups digits must not reach the JSON: 261,110 would be a body the server cannot parse.
+UNIT_TEST(CrowdReport_JsonIgnoresGlobalLocale)
+{
+  struct Grouping : std::numpunct<char>
+  {
+    char do_thousands_sep() const override { return ','; }
+    std::string do_grouping() const override { return "\3"; }
+  };
+
+  CrowdReport report;
+  report.m_region = "US_Test";
+  report.m_mapVersion = 261110;
+  report.m_featureId = 48213;
+  report.m_time = 1795881600;
+  auto const previous = std::locale::global(std::locale(std::locale::classic(), new Grouping));
+  auto const json = ToJson(report);
+  std::locale::global(previous);
+  TEST_EQUAL(json, R"({"r":"US_Test","v":261110,"f":48213,"a":0,"b":0,"d":0,"g":5,"t":1795881600})", ());
 }
 
 UNIT_TEST(CrowdReport_RoundTime)

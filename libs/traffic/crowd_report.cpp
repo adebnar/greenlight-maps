@@ -6,6 +6,7 @@
 
 #include "base/base.hpp"
 
+#include <locale>
 #include <sstream>
 
 #include "private.h"
@@ -62,6 +63,8 @@ uint64_t RoundReportTime(uint64_t secondsSinceEpoch)
 std::string ToJson(CrowdReport const & report)
 {
   std::ostringstream out;
+  // The global locale may group digits.
+  out.imbue(std::locale::classic());
   out << "{\"r\":\"";
   for (char const c : report.m_region)
   {
