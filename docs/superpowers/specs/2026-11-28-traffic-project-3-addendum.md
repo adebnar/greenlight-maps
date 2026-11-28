@@ -1,0 +1,80 @@
+# Traffic, Project 3 (crowd reports) — addendum to the design
+
+The design is `2026-11-27-traffic-design.md`, section "Project 3 — crowdsourced reports (approach C)".
+It stands. This records what changed between its approval and the start of Project 3, and fixes
+the interface between the phone and the server so that the two can be built separately.
+
+## What changed since the design
+
+1. **No segment keys on the server.** Format 2 removed the list of all road segments. Reports are
+   checked against the exported roads of the map file (`traffic_tool --dump_roads`): the feature
+   must be there and the segment indices must be inside it. So crowd reports are accepted for
+   trunk, primary and secondary roads that are not links. The phone applies the same rule and
+   sends nothing for other roads. (My call.)
+2. **Traffic files are dated** (format 3). A crowd-derived state needs no expiry of its own on the
+   phone; the server stops publishing it 15 minutes after the last confirming report, as designed.
+3. **Hosting** (Andrew, 2026-11-28): the report endpoint runs on a small VM in Google Cloud, in the
+   free tier (e2-micro). It is a server we control: no access log, no request log, reports only in
+   memory. Traffic files stay in the bucket and the publisher stays on Cloud Run.
+
+4. **Motorways first.** On roads with traffic lights a wait at a red light looks like a jam to the
+   rule "clearly slower than free flow". In 3A the phone reports for motorway and trunk roads only
+   (not links). Primary and secondary roads follow when the phone can tell the two apart. (My call.)
+5. **A speed limit is needed.** The phone has no free-flow speed of a road, only its speed limit
+   where the map has one. As on the server, the limit stands for free flow; a stretch without a
+   limit is not reported. (My call.)
+
+## Shape
+
+```
+phone ──POST /report──▶ report server (VM, in memory) ──crowd state, once a minute──▶ private bucket
+                                                                                        │
+phone ◀──<Region>.traffic── public bucket ◀── publisher (Cloud Run): feed + crowd state ┘
+```
+
+- The report server holds the reports, counts distinct senders and rate-limits, all in memory. Once
+  a minute it writes the stretches that passed the threshold — and nothing about who reported —
+  to `crowd/state.json` in the private bucket.
+- The publisher merges that state into the traffic files: a crowd stretch gets the crowd flag of
+  the file format; a closure of an official feed wins; otherwise the newer evidence wins. A crowd
+  state file older than five minutes is ignored (the report server is down).
+- The existing alert is unchanged. The report server gets its own sign of life in the state file.
+
+## The report, on the wire
+
+`POST <report base URL>/report`, `Content-Type: application/json`, one report per request:
+
+```json
+{"r": "US_Minnesota_Minneapolis", "v": 261110, "f": 48213, "a": 4, "b": 9, "d": 0, "g": 1, "t": 1795881600}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `r`, `v` | Region and map version |
+| `f` | Feature id |
+| `a`, `b` | First and last segment index, `a` ≤ `b` |
+| `d` | Direction: 0 forward, 1 reverse |
+| `g` | Observed speed group, 0–5 (`G0`–`G5`) |
+| `t` | Time in seconds since 1970 UTC, rounded down to 5 minutes |
+
+Nothing else is in the body, and the request has no cookies and a fixed, generic user agent.
+The server answers `204` to anything it could parse, whether or not it used it, so that an answer
+says nothing; `400` to what it could not parse; `429` over the rate limit. The phone does not retry.
+
+## Two plans
+
+- **3A, the phone**: deciding what to report (pure logic, tested without a phone), wiring it to
+  navigation, sending, the switch and its explanation, behind a compile-time switch and with the
+  report URL as a setting. Done when a simulated normal drive sends nothing and a simulated jam
+  sends reports with exactly the fields above, to a report server running on the Mac.
+- **3B, the server**: the report endpoint, validation, the threshold of *k* senders, the crowd
+  state file, the merge in the publisher, and the VM. Done when three simulated phones raise a jam
+  on the map and it clears after they pass at speed.
+
+3A comes first: it fixes what a report is in practice.
+
+## Open, to be settled in 3B
+
+- The VM needs HTTPS and so a host name; there is no domain yet. A name of a free DNS service that
+  maps to the IP address is enough for development; a domain is needed before release anyway.
+- Whether the free tier covers the VM's external IP address is to be checked when it is set up.
