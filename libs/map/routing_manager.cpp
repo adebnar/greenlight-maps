@@ -2219,8 +2219,8 @@ traffic::RoutePosition RoutingManager::MakeCrowdRoutePosition(location::GpsInfo 
     return p;
 
   // The limit stands for the free flow: without one there is nothing to compare with.
-  auto const limit = routeSegment.GetSpeedLimit(static_cast<time_t>(p.m_time));
-  if (!limit.IsValid() || !limit.IsNumeric())
+  double const limitKmPH = GetCrowdSegmentLimitKmPH(routeSegments, idx, static_cast<time_t>(p.m_time));
+  if (limitKmPH <= 0.0)
     return p;
 
   p.m_region = road.m_region;
@@ -2229,7 +2229,7 @@ traffic::RoutePosition RoutingManager::MakeCrowdRoutePosition(location::GpsInfo 
   p.m_segment = static_cast<uint16_t>(segment.GetSegmentIdx());
   p.m_direction = segment.IsForward() ? traffic::TrafficInfo::RoadSegmentId::kForwardDirection
                                       : traffic::TrafficInfo::RoadSegmentId::kReverseDirection;
-  p.m_limitKmPH = limit.GetSpeedKmPH();
+  p.m_limitKmPH = limitKmPH;
   p.m_shown = routeSegment.GetTraffic();
   p.m_isReportableRoad = true;
   return p;

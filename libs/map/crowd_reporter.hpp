@@ -3,9 +3,22 @@
 #include "traffic/crowd_report_sender.hpp"
 #include "traffic/stretch_tracker.hpp"
 
+#include <cstddef>
+#include <ctime>
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
+
+namespace routing
+{
+class RouteSegment;
+}
+
+// The speed limit of |segments[idx]| at |time| in km/h, 0 if there is none. A segment without a limit takes the one of
+// the nearest following segment of the same road (map, feature and direction): the partial first segment of a route
+// carries none, although its road has one.
+double GetCrowdSegmentLimitKmPH(std::vector<routing::RouteSegment> const & segments, size_t idx, time_t time);
 
 // Turns the positions of a car navigation into crowd reports, only with the user's consent and only while all the
 // gates hold. Whenever a gate is in doubt nothing is observed and nothing is sent. GUI thread only.

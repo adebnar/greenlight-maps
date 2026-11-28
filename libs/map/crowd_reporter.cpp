@@ -1,7 +1,29 @@
 #include "map/crowd_reporter.hpp"
 
+#include "routing/route.hpp"
+
 #include <algorithm>
 #include <utility>
+
+double GetCrowdSegmentLimitKmPH(std::vector<routing::RouteSegment> const & segments, size_t idx, time_t time)
+{
+  if (idx >= segments.size())
+    return 0.0;
+
+  auto const & road = segments[idx].GetSegment();
+  for (size_t i = idx; i < segments.size(); ++i)
+  {
+    auto const & segment = segments[i].GetSegment();
+    if (segment.GetMwmId() != road.GetMwmId() || segment.GetFeatureId() != road.GetFeatureId() ||
+        segment.IsForward() != road.IsForward())
+    {
+      break;
+    }
+    if (auto const limit = segments[i].GetSpeedLimit(time); limit.IsValid() && limit.IsNumeric())
+      return limit.GetSpeedKmPH();
+  }
+  return 0.0;
+}
 
 CrowdReporter::CrowdReporter(traffic::CrowdReportSender sender, GetBaseUrlFn getBaseUrl)
   : m_sender(std::move(sender))

@@ -7,6 +7,12 @@
 #include "traffic/crowd_report_sender.hpp"
 #include "traffic/stretch_tracker.hpp"
 
+#include "routing/route.hpp"
+#include "routing/segment.hpp"
+
+#include "routing_common/maxspeed_conversion.hpp"
+
+#include "platform/measurement_utils.hpp"
 #include "platform/settings.hpp"
 
 #include <chrono>
@@ -399,5 +405,58 @@ UNIT_TEST(CrowdReporter_ReportUrlSetting)
   TEST_EQUAL(traffic::GetReportBaseUrl(), "http://127.0.0.1:8000/", ());
   traffic::SetReportBaseUrl({});
   TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+}
+
+// A route segment of map 1; |limitKmPH| 0 for none.
+routing::RouteSegment MakeRouteSegment(uint32_t featureId, uint32_t segmentIdx, bool forward, uint16_t limitKmPH,
+                                       routing::NumMwmId mwmId = 1)
+{
+  routing::RouteSegment segment(routing::Segment(mwmId, featureId, segmentIdx, forward), {}, {}, {});
+  if (limitKmPH != 0)
+    segment.SetSpeedLimit(routing::Maxspeed(measurement_utils::Units::Metric, limitKmPH, limitKmPH));
+  return segment;
+}
+
+time_t constexpr kNow = 1795881600;
+
+UNIT_TEST(CrowdReporter_SegmentLimitIsItsOwn)
+{
+  std::vector const segments = {MakeRouteSegment(7, 3, true, 90), MakeRouteSegment(7, 4, true, 110)};
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(segments, 0, kNow), 90.0, ());
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(segments, 1, kNow), 110.0, ());
+}
+
+// The partial first segment of a rebuilt route has no limit: the road it is on has one.
+UNIT_TEST(CrowdReporter_SegmentLimitFromItsRoad)
+{
+  std::vector const segments = {MakeRouteSegment(7, 3, true, 0), MakeRouteSegment(7, 4, true, 0),
+                                MakeRouteSegment(7, 5, true, 100)};
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(segments, 0, kNow), 100.0, ());
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(segments, 1, kNow), 100.0, ());
+}
+
+UNIT_TEST(CrowdReporter_SegmentLimitNotFromAnotherRoad)
+{
+  std::vector const otherFeature = {MakeRouteSegment(7, 3, true, 0), MakeRouteSegment(8, 0, true, 100)};
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(otherFeature, 0, kNow), 0.0, ());
+
+  std::vector const otherDirection = {MakeRouteSegment(7, 3, true, 0), MakeRouteSegment(7, 2, false, 100)};
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(otherDirection, 0, kNow), 0.0, ());
+
+  std::vector const otherMap = {MakeRouteSegment(7, 3, true, 0), MakeRouteSegment(7, 4, true, 100, 2)};
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(otherMap, 0, kNow), 0.0, ());
+
+  // The look-ahead stops at the first segment of another road.
+  std::vector const roadBetween = {MakeRouteSegment(7, 3, true, 0), MakeRouteSegment(8, 0, true, 0),
+                                   MakeRouteSegment(7, 4, true, 100)};
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(roadBetween, 0, kNow), 0.0, ());
+}
+
+UNIT_TEST(CrowdReporter_SegmentLimitAtTheEnd)
+{
+  std::vector const segments = {MakeRouteSegment(7, 3, true, 100), MakeRouteSegment(7, 4, true, 0)};
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(segments, 1, kNow), 0.0, ());
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH(segments, 2, kNow), 0.0, ());
+  TEST_EQUAL(GetCrowdSegmentLimitKmPH({}, 0, kNow), 0.0, ());
 }
 }  // namespace crowd_reporter_tests
