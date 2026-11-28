@@ -6,18 +6,29 @@
 
 #include "platform/settings.hpp"
 
+#include "base/base.hpp"
+
 #include <sstream>
 
 #include "private.h"
 
 namespace traffic
 {
+bool IsAcceptableReportUrl(std::string_view url, bool allowCleartext)
+{
+  auto const hasScheme = [url](std::string_view scheme) { return url.starts_with(scheme) && url.size() > scheme.size(); };
+  return hasScheme("https://") || (allowCleartext && hasScheme("http://"));
+}
+
 std::string GetReportBaseUrl()
 {
   std::string url;
-  if (settings::Get(kReportBaseUrlSettingsKey, url) && !url.empty())
-    return url;
-  return TRAFFIC_REPORT_BASE_URL;
+  if (!settings::Get(kReportBaseUrlSettingsKey, url) || url.empty())
+    url = TRAFFIC_REPORT_BASE_URL;
+  // Plain HTTP only to reach a test server, such as the computer from the Android emulator.
+  if (!IsAcceptableReportUrl(url, IF_DEBUG_ELSE(true, false)))
+    return {};
+  return url;
 }
 
 void SetReportBaseUrl(std::string const & url)

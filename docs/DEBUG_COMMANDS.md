@@ -79,7 +79,7 @@ All the following commands require an app restart:
 - `?no-traffic-server`: Removes the custom traffic data server.
 - `?traffic-sharing`: Turns on the sharing of anonymous speeds during car navigation, as the switch in the app does. It stays off while the traffic layer is off. This setting persists across restarts.
 - `?no-traffic-sharing`: Turns the sharing of anonymous speeds off; reports not sent yet are dropped.
-- `?traffic-report-server:https://example.com/`: Sends crowd reports to `<URL>/report` instead of `TRAFFIC_REPORT_BASE_URL` (empty by default, and with no URL nothing is observed). This setting persists across restarts.
+- `?traffic-report-server:https://example.com/`: Sends crowd reports to `<URL>/report` instead of `TRAFFIC_REPORT_BASE_URL` (empty by default, and with no URL nothing is observed). A debug build accepts `http://` here, for a test server; a release build sends reports only to an `https://` URL. This setting persists across restarts.
 - `?no-traffic-report-server`: Removes the custom report server and shows the one left, or `none`.
 
 These four commands exist only in builds with `TRAFFIC_CROWD_REPORTS` (CMake option, Gradle property `app.organicmaps.trafficCrowdReports`). `?traffic-sharing` and `?traffic-report-server:` are commands in debug builds only: a search query can come from a link (`om://search?query=…`), and in a release build a link must not turn sharing on without the consent dialog or choose where reports go. `?no-traffic-sharing` and `?no-traffic-report-server` work in every build.

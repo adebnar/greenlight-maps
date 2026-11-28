@@ -481,8 +481,13 @@ UNIT_TEST(CrowdReporter_ReportUrlSetting)
 {
   ScopedSettings const guard;
   TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+  traffic::SetReportBaseUrl("https://reports.example.org/");
+  TEST_EQUAL(traffic::GetReportBaseUrl(), "https://reports.example.org/", ());
+  // Plain HTTP only in a debug build; any other scheme never.
   traffic::SetReportBaseUrl("http://127.0.0.1:8000/");
-  TEST_EQUAL(traffic::GetReportBaseUrl(), "http://127.0.0.1:8000/", ());
+  TEST_EQUAL(traffic::GetReportBaseUrl(), IF_DEBUG_ELSE("http://127.0.0.1:8000/", ""), ());
+  traffic::SetReportBaseUrl("ftp://127.0.0.1:8000/");
+  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
   traffic::SetReportBaseUrl({});
   TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
 }

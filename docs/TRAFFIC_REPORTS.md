@@ -45,7 +45,9 @@ All of these must hold, or nothing is observed and nothing is sent:
 - The build has `TRAFFIC_CROWD_REPORTS` (see [Building without it](#building-without-it)).
 - The user turned sharing on, and the traffic layer is on. Turning traffic off turns sharing off.
 - A report URL is set: the debug command `?traffic-report-server:` (debug builds only) or
-  `TRAFFIC_REPORT_BASE_URL` in `private.h`. Both are empty by default.
+  `TRAFFIC_REPORT_BASE_URL` in `private.h`. Both are empty by default. The URL must begin with
+  `https://`; a debug build also accepts `http://`, for a test server. Any other URL counts as none
+  (`traffic::GetReportBaseUrl`).
 - Car navigation is following a route and the car is on it. Not while following a track, not on
   foot, by bicycle or by transit.
 

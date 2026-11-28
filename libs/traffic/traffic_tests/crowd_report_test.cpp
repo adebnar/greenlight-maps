@@ -89,6 +89,21 @@ UNIT_TEST(CrowdReport_DebugCommands)
   TEST_EQUAL(set.m_url, "https://example.org/", ());
 }
 
+UNIT_TEST(CrowdReport_AcceptableUrl)
+{
+  for (bool const allowCleartext : {false, true})
+  {
+    TEST(IsAcceptableReportUrl("https://reports.example.org/", allowCleartext), ());
+    TEST(!IsAcceptableReportUrl("", allowCleartext), ());
+    TEST(!IsAcceptableReportUrl("ftp://reports.example.org/", allowCleartext), ());
+    TEST(!IsAcceptableReportUrl("reports.example.org/", allowCleartext), ());
+    TEST(!IsAcceptableReportUrl("https://", allowCleartext), ());
+    TEST(!IsAcceptableReportUrl(" https://reports.example.org/", allowCleartext), ());
+  }
+  TEST(!IsAcceptableReportUrl("http://10.0.2.2:8790/", false), ());
+  TEST(IsAcceptableReportUrl("http://10.0.2.2:8790/", true), ());
+}
+
 UNIT_TEST(CrowdReport_Roads)
 {
   classificator::Load();
