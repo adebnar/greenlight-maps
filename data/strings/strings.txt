@@ -23004,6 +23004,51 @@ vi = Dữ liệu giao thông không khả dụng
 zh-Hans = 交通数据不可用
 zh-Hant = 交通資訊不可用
 
+[traffic_sharing_title]
+comment = Switch in the map layers sheet and in Settings > Privacy: send anonymous road speeds to the traffic service
+tags = android-app
+en = Share anonymous speeds
+
+[traffic_sharing_summary]
+comment = Summary of the "Share anonymous speeds" switch
+tags = android-app
+en = Only while navigating by car, and only where traffic is not flowing normally.
+
+[traffic_sharing_dialog_title]
+comment = Title of the dialog shown the first time "Share anonymous speeds" is turned on
+tags = android-app
+en = What is shared
+
+[traffic_sharing_dialog_sent]
+comment = First paragraph of the "What is shared" dialog
+tags = android-app
+en = When you navigate by car and a motorway is slower than it should be, the app sends: which stretch of road (as numbers of the map), how slow (one of six levels), and the time rounded to five minutes.
+
+[traffic_sharing_dialog_not_sent]
+comment = Second paragraph of the "What is shared" dialog
+tags = android-app
+en = It never sends your position, your route or destination, your speed, or anything that identifies you or your phone. Nothing is sent near where your trip starts or ends, and nothing on a normal drive.
+
+[traffic_sharing_share]
+comment = Button of the "What is shared" dialog that turns the sharing of anonymous speeds on
+tags = android-app
+en = Share
+
+[traffic_sharing_not_now]
+comment = Button of the "What is shared" dialog that leaves the sharing of anonymous speeds off
+tags = android-app
+en = Not now
+
+[traffic_sharing_indicator]
+comment = Content description of the icon shown during navigation while anonymous speeds are shared; tapping it turns sharing off
+tags = android-app
+en = Sharing anonymous speeds
+
+[traffic_sharing_turned_off]
+comment = Toast after tapping the sharing icon during navigation
+tags = android-app
+en = Sharing turned off
+
 [enable_logging]
 tags = android-app,apple-maps
 en = Enable logging
