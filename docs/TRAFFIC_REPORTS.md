@@ -44,8 +44,8 @@ All of these must hold, or nothing is observed and nothing is sent:
 
 - The build has `TRAFFIC_CROWD_REPORTS` (see [Building without it](#building-without-it)).
 - The user turned sharing on, and the traffic layer is on. Turning traffic off turns sharing off.
-- A report URL is set: the debug command `?traffic-report-server:` or `TRAFFIC_REPORT_BASE_URL` in
-  `private.h`. Both are empty by default.
+- A report URL is set: the debug command `?traffic-report-server:` (debug builds only) or
+  `TRAFFIC_REPORT_BASE_URL` in `private.h`. Both are empty by default.
 - Car navigation is following a route and the car is on it. Not while following a track, not on
   foot, by bicycle or by transit.
 
@@ -121,10 +121,13 @@ server, which is not built yet; the phone cannot enforce it.
   is shared and turns on only after *Share*. During car navigation an icon below the speed shows
   that sharing is on; tapping it turns sharing off.
 - **iOS and desktop:** there is no switch. The setting is kept by the core (`TrafficShareSpeeds` in
-  `settings.ini`), so on desktop the debug commands below turn it on; this was not tried.
+  `settings.ini`), so on desktop the debug commands below turn it on in a debug build; this was not tried.
 - **Debug commands** (in the search field, [DEBUG_COMMANDS.md](DEBUG_COMMANDS.md#traffic)):
   `?traffic-sharing`, `?no-traffic-sharing`, `?traffic-report-server:<URL>`,
-  `?no-traffic-report-server`.
+  `?no-traffic-report-server`. A search query can also come from a link (`om://search?query=…`), so
+  the two that turn sharing on and choose the server are commands in debug builds only; in a release
+  build they are an ordinary search. The two that turn sharing off and remove the server work in
+  every build.
 
 ## Building without it
 
@@ -167,7 +170,7 @@ class Sink(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("0.0.0.0", 8790), Sink).serve_forever()
 ```
 
-In the app (the Android emulator reaches the computer at `10.0.2.2`; the Android app allows plain HTTP):
+In a debug build of the app (the Android emulator reaches the computer at `10.0.2.2`; the Android app allows plain HTTP):
 
 ```
 ?traffic-layer

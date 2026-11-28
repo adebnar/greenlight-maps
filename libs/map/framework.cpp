@@ -3693,30 +3693,27 @@ bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
   char const kEnableCommand[] = "?traffic-layer";
   char const kDisableCommand[] = "?no-traffic-layer";
 #ifdef TRAFFIC_CROWD_REPORTS
-  char const kSetReportCommand[] = "?traffic-report-server:";
-  char const kResetReportCommand[] = "?no-traffic-report-server";
-  char const kSharingCommand[] = "?traffic-sharing";
-  char const kNoSharingCommand[] = "?no-traffic-sharing";
-
-  if (params.m_query == kSharingCommand || params.m_query == kNoSharingCommand)
+  using ReportCommand = traffic::ReportDebugCommand::Type;
+  auto const reportCommand = traffic::ParseReportDebugCommand(params.m_query, IF_DEBUG_ELSE(true, false));
+  switch (reportCommand.m_type)
   {
-    SetTrafficSharingEnabled(params.m_query == kSharingCommand);
+  case ReportCommand::None: break;
+  case ReportCommand::SharingOn:
+  case ReportCommand::SharingOff:
+    SetTrafficSharingEnabled(reportCommand.m_type == ReportCommand::SharingOn);
     EmitDebugCommandResult(params, std::string("Traffic sharing: ") + (IsTrafficSharingEnabled() ? "on" : "off"));
     return true;
-  }
-
-  if (params.m_query == kResetReportCommand)
+  case ReportCommand::ResetServer:
   {
     traffic::SetReportBaseUrl({});
     auto const url = traffic::GetReportBaseUrl();
     EmitDebugCommandResult(params, "Traffic report server: " + (url.empty() ? "none" : url));
     return true;
   }
-
-  if (params.m_query.starts_with(kSetReportCommand))
+  case ReportCommand::SetServer:
   {
     std::string normalizedUrl;
-    if (storage::NormalizeDebugMapDownloadServer(params.m_query.substr(sizeof(kSetReportCommand) - 1), normalizedUrl))
+    if (storage::NormalizeDebugMapDownloadServer(std::string(reportCommand.m_url), normalizedUrl))
     {
       traffic::SetReportBaseUrl(normalizedUrl);
       EmitDebugCommandResult(params, "Traffic report server: " + normalizedUrl);
@@ -3726,6 +3723,7 @@ bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
       EmitDebugCommandResult(params, "Invalid traffic report server URL. Use http:// or https:// without query.");
     }
     return true;
+  }
   }
 #endif
 

@@ -18,6 +18,27 @@ std::string GetReportBaseUrl();
 // Sets the runtime override of the report URL. An empty |url| removes the override.
 void SetReportBaseUrl(std::string const & url);
 
+// A debug command about crowd reports, typed in the search bar.
+struct ReportDebugCommand
+{
+  enum class Type
+  {
+    None,
+    SharingOn,
+    SharingOff,
+    SetServer,
+    ResetServer
+  };
+
+  Type m_type = Type::None;
+  std::string_view m_url;  // SetServer only, as typed.
+};
+
+// A search query can also come from a link, from a web page or another app. The commands that turn sharing on and
+// choose the server would bypass the consent dialog: they are recognised only when |isDebugBuild|. Turning sharing
+// off and removing the server are commands in every build.
+ReportDebugCommand ParseReportDebugCommand(std::string_view query, bool isDebugBuild);
+
 // A phone's observation that a stretch of road is slower than normal, as sent to the server.
 struct CrowdReport
 {

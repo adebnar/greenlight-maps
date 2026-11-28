@@ -28,6 +28,23 @@ void SetReportBaseUrl(std::string const & url)
     settings::Set(kReportBaseUrlSettingsKey, url);
 }
 
+ReportDebugCommand ParseReportDebugCommand(std::string_view query, bool isDebugBuild)
+{
+  using Type = ReportDebugCommand::Type;
+  std::string_view constexpr kSetServer = "?traffic-report-server:";
+  if (query == "?no-traffic-sharing")
+    return {Type::SharingOff};
+  if (query == "?no-traffic-report-server")
+    return {Type::ResetServer};
+  if (!isDebugBuild)
+    return {};
+  if (query == "?traffic-sharing")
+    return {Type::SharingOn};
+  if (query.starts_with(kSetServer))
+    return {Type::SetServer, query.substr(kSetServer.size())};
+  return {};
+}
+
 uint64_t RoundReportTime(uint64_t secondsSinceEpoch)
 {
   return secondsSinceEpoch / kReportTimeStepSec * kReportTimeStepSec;
