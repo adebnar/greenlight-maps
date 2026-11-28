@@ -23012,7 +23012,7 @@ en = Share anonymous speeds
 [traffic_sharing_summary]
 comment = Summary of the "Share anonymous speeds" switch
 tags = android-app
-en = Only while navigating by car, and only where traffic is not flowing normally.
+en = Only while navigating by car, and only where a motorway is slow or the map shows it slow.
 
 [traffic_sharing_dialog_title]
 comment = Title of the dialog shown the first time "Share anonymous speeds" is turned on
@@ -23022,12 +23022,12 @@ en = What is shared
 [traffic_sharing_dialog_sent]
 comment = First paragraph of the "What is shared" dialog
 tags = android-app
-en = When you navigate by car and a motorway is slower than it should be, the app sends: which stretch of road (as numbers of the map), how slow (one of six levels), and the time rounded to five minutes.
+en = When you navigate by car and a motorway is slower than the map shows, or the map shows a jam there, the app sends: which stretch of road (as numbers of the map), how fast traffic moves (one of six levels), and the time rounded to five minutes.
 
 [traffic_sharing_dialog_not_sent]
 comment = Second paragraph of the "What is shared" dialog
 tags = android-app
-en = It never sends your position, your route or destination, your speed, or anything that identifies you or your phone. Nothing is sent near where your trip starts or ends, and nothing on a normal drive.
+en = It never sends your position, your route or destination, your speed, or anything that identifies you or your phone. Nothing is sent near where your trip starts or ends, and nothing where traffic flows freely and the map shows no jam.
 
 [traffic_sharing_share]
 comment = Button of the "What is shared" dialog that turns the sharing of anonymous speeds on
