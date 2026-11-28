@@ -3,6 +3,8 @@ project(traffic)
 set(SRC
   crowd_report.cpp
   crowd_report.hpp
+  crowd_report_sender.cpp
+  crowd_report_sender.hpp
   speed_groups.cpp
   speed_groups.hpp
   stretch_tracker.cpp
