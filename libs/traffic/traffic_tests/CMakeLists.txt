@@ -1,6 +1,9 @@
 project(traffic_tests)
 
-set(SRC traffic_info_test.cpp)
+set(SRC
+  crowd_report_test.cpp
+  traffic_info_test.cpp
+)
 
 omim_add_test(${PROJECT_NAME} ${SRC} REQUIRE_QT)
 

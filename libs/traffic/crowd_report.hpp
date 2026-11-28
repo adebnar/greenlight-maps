@@ -1,0 +1,42 @@
+#pragma once
+
+#include "traffic/speed_groups.hpp"
+
+#include "indexer/feature_data.hpp"
+
+#include <cstdint>
+#include <string>
+
+namespace traffic
+{
+// A phone's observation that a stretch of road is slower than normal, as sent to the server.
+struct CrowdReport
+{
+  bool operator==(CrowdReport const &) const = default;
+
+  std::string m_region;
+  int64_t m_mapVersion = 0;
+  uint32_t m_featureId = 0;
+  uint16_t m_firstSegment = 0;
+  uint16_t m_lastSegment = 0;
+  uint8_t m_direction = 0;  // TrafficInfo::RoadSegmentId::kForwardDirection / kReverseDirection
+  SpeedGroup m_group = SpeedGroup::G5;
+  uint64_t m_time = 0;  // Seconds since the epoch, a multiple of kReportTimeStepSec.
+};
+
+// Reports carry coarse time so that they do not identify the moment of a trip.
+uint64_t constexpr kReportTimeStepSec = 300;
+
+uint64_t RoundReportTime(uint64_t secondsSinceEpoch);
+
+std::string ToJson(CrowdReport const & report);
+
+// |shown| is what the traffic data says for the stretch; Unknown if it says nothing.
+bool IsReportDue(SpeedGroup observed, SpeedGroup shown);
+
+// The roads traffic is matched and reported for: trunk, primary, secondary, links included.
+bool IsTrafficRoad(feature::TypesHolder const & types);
+
+// The roads the app reports for in this version: motorway and trunk of IsTrafficRoad(), not links.
+bool IsReportableRoad(feature::TypesHolder const & types);
+}  // namespace traffic

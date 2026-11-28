@@ -1,6 +1,8 @@
 project(traffic)
 
 set(SRC
+  crowd_report.cpp
+  crowd_report.hpp
   speed_groups.cpp
   speed_groups.hpp
   traffic_cache.cpp

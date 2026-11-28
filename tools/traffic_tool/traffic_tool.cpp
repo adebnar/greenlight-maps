@@ -5,6 +5,7 @@
 //   <out>/<map version>/<Region>.traffic
 #include "traffic_tool/jam_spec.hpp"
 
+#include "traffic/crowd_report.hpp"
 #include "traffic/traffic_info.hpp"
 
 #include "routing_common/car_model.hpp"
@@ -105,7 +106,7 @@ bool DumpRoads(std::string const & mwmPath, std::string const & path)
   feature::ForEachFeature(mwmPath, [&](FeatureType & ft, uint32_t const fid)
   {
     feature::TypesHolder const types(ft);
-    if (!carModel.IsRoad(types))
+    if (!traffic::IsTrafficRoad(types))
       return;
 
     char const * cls = nullptr;
@@ -114,7 +115,7 @@ bool DumpRoads(std::string const & mwmPath, std::string const & path)
     case ftypes::HighwayClass::Trunk: cls = "trunk"; break;
     case ftypes::HighwayClass::Primary: cls = "primary"; break;
     case ftypes::HighwayClass::Secondary: cls = "secondary"; break;
-    default: return;
+    default: UNREACHABLE();
     }
 
     ft.ParseGeometry(FeatureType::BEST_GEOMETRY);
