@@ -64,6 +64,10 @@ public:
     m_distM += odometerM;
   }
 
+  // The car is at a start-like point (an intermediate point it has just passed): the distance from the start counts
+  // from here, the distance from the origin goes on.
+  void PassStop() { m_startM = m_distM; }
+
   std::vector<CrowdReport> m_reports;
   RoutePosition m_proto;
   StretchTracker m_tracker;
@@ -75,6 +79,7 @@ private:
     RoutePosition p = m_proto;
     p.m_time = m_time;
     p.m_distFromOriginM = m_distM + extrapolatedM;
+    p.m_distFromStartM = m_distM + extrapolatedM - m_startM;
     p.m_distToFinishM = m_totalM - m_distM - extrapolatedM;
     p.m_segment = static_cast<uint16_t>(m_offsetM / kSegmentLengthM);
     if (auto const report = m_tracker.Add(p))
@@ -82,6 +87,7 @@ private:
   }
 
   double m_distM;
+  double m_startM = 0.0;
   double m_totalM;
   double m_offsetM = 0.0;
 };
@@ -149,6 +155,24 @@ UNIT_TEST(StretchTracker_NearOriginReportsNothing)
   d.Drive(795.0, kSlowKmPH);
   LeaveFeature(d);
   TEST(d.m_reports.empty(), ());
+}
+
+// Within 1000 m after an intermediate point nothing counts, as after the origin; the stretch length is still measured
+// from the origin.
+UNIT_TEST(StretchTracker_NearStartReportsNothing)
+{
+  Driver d(5000.0);
+  d.PassStop();
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+
+  d.Drive(200.0, kSlowKmPH);
+  d.SetFeature(10);
+  d.Drive(795.0, kSlowKmPH);
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  TEST_EQUAL(d.m_reports[0].m_featureId, 10, ());
 }
 
 UNIT_TEST(StretchTracker_NearFinishReportsNothing)

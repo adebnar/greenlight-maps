@@ -25,6 +25,14 @@ double GetCrowdSegmentLimitKmPH(std::vector<routing::RouteSegment> const & segme
   return 0.0;
 }
 
+double GetCrowdDistToLegEndM(std::vector<routing::RouteSegment> const & segments, size_t endSegmentIdx,
+                             double distFromBeginM)
+{
+  if (endSegmentIdx == 0 || endSegmentIdx > segments.size())
+    return 0.0;
+  return std::max(segments[endSegmentIdx - 1].GetDistFromBeginningMeters() - distFromBeginM, 0.0);
+}
+
 CrowdReporter::CrowdReporter(traffic::CrowdReportSender sender, GetBaseUrlFn getBaseUrl)
   : m_sender(std::move(sender))
   , m_getBaseUrl(std::move(getBaseUrl))
@@ -46,7 +54,10 @@ double CrowdReporter::GetDistFromOrigin(double distOnRouteM)
   if (!m_routeStartM)
     m_routeStartM = distOnRouteM;
   m_routeLastM = std::max(distOnRouteM, *m_routeStartM);
-  return m_previousRoutesM + (m_routeLastM - *m_routeStartM);
+  double const distFromOriginM = m_previousRoutesM + (m_routeLastM - *m_routeStartM);
+  if (std::exchange(m_isCheckpointPassed, false))
+    m_lastCheckpointM = distFromOriginM;
+  return distFromOriginM;
 }
 
 void CrowdReporter::OnLocation(Context const & context, traffic::RoutePosition const & position)
@@ -80,6 +91,17 @@ void CrowdReporter::OnNewRoute()
   m_routeStartM.reset();
 }
 
+double CrowdReporter::GetDistFromStart(double distFromOriginM) const
+{
+  return distFromOriginM - m_lastCheckpointM;
+}
+
+void CrowdReporter::OnCheckpointPassed()
+{
+  // The session tells it before the position that passed it is observed; that position is where the car stopped.
+  m_isCheckpointPassed = true;
+}
+
 void CrowdReporter::OnLeftRoute()
 {
   m_tracker.Reset();
@@ -91,6 +113,8 @@ void CrowdReporter::OnNavigationEnded()
   m_sender.DropPending();
   m_previousRoutesM = 0.0;
   m_routeStartM.reset();
+  m_lastCheckpointM = 0.0;
+  m_isCheckpointPassed = false;
 }
 
 void CrowdReporter::SetEnabled(bool enabled)

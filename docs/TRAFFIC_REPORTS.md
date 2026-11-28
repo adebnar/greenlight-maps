@@ -60,7 +60,8 @@ direction, in the same map file. A position counts only if
 - the reported horizontal accuracy is 50 m or better;
 - it is at least 1,000 m along the roads from where the trip started (where the first position was
   observed; a rebuilt route keeps counting from the same origin) and at least 1,000 m from the
-  finish of the route.
+  finish of the route. An intermediate point of the route is a trip end too: nothing counts within
+  1,000 m before the next one, nor within 1,000 m driven after the last one passed.
 
 A position that does not count ends the stretch without a report. So does a gap of more than
 10 seconds between two positions, leaving the route, and the end of navigation. A route rebuilt
@@ -100,7 +101,7 @@ then the drive reports what it saw (`G4` or `G5`), which clears it.
 
 No position, coordinates or GPS track, no speed in km/h, no route, origin or destination, no
 account, device or install identifier, no cookie, no app version. Nothing from the first and the last
-kilometre of a trip. Each report stands alone: nothing in it links it to the other reports of the
+kilometre of a trip, nor from the kilometre before and after an intermediate point. Each report stands alone: nothing in it links it to the other reports of the
 same drive.
 
 ## What a report server can still see

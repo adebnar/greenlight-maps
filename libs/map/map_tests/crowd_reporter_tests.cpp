@@ -15,6 +15,7 @@
 #include "platform/measurement_utils.hpp"
 #include "platform/settings.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -63,8 +64,13 @@ public:
       p.m_limitKmPH = kLimitKmPH;
       p.m_isReportableRoad = true;
       p.m_distToFinishM = 100000.0;
+      if (m_nextStopSegments)
+        p.m_distToFinishM = std::min(p.m_distToFinishM, GetCrowdDistToLegEndM(*m_nextStopSegments, 1, m_onRouteM));
       if (m_reporter.IsObserving(context))
+      {
         p.m_distFromOriginM = m_reporter.GetDistFromOrigin(m_onRouteM);
+        p.m_distFromStartM = m_reporter.GetDistFromStart(p.m_distFromOriginM);
+      }
       m_reporter.OnLocation(context, p);
     }
   }
@@ -91,6 +97,21 @@ public:
     m_onRouteM = 0.0;
   }
 
+  // The current leg of the route ends at an intermediate point |aheadM| from here.
+  void SetNextStop(double aheadM)
+  {
+    routing::RouteSegment segment(routing::Segment(1, 0, 0, true), {}, {}, {});
+    segment.SetDistancesAndTime(m_onRouteM + aheadM, 0.0, 0.0);
+    m_nextStopSegments = {std::move(segment)};
+  }
+
+  // The car passes the intermediate point, as the session tells it, and the route goes on to the finish.
+  void PassStop()
+  {
+    m_reporter.OnCheckpointPassed();
+    m_nextStopSegments.reset();
+  }
+
   void RunPending()
   {
     auto tasks = std::move(m_tasks);
@@ -104,6 +125,7 @@ public:
   std::string m_url = kUrl;
   uint64_t m_time = 1795881600;
   double m_onRouteM = 0.0;
+  std::optional<std::vector<routing::RouteSegment>> m_nextStopSegments;
   CrowdReporter m_reporter;
 };
 
@@ -351,6 +373,78 @@ UNIT_TEST(CrowdReporter_ReportedWithRebuildEveryMinute)
     TEST(body.find("\"f\":1,") != std::string::npos, (body));
 }
 
+// An intermediate point of the route is a trip end, as the finish is: nothing within 1000 m before it.
+UNIT_TEST(CrowdReporter_NothingBeforeStop)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.LeaveOrigin();
+  f.SetNextStop(900.0);
+  f.Drive(1, 600.0);
+  f.Drive(2, kSlowMPS);
+  f.RunPending();
+  TEST(f.m_posted.empty(), ());
+}
+
+// And as the origin: nothing within 1000 m after it, even when the route is rebuilt after it.
+UNIT_TEST(CrowdReporter_NothingAfterStop)
+{
+  for (bool const withReroute : {false, true})
+  {
+    Fixture f;
+    f.m_reporter.SetEnabled(true);
+    f.LeaveOrigin();
+    f.SetNextStop(10.0);
+    f.Drive(3, 10.0);
+    f.PassStop();
+    if (withReroute)
+      f.Reroute(3);
+    f.Drive(1, 600.0);
+    f.Drive(2, kSlowMPS);
+    f.RunPending();
+    TEST(f.m_posted.empty(), (withReroute));
+
+    // Past the 1000 m after the stop a slow stretch is reported.
+    f.Drive(2, 400.0);
+    f.Drive(4, 600.0);
+    f.Drive(5, kSlowMPS);
+    f.RunPending();
+    TEST_EQUAL(f.m_posted.size(), 1, (withReroute));
+    TEST(f.m_posted[0].second.find("\"f\":4,") != std::string::npos, (f.m_posted[0].second));
+  }
+}
+
+// In the middle of a leg a stop changes nothing.
+UNIT_TEST(CrowdReporter_ReportedBetweenStops)
+{
+  Fixture f;
+  f.m_reporter.SetEnabled(true);
+  f.SetNextStop(5000.0);
+  f.DriveSlowStretch();
+  f.RunPending();
+  TEST_EQUAL(f.m_posted.size(), 1, ());
+}
+
+UNIT_TEST(CrowdReporter_DistFromStart)
+{
+  CrowdReporter reporter;
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(300.0)), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(1500.0)), 1200.0, 1e-9, ());
+  // The stop is where the next position is.
+  reporter.OnCheckpointPassed();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(1600.0)), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(2100.0)), 500.0, 1e-9, ());
+  reporter.OnRouteChanged();
+  reporter.OnNewRoute();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(0.0)), 500.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(700.0)), 1200.0, 1e-9, ());
+  // A new trip starts from its origin.
+  reporter.OnCheckpointPassed();
+  reporter.OnNavigationEnded();
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(100.0)), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(reporter.GetDistFromStart(reporter.GetDistFromOrigin(1300.0)), 1200.0, 1e-9, ());
+}
+
 // The settings and the traffic layer, through Framework.
 class ScopedSettings
 {
@@ -535,6 +629,23 @@ UNIT_TEST(CrowdReporter_SegmentLimitNotFromAnotherRoad)
   std::vector const roadBetween = {MakeRouteSegment(7, 3, true, 0), MakeRouteSegment(8, 0, true, 0),
                                    MakeRouteSegment(7, 4, true, 100)};
   TEST_EQUAL(GetCrowdSegmentLimitKmPH(roadBetween, 0, kNow), 0.0, ());
+}
+
+// Segments of 100 m; the leg ends with the segment before |endSegmentIdx|.
+UNIT_TEST(CrowdReporter_DistToLegEnd)
+{
+  std::vector<routing::RouteSegment> segments;
+  for (uint32_t i = 0; i < 3; ++i)
+  {
+    segments.push_back(MakeRouteSegment(7, i, true, 100));
+    segments.back().SetDistancesAndTime(100.0 * (i + 1), 0.0, 0.0);
+  }
+  TEST_ALMOST_EQUAL_ABS(GetCrowdDistToLegEndM(segments, 2, 150.0), 50.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(GetCrowdDistToLegEndM(segments, 3, 150.0), 150.0, 1e-9, ());
+  // Past it, or no leg: nothing counts.
+  TEST_ALMOST_EQUAL_ABS(GetCrowdDistToLegEndM(segments, 1, 150.0), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(GetCrowdDistToLegEndM(segments, 0, 50.0), 0.0, 1e-9, ());
+  TEST_ALMOST_EQUAL_ABS(GetCrowdDistToLegEndM(segments, 4, 50.0), 0.0, 1e-9, ());
 }
 
 UNIT_TEST(CrowdReporter_SegmentLimitAtTheEnd)

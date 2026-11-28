@@ -73,7 +73,7 @@ std::optional<CrowdReport> StretchTracker::Stretch::MakeReport() const
 bool StretchTracker::IsUsable(RoutePosition const & p)
 {
   return p.m_isReportableRoad && p.m_limitKmPH > 0.0 && p.m_accuracyM <= kMaxAccuracyM &&
-         p.m_distFromOriginM >= kTripEndsM && p.m_distToFinishM >= kTripEndsM;
+         p.m_distFromStartM >= kTripEndsM && p.m_distToFinishM >= kTripEndsM;
 }
 
 std::optional<CrowdReport> StretchTracker::Add(RoutePosition const & p)

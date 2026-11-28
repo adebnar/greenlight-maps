@@ -13,7 +13,10 @@ namespace traffic
 struct RoutePosition
 {
   uint64_t m_time = 0;             // Seconds since the epoch, of the GPS fix.
-  double m_distFromOriginM = 0.0;  // Along the roads driven since following started.
+  double m_distFromOriginM = 0.0;  // Along the roads driven since following started; stretch lengths use it.
+  // The trip ends: from the origin or the last passed intermediate point, whichever is nearer, and to the finish or
+  // the next intermediate point, whichever is nearer.
+  double m_distFromStartM = 0.0;
   double m_distToFinishM = 0.0;
   double m_accuracyM = 0.0;
   // The road segment the position is on.

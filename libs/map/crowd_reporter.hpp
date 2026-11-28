@@ -20,6 +20,11 @@ class RouteSegment;
 // carries none, although its road has one.
 double GetCrowdSegmentLimitKmPH(std::vector<routing::RouteSegment> const & segments, size_t idx, time_t time);
 
+// The distance from |distFromBeginM| on the route to the end of the leg the car is on, the leg that ends with the
+// segment before |endSegmentIdx|: the next intermediate point, or the finish. 0 if the car is past it.
+double GetCrowdDistToLegEndM(std::vector<routing::RouteSegment> const & segments, size_t endSegmentIdx,
+                             double distFromBeginM);
+
 // Turns the positions of a car navigation into crowd reports, only with the user's consent and only while all the
 // gates hold. Whenever a gate is in doubt nothing is observed and nothing is sent. GUI thread only.
 class CrowdReporter
@@ -46,6 +51,9 @@ public:
   // Metres driven along the routes since the first observed position, from |distOnRouteM|, the distance from the
   // beginning of the current route. The routes before the last OnNewRoute() count with what was driven on them.
   double GetDistFromOrigin(double distOnRouteM);
+  // Metres driven since the origin or the last passed intermediate point, whichever is nearer, from
+  // |distFromOriginM|, the last result of GetDistFromOrigin().
+  double GetDistFromStart(double distFromOriginM) const;
 
   // Called on the GUI thread for every matched location. When a gate fails the stretch in progress is dropped, unless
   // the only one that fails is that the route is being rebuilt: then the stretch is paused.
@@ -59,6 +67,8 @@ public:
   // The car left the route: the stretch in progress is dropped (its last positions did not move on the route), the
   // origin and the unsent reports stay.
   void OnLeftRoute();
+  // The car passed an intermediate point of the route: it counts as the origin, from the next position on.
+  void OnCheckpointPassed();
   // Navigation ended: the stretch in progress, the unsent reports and the origin are dropped.
   void OnNavigationEnded();
   void SetEnabled(bool enabled);  // sharing on and traffic on
@@ -76,4 +86,8 @@ private:
   double m_previousRoutesM = 0.0;
   std::optional<double> m_routeStartM;
   double m_routeLastM = 0.0;
+  // The distance from the origin of the last passed intermediate point, 0 for none: the origin is the start.
+  double m_lastCheckpointM = 0.0;
+  // An intermediate point was passed and the next GetDistFromOrigin() is where.
+  bool m_isCheckpointPassed = false;
 };

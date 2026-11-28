@@ -387,6 +387,10 @@ RoutingManager::RoutingManager(Callbacks && callbacks, Delegate & delegate)
   m_routingSession.SetCheckpointCallback([this](size_t passedCheckpointIdx)
   {
     CHECK_GREATER(passedCheckpointIdx, 0, ());
+#ifdef TRAFFIC_CROWD_REPORTS
+    // Before the position that passed it is reported: an intermediate point is a trip end, as the origin is.
+    m_crowdReporter.OnCheckpointPassed();
+#endif
     // Geometric checkpoints belong to the captured track and have no editable marks.
     if (IsFollowingTrack())
       return;
@@ -2206,10 +2210,21 @@ traffic::RoutePosition RoutingManager::MakeCrowdRoutePosition(location::GpsInfo 
 
   p.m_time = static_cast<uint64_t>(info.m_timestamp);
   p.m_accuracyM = info.m_horizontalAccuracy;
-  p.m_distFromOriginM = m_crowdReporter.GetDistFromOrigin(route->GetCurrentDistanceFromBeginMeters());
-  p.m_distToFinishM = route->GetCurrentDistanceToEndMeters();
+  double const distFromBeginM = route->GetCurrentDistanceFromBeginMeters();
+  p.m_distFromOriginM = m_crowdReporter.GetDistFromOrigin(distFromBeginM);
+  p.m_distFromStartM = m_crowdReporter.GetDistFromStart(p.m_distFromOriginM);
 
+  // The current subroute ends at the next intermediate point, or at the finish. The passed ones are empty and keep
+  // their index, also in a rebuilt route.
   auto const & routeSegments = route->GetRouteSegments();
+  auto const & subroutes = route->GetSubroutes();
+  size_t const subrouteIdx = route->GetCurrentSubrouteIdx();
+  if (subrouteIdx >= subroutes.size())
+    return p;
+  p.m_distToFinishM =
+      std::min(route->GetCurrentDistanceToEndMeters(),
+               GetCrowdDistToLegEndM(routeSegments, subroutes[subrouteIdx].GetEndSegmentIdx(), distFromBeginM));
+
   size_t const idx = route->GetCurrentIter().m_ind;
   // The first and the last segments are the fake ones from and to the points of the route.
   if (idx >= routeSegments.size() || !routeSegments[idx].GetSegment().IsRealSegment())
