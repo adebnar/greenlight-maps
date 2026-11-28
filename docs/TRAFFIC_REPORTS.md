@@ -149,12 +149,6 @@ commands do not exist and the Android switch is hidden. The report format and th
 - Only where the map has a speed limit.
 - Only on Android is there a switch.
 - No report server exists yet (Project 3B), so `TRAFFIC_REPORT_BASE_URL` is empty.
-- Known problem, found on the emulator on 2026-11-28 and not fixed yet: after a route is rebuilt
-  because the traffic changed, the distance driven stops growing until the car has driven as far on
-  the new route as it had on the old one. A position that arrives between the start of the rebuild
-  and the new route is measured on the old route and taken as the start of the new one. Live traffic
-  rebuilds the route about once a minute, so the distance hardly grows, every stretch measures
-  0 m and nothing is reported. With traffic that does not change, reports are sent as described.
 
 ## Trying it with a local server
 
