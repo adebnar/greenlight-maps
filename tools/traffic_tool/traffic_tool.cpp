@@ -115,7 +115,9 @@ bool DumpRoads(std::string const & mwmPath, std::string const & path)
     case ftypes::HighwayClass::Trunk: cls = "trunk"; break;
     case ftypes::HighwayClass::Primary: cls = "primary"; break;
     case ftypes::HighwayClass::Secondary: cls = "secondary"; break;
-    default: UNREACHABLE();
+    default:
+      LOG(LWARNING, ("Skipping feature", fid, "of a road class without a name"));
+      return;
     }
 
     ft.ParseGeometry(FeatureType::BEST_GEOMETRY);
