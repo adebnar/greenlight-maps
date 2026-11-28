@@ -1,6 +1,7 @@
 #include "traffic/stretch_tracker.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace traffic
 {
@@ -39,12 +40,19 @@ void StretchTracker::Stretch::Extend(RoutePosition const & p)
   m_shown = Slowest(m_shown, p.m_shown);
 }
 
+void StretchTracker::Stretch::ExtendAfterPause(RoutePosition const & p)
+{
+  m_pausedM += p.m_distFromOriginM - m_last.m_distFromOriginM;
+  m_pausedSec += p.m_time - m_last.m_time;
+  Extend(p);
+}
+
 std::optional<CrowdReport> StretchTracker::Stretch::MakeReport() const
 {
-  if (LengthM() < kMinStretchM || m_last.m_time <= m_first.m_time)
+  if (LengthM() < kMinStretchM || DurationSec() == 0)
     return std::nullopt;
 
-  double const speedKmPH = LengthM() / static_cast<double>(m_last.m_time - m_first.m_time) * 3.6;
+  double const speedKmPH = LengthM() / static_cast<double>(DurationSec()) * 3.6;
   auto const observed = GetSpeedGroupByPercentage(100.0 * speedKmPH / m_limitKmPH);
   if (!IsReportDue(observed, m_shown))
     return std::nullopt;
@@ -76,6 +84,7 @@ std::optional<CrowdReport> StretchTracker::Add(RoutePosition const & p)
 
   bool const isGap = m_lastTime && (p.m_time < *m_lastTime || p.m_time - *m_lastTime > kMaxGapSec);
   m_lastTime = p.m_time;
+  bool const afterPause = std::exchange(m_isPaused, false);
   if (isGap)
   {
     m_stretch.reset();
@@ -102,7 +111,9 @@ std::optional<CrowdReport> StretchTracker::Add(RoutePosition const & p)
   if (m_cutAt)
     return result;
 
-  if (m_stretch)
+  if (m_stretch && afterPause)
+    m_stretch->ExtendAfterPause(p);
+  else if (m_stretch)
     m_stretch->Extend(p);
   else
     m_stretch.emplace(p);
@@ -121,5 +132,11 @@ void StretchTracker::Reset()
   m_stretch.reset();
   m_cutAt.reset();
   m_lastTime.reset();
+  m_isPaused = false;
+}
+
+void StretchTracker::Pause()
+{
+  m_isPaused = true;
 }
 }  // namespace traffic

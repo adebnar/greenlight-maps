@@ -57,6 +57,13 @@ public:
   // Time passes without positions.
   void Pause(uint64_t seconds) { m_time += seconds; }
 
+  // Time passes without positions while the odometer of the caller goes on.
+  void Skip(uint64_t seconds, double odometerM)
+  {
+    m_time += seconds;
+    m_distM += odometerM;
+  }
+
   std::vector<CrowdReport> m_reports;
   RoutePosition m_proto;
   StretchTracker m_tracker;
@@ -278,5 +285,106 @@ UNIT_TEST(StretchTracker_NewMapVersionOnSameFeatureIsNewStretch)
   TEST_EQUAL(d.m_reports.size(), 2, ());
   TEST_EQUAL(d.m_reports[0].m_mapVersion, 261110, ());
   TEST_EQUAL(d.m_reports[1].m_mapVersion, 261111, ());
+}
+
+// 17% of the limit is G2; with 9 s more and no more distance it would be G1, with 1000 m more G3.
+double constexpr kObservedKmPH = 0.17 * kLimitKmPH;
+
+UNIT_TEST(StretchTracker_PauseIsNotCounted)
+{
+  Driver d;
+  d.Drive(300.0, kObservedKmPH);
+  d.m_tracker.Pause();
+  d.Pause(9);
+  d.Drive(300.0, kObservedKmPH);
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  TEST(d.m_reports[0].m_group == SpeedGroup::G2, (d.m_reports[0].m_group));
+  TEST_EQUAL(d.m_reports[0].m_firstSegment, 0, ());
+  TEST_EQUAL(d.m_reports[0].m_lastSegment, 6, ());
+}
+
+UNIT_TEST(StretchTracker_PauseLongerThanGapReportsNothing)
+{
+  Driver d;
+  d.Drive(300.0, kObservedKmPH);
+  d.m_tracker.Pause();
+  d.Pause(StretchTracker::kMaxGapSec);
+  d.Drive(300.0, kObservedKmPH);
+  LeaveFeature(d);
+  TEST(d.m_reports.empty(), ());
+}
+
+// The stretch before the pause is judged on what was observed of it.
+UNIT_TEST(StretchTracker_PauseThenOtherFeatureClosesStretch)
+{
+  Driver d;
+  d.Drive(600.0, kObservedKmPH);
+  d.m_tracker.Pause();
+  d.Pause(5);
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  TEST(d.m_reports[0].m_group == SpeedGroup::G2, (d.m_reports[0].m_group));
+
+  Driver shortStretch;
+  shortStretch.Drive(400.0, kObservedKmPH);
+  shortStretch.m_tracker.Pause();
+  shortStretch.Pause(5);
+  LeaveFeature(shortStretch);
+  TEST(shortStretch.m_reports.empty(), ());
+}
+
+// Whether the odometer of the caller counts the distance across the pause or not, the report is the same.
+UNIT_TEST(StretchTracker_PauseIgnoresOdometerAcrossIt)
+{
+  Driver still;
+  still.Drive(300.0, kObservedKmPH);
+  still.m_tracker.Pause();
+  still.Pause(9);
+  still.Drive(300.0, kObservedKmPH);
+  LeaveFeature(still);
+
+  Driver moving;
+  moving.Drive(300.0, kObservedKmPH);
+  moving.m_tracker.Pause();
+  moving.Skip(9, 1000.0);
+  moving.Drive(300.0, kObservedKmPH);
+  LeaveFeature(moving);
+
+  TEST_EQUAL(still.m_reports.size(), 1, ());
+  TEST(still.m_reports[0].m_group == SpeedGroup::G2, (still.m_reports[0].m_group));
+  TEST(moving.m_reports == still.m_reports, ());
+}
+
+UNIT_TEST(StretchTracker_PauseWithoutStretchIsHarmless)
+{
+  Driver plain;
+  plain.Drive(795.0, kSlowKmPH);
+  LeaveFeature(plain);
+
+  Driver paused;
+  paused.m_tracker.Pause();
+  paused.Drive(795.0, kSlowKmPH);
+  LeaveFeature(paused);
+
+  TEST_EQUAL(plain.m_reports.size(), 1, ());
+  TEST(paused.m_reports == plain.m_reports, ());
+}
+
+UNIT_TEST(StretchTracker_TwoPausesInOneStretch)
+{
+  Driver d;
+  for (int i = 0; i < 3; ++i)
+  {
+    if (i > 0)
+    {
+      d.m_tracker.Pause();
+      d.Pause(9);
+    }
+    d.Drive(200.0, kObservedKmPH);
+  }
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  TEST(d.m_reports[0].m_group == SpeedGroup::G2, (d.m_reports[0].m_group));
 }
 }  // namespace stretch_tracker_test
