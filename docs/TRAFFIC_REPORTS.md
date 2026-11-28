@@ -34,9 +34,12 @@ User-Agent: traffic-report/1
 | `g` | Observed speed group, 0–5 (`G0`–`G5`, see [TRAFFIC.md](TRAFFIC.md#speed-groups)) |
 | `t` | Time of the last position on the stretch, seconds since 1970 UTC, rounded down to a multiple of 300 (5 minutes) |
 
-There is nothing else in the body. The app sets no cookie and no other header; the HTTP client adds
-only what any client sends (`Host`, `Content-Length`, `Connection`, `Accept-Encoding`). A request
-as it arrived at a test server is under [Trying it with a local server](#trying-it-with-a-local-server).
+There is nothing else in the body. The app sets no cookie and no other header. On Android the HTTP
+client (OkHttp) adds only what any client sends (`Host`, `Content-Length`, `Connection`,
+`Accept-Encoding`); a request as it arrived at a test server is under
+[Trying it with a local server](#trying-it-with-a-local-server). The Qt (desktop) and Apple clients
+add their own headers, such as `Accept-Language`; they were not checked on the wire. Reports sent
+over one kept-alive connection can be linked by that connection, beyond the IP address.
 
 ## When a report is sent
 
@@ -63,8 +66,10 @@ direction, in the same map file. A position counts only if
   finish of the route. An intermediate point of the route is a trip end too: nothing counts within
   1,000 m before the next one, nor within 1,000 m driven after the last one passed.
 
-A position that does not count ends the stretch without a report. So does a gap of more than
-10 seconds between two positions, leaving the route, and the end of navigation. A route rebuilt
+A position on the same road that does not count ends the stretch without a report. So does a gap of
+more than 10 seconds between two positions, leaving the route, and the end of navigation. A position
+on another road completes the stretch even when it does not count itself: leaving a motorway by a
+ramp reports the stretch before the ramp, as below. A route rebuilt
 because the traffic changed pauses the stretch: it goes on if the next position is on the same road
 within 10 seconds, and the moment of the rebuild counts neither distance nor time.
 
@@ -90,10 +95,20 @@ then the drive reports what it saw (`G4` or `G5`), which clears it.
 
 ## How it is sent
 
-- Each report waits a random time of 0 to 60 seconds before it is sent, so reports leave neither at
-  the moment nor in the order the car passed the roads.
+- Each report waits a random time of 0 to 60 seconds before it is sent, so a report does not leave
+  at the moment the car passed the road. It does not hide the order: a 500 m stretch in a jam takes
+  longer than the 60 seconds, so the reports of a jam arrive in the order the car drove; only the
+  moment of each is blurred. Fast reports (a slowdown cleared) can arrive out of order.
 - No more than 32 reports wait at a time; more are dropped.
-- The request times out after 10 seconds. Its answer is ignored; there is no retry and no log.
+- The request has a 10-second timeout. On Android it applies to each phase (connecting, sending,
+  reading the answer), so a request can last up to about 30 seconds. The answer is ignored and the
+  app never sends a report again. On Android the request is also never resent by OkHttp on its own
+  (`retryOnConnectionFailure` is off for it) and nothing about it is logged: not its URL, its size
+  nor its answer (`HttpClient::SetNoRetryNoLog`). The Qt client (desktop) ignores that option: it
+  resends once a request an HTTP/2 server refused before any byte came back, and logs the URL at
+  debug level when the network fails.
+- A server must still accept that a report arrives twice (the Qt client may resend one, and nothing
+  on the way promises exactly once) and must not rely on the order of arrival either way.
 - Reports still waiting are dropped when navigation ends (arrival, stop, a new route) and when
   sharing or traffic is turned off.
 
@@ -154,6 +169,11 @@ commands do not exist and the Android switch is hidden. The report format and th
   looks like a jam.
 - Only where the map has a speed limit.
 - Only on Android is there a switch.
+- No indicator on Android Auto yet: reports are made during car-screen navigation as on the phone,
+  but only the phone's navigation screen shows that sharing is on.
+- A car standing on the hard shoulder or parked within matching distance of the route looks like a
+  jam: it can give one `G0` report. The server design keeps a stretch only when several senders
+  report it, which bounds this.
 - No report server exists yet (Project 3B), so `TRAFFIC_REPORT_BASE_URL` is empty.
 
 ## Trying it with a local server

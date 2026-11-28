@@ -92,7 +92,8 @@ public final class HttpClient
     }
     catch (Exception e)
     {
-      Logger.e(TAG, "Failed to build request for " + Utils.makeUrlSafe(p.url), e);
+      if (!p.noRetryNoLog)
+        Logger.e(TAG, "Failed to build request for " + Utils.makeUrlSafe(p.url), e);
       nativeOnComplete(nativeCtxPtr, false);
       return null;
     }
@@ -111,7 +112,8 @@ public final class HttpClient
         }
         catch (Exception e)
         {
-          Logger.e(TAG, "Error processing response for " + Utils.makeUrlSafe(p.url), e);
+          if (!p.noRetryNoLog)
+            Logger.e(TAG, "Error processing response for " + Utils.makeUrlSafe(p.url), e);
           nativeOnComplete(nativeCtxPtr, false);
         }
         finally
@@ -129,7 +131,8 @@ public final class HttpClient
         }
         else
         {
-          Logger.d(TAG, "Request failed for " + Utils.makeUrlSafe(p.url) + ": " + e.getMessage());
+          if (!p.noRetryNoLog)
+            Logger.d(TAG, "Request failed for " + Utils.makeUrlSafe(p.url) + ": " + e.getMessage());
           p.httpResponseCode = kNoError;
         }
         nativeOnComplete(nativeCtxPtr, false);
@@ -147,6 +150,9 @@ public final class HttpClient
         .writeTimeout(p.timeoutMillisec, TimeUnit.MILLISECONDS)
         .followRedirects(p.followRedirects)
         .followSslRedirects(p.followRedirects)
+        // By default OkHttp silently resends a request on a dead pooled connection, a 408 or a 503: a report
+        // could arrive twice.
+        .retryOnConnectionFailure(!p.noRetryNoLog)
         .build();
   }
 
@@ -155,7 +161,8 @@ public final class HttpClient
     if (TextUtils.isEmpty(p.httpMethod))
       throw new IllegalArgumentException("Please set valid HTTP method for request at Params.httpMethod field.");
 
-    Logger.d(TAG, "Connecting to " + Utils.makeUrlSafe(p.url));
+    if (!p.noRetryNoLog)
+      Logger.d(TAG, "Connecting to " + Utils.makeUrlSafe(p.url));
 
     Request.Builder requestBuilder = new Request.Builder().url(p.url);
 
@@ -171,13 +178,15 @@ public final class HttpClient
     if (p.requestData != null)
     {
       body = RequestBody.create(p.requestData, mediaType);
-      Logger.d(TAG, "Sending " + p.httpMethod + " with content of size " + p.requestData.length);
+      if (!p.noRetryNoLog)
+        Logger.d(TAG, "Sending " + p.httpMethod + " with content of size " + p.requestData.length);
     }
     else if (!TextUtils.isEmpty(p.inputFilePath))
     {
       File file = new File(p.inputFilePath);
       body = RequestBody.create(file, mediaType);
-      Logger.d(TAG, "Sending " + p.httpMethod + " with file of size " + file.length());
+      if (!p.noRetryNoLog)
+        Logger.d(TAG, "Sending " + p.httpMethod + " with file of size " + file.length());
     }
 
     // OkHttp requires a non-null RequestBody for PUT/POST/PATCH (even if empty).
@@ -192,7 +201,8 @@ public final class HttpClient
       throws IOException
   {
     p.httpResponseCode = response.code();
-    Logger.d(TAG, "Received HTTP " + p.httpResponseCode + " from server, for request = " + Utils.makeUrlSafe(p.url));
+    if (!p.noRetryNoLog)
+      Logger.d(TAG, "Received HTTP " + p.httpResponseCode + " from server, for request = " + Utils.makeUrlSafe(p.url));
 
     if (p.httpResponseCode >= 300 && p.httpResponseCode < 400)
       p.receivedUrl = response.header("Location", p.url);
@@ -424,6 +434,9 @@ public final class HttpClient
     int httpResponseCode = -1;
     boolean followRedirects = true;
     boolean loadHeaders;
+    // A request whose moment is private (a crowd traffic report): OkHttp does not resend it, and nothing about it
+    // is logged.
+    boolean noRetryNoLog;
     final int timeoutMillisec;
     // Segment mode: when true, outputFilePath points to an existing file and the
     // response body is streamed into it at outputFileOffset. Transport validates

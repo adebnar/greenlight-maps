@@ -9,8 +9,16 @@
 #include <memory>
 #include <string>
 
+namespace platform
+{
+class HttpClient;
+}
+
 namespace traffic
 {
+// The request that posts |body| to |url|: no cookie, no redirect, a fixed User-Agent, sent once and not logged.
+platform::HttpClient MakeReportRequest(std::string const & url, std::string const & body);
+
 // Sends every crowd report as its own request after its own random delay, so that the server can not link reports
 // to one trip by the order or the timing of their arrival. A failed request is not retried and nothing is logged.
 class CrowdReportSender

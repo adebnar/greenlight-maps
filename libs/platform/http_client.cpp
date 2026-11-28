@@ -162,6 +162,12 @@ HttpClient & HttpClient::SetTimeout(double timeoutSec)
   return *this;
 }
 
+HttpClient & HttpClient::SetNoRetryNoLog(bool noRetryNoLog)
+{
+  m_noRetryNoLog = noRetryNoLog;
+  return *this;
+}
+
 HttpClient & HttpClient::SetProgressHandler(ProgressHandler handler)
 {
   m_progressHandler = std::move(handler);

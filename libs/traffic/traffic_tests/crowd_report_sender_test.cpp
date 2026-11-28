@@ -3,6 +3,8 @@
 #include "traffic/crowd_report.hpp"
 #include "traffic/crowd_report_sender.hpp"
 
+#include "platform/http_client.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -141,5 +143,15 @@ UNIT_CLASS_TEST(Fixture, CrowdReportSender_DestroyedWithPendingTasks)
   m_sender.reset();
   RunAll();
   TEST(m_posted.empty(), ());
+}
+// A report request is sent once and leaves no trace in the log: a retry could deliver it twice, a log line would keep
+// the moment it left.
+UNIT_TEST(CrowdReportSender_Request)
+{
+  auto const request = MakeReportRequest("https://x.org/report", R"({"r":"US"})");
+  TEST_EQUAL(request.UrlRequested(), "https://x.org/report", ());
+  TEST_EQUAL(request.HttpMethod(), "POST", ());
+  TEST(request.IsNoRetryNoLog(), ());
+  TEST(!platform::HttpClient("https://x.org/").IsNoRetryNoLog(), ());
 }
 }  // namespace crowd_report_sender_test

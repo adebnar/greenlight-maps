@@ -19,7 +19,7 @@ The one exception is sharing anonymous speeds, which is off by default and which
 turn on (on Android, *Share anonymous speeds*; it needs the traffic layer). With it on, during car
 navigation, the app sends a report for each stretch of motorway that is clearly slower than the map
 shows, or where the map shows a jam (the report confirms or clears it), at least 1 km from where the
-trip starts and ends:
+trip starts and ends and from its intermediate points:
 
 | Key | Meaning |
 | --- | --- |
@@ -29,7 +29,8 @@ trip starts and ends:
 | `t` | Time, rounded down to 5 minutes |
 
 Nothing else: no position, no speed, no route and no identifier. A report server sees the IP
-address, the time of arrival (delayed at random by up to a minute) and these fields.
+address, the time of arrival (delayed at random by up to a minute), the request headers listed in
+[TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md#what-is-sent) and these fields.
 [TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md) says exactly when a report is sent, how to switch it off
 and how to build without it.
 

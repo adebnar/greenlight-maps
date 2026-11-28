@@ -163,6 +163,10 @@ public:
   HttpClient & SetRawHeaders(Headers const & headers);
   // Maximum wait in seconds for a connection or for progress during a transfer.
   HttpClient & SetTimeout(double timeoutSec);
+  // For a request whose moment is private (a crowd traffic report): the transport does not resend it on its own and
+  // does not log its URL, size or response. Only Android acts on it; Qt and Apple accept and ignore it.
+  HttpClient & SetNoRetryNoLog(bool noRetryNoLog);
+  bool IsNoRetryNoLog() const { return m_noRetryNoLog; }
   HttpClient & SetProgressHandler(ProgressHandler handler);
   // Streaming data callback. When set, response data is delivered through this callback
   // instead of being accumulated in Result::m_serverResponse.
@@ -222,6 +226,7 @@ private:
   Headers m_headers;
   bool m_followRedirects = false;
   bool m_loadHeaders = false;
+  bool m_noRetryNoLog = false;
   double m_timeoutSec = 10.0;
   ProgressHandler m_progressHandler;
   DataHandler m_dataHandler;

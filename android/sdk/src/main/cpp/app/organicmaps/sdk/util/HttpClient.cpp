@@ -140,6 +140,7 @@ public:
                   {"receivedUrl", GetHttpParamsFieldId(env, "receivedUrl")},
                   {"followRedirects", GetHttpParamsFieldId(env, "followRedirects", "Z")},
                   {"loadHeaders", GetHttpParamsFieldId(env, "loadHeaders", "Z")},
+                  {"noRetryNoLog", GetHttpParamsFieldId(env, "noRetryNoLog", "Z")},
                   {"httpResponseCode", GetHttpParamsFieldId(env, "httpResponseCode", "I")},
                   {"outputFileIsSegment", GetHttpParamsFieldId(env, "outputFileIsSegment", "Z")},
                   {"outputFileOffset", GetHttpParamsFieldId(env, "outputFileOffset", "J")},
@@ -394,6 +395,7 @@ HttpClient::RequestHandle HttpClient::RunHttpRequestAsync(CompletionHandler hand
     SetString(env, httpParamsObject.get(), ids.GetId("cookies"), m_cookies);
     SetBoolean(env, httpParamsObject.get(), ids.GetId("followRedirects"), m_followRedirects);
     SetBoolean(env, httpParamsObject.get(), ids.GetId("loadHeaders"), m_loadHeaders);
+    SetBoolean(env, httpParamsObject.get(), ids.GetId("noRetryNoLog"), m_noRetryNoLog);
 
     // Segment mode: stream the response body into an existing file at the given offset
     // with pre-write validation of 206 + Content-Range. Takes precedence over

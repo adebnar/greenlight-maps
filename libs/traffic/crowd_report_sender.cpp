@@ -18,16 +18,22 @@ struct CrowdReportSender::State
   size_t m_pending = 0;
 };
 
-namespace
-{
-void PostWithHttpClient(std::string const & url, std::string const & body)
+platform::HttpClient MakeReportRequest(std::string const & url, std::string const & body)
 {
   platform::HttpClient request(url);
   request.SetBodyData(body, "application/json");
   request.SetRawHeader("User-Agent", "traffic-report/1");
   request.SetTimeout(10);
+  request.SetNoRetryNoLog(true);
+  return request;
+}
+
+namespace
+{
+void PostWithHttpClient(std::string const & url, std::string const & body)
+{
   // The result is ignored: no retry, no log.
-  request.RunHttpRequest();
+  MakeReportRequest(url, body).RunHttpRequest();
 }
 
 void RunLaterOnNetworkThread(std::chrono::seconds delay, std::function<void()> && task)
