@@ -188,7 +188,7 @@ class AggregatorTest(unittest.TestCase):
         self.send("a", group=G1, now=T0 + 902, time=T0 + 900)  # a new entry
         self.assertEqual(runs(self.agg, T0 + 902), [[MOTORWAY, 0, 5, 0, G1]])
         self.assertEqual(runs(self.agg, T0 + 1001), [])  # b and c are gone
-        self.assertEqual(list(self.agg._sender_evidence.values()), [5])
+        self.assertEqual([len(v) for v in self.agg._sender_evidence.values()], [5])
 
     def jams_over_time(self, persistent, persistent_group, stream_group, minutes, start=None):
         """States once a minute while |persistent| senders repeat |persistent_group| every 5 seconds and a new
@@ -298,11 +298,27 @@ class AggregatorTest(unittest.TestCase):
             self.assertEqual(self.agg.add("a", report(first=0, last=9), T0), 204)
             self.agg.add("a", report(first=0, last=9, group=G0), T0 + 1)  # replacing is not new evidence
             self.assertEqual(len(self.agg._evidence), 10)
-            # A full table: a new entry takes the place of the oldest, segments 0 and 1 of a.
+            # A full table: the sender with the most gives up its oldest entries, segments 0 and 1 of a.
             self.assertEqual(self.send("bc", first=9, last=9, now=T0 + 2), [204, 204])
             self.assertEqual(len(self.agg._evidence), 10)
             self.assertEqual(runs(self.agg, T0 + 2), [[MOTORWAY, 9, 1, 0, G1]])
-            self.assertEqual(sorted(self.agg._sender_evidence.values()), [1, 1, 8])
+            self.assertEqual(sorted(len(v) for v in self.agg._sender_evidence.values()), [1, 1, 8])
+
+    def test_a_full_table_takes_from_a_sender_with_k_entries_only_when_all_others_have_fewer(self):
+        """docs/TRAFFIC_REPORTS.md, "Known limits": n addresses take an entry of a sender holding k only once n (k - 1)
+        + k entries fill the table; of senders with as many, the last to reach that many gives way."""
+        def held(name):
+            return len(self.agg._sender_evidence.get(crowd.hashlib.sha256(zeros(16) + name.encode()).digest()[:16], []))
+        with mock.patch.object(crowd, "MAX_EVIDENCE", 12):
+            self.agg.add("a", report(first=0, last=3), T0)
+            self.agg.add("b", report(first=4, last=7, group=G5), T0 + 1)
+            self.agg.add("c", report(first=8, last=11, group=G5), T0 + 2)
+            for segment in (12, 13):  # c and then b give up an entry: each was the last to reach 4
+                self.agg.add("d", report(first=segment, last=segment, group=G5), T0 + 3)
+            self.assertEqual([held(name) for name in "abcd"], [4, 3, 3, 2])
+            self.agg.add("d", report(first=14, last=14, group=G5), T0 + 4)  # 3 (4 - 1) + 4 = 13 > 12
+            self.assertEqual([held(name) for name in "abcd"], [3, 3, 3, 3])
+            self.assertEqual(sorted(segment[4] for segment, _ in self.agg._evidence if segment[4] < 4), [1, 2, 3])
 
     def test_flood_does_not_starve_others(self):
         for sender in range(7):
@@ -350,6 +366,34 @@ class AggregatorTest(unittest.TestCase):
             self.assertEqual(runs(self.agg, T0 + 120), [])
             self.assertEqual(len(self.agg._evidence), flood)
 
+    def test_a_flood_neither_flushes_nor_shortens_honest_evidence(self):
+        """docs/TRAFFIC_REPORTS.md, "Known limits": n addresses at the rate limit on fresh segments, and one honest
+        sender a minute reporting one segment. At 1/50 of the caps, so that an address's share of the full table
+        (4,000 / n) is more than the honest sender's entries, as with 200,000 / n at full size and a short report."""
+        honest_fid = 5000
+        index = RoadIndex({**{fid: (7, False, True) for fid in range(1, 1001)}, honest_fid: (10, False, True)})
+        with mock.patch.object(crowd, "MAX_EVIDENCE", 4000), mock.patch.object(crowd, "MAX_SENDER_EVIDENCE", 32), \
+                mock.patch.object(crowd, "MAX_REPORT_SEGMENTS", 7):
+            for n in (125, 500, 2000):
+                with self.subTest(addresses=n):
+                    agg = crowd.Aggregator(lambda v, r: index, random_bytes=zeros)
+                    fid = 0
+                    shown = []
+                    for minute in range(17):
+                        now = T0 + 60 * minute
+                        for address in range(n):
+                            for _ in range(crowd.RATE_LIMIT * 60 // crowd.RATE_WINDOW_S):
+                                fid = fid % 1000 + 1
+                                agg.add(f"10.0.{address >> 8}.{address & 255}", report(fid=fid, first=0, last=6,
+                                                                                   group=G5, time=now), now)
+                        agg.add(f"honest{minute}", report(fid=honest_fid, first=0, last=0, group=G0, time=now),
+                                now + 30)
+                        shown.append(any(row[0] == honest_fid for row in runs(agg, now + 59)))
+                        # Every honest entry lives its 15 minutes: those of the last 15 minutes are all there.
+                        held = sum(1 for (segment, _) in agg._evidence if segment[2] == honest_fid)
+                        self.assertEqual(held, min(minute + 1, 15), (n, minute))
+                    self.assertEqual(shown, [False, False] + [True] * 15)
+
     def test_long_report_unused(self):
         self.send("abc", fid=LONG, first=0, last=crowd.MAX_REPORT_SEGMENTS)
         self.assertEqual(len(self.agg._evidence), 0)
@@ -365,15 +409,15 @@ class AggregatorTest(unittest.TestCase):
             self.assertEqual(runs(self.agg, T0), [])  # two senders of a jam
             self.agg.add("a", report(first=0, last=9, group=G1), T0 + 1)  # refreshing is allowed
             self.assertEqual(runs(self.agg, T0 + 1), [[MOTORWAY, 0, 10, 0, G1]])
-            self.assertEqual(sorted(self.agg._sender_evidence.values()), [10, 10, 10])
+            self.assertEqual(sorted(len(v) for v in self.agg._sender_evidence.values()), [10, 10, 10])
 
     def test_sender_counters_do_not_leak(self):
         self.send("abc")
         self.agg.add("d", report(time=T0 + 600), T0 + 600)
         self.agg.state(T0 + 901)
-        self.assertEqual(list(self.agg._sender_evidence.values()), [5])
+        self.assertEqual([len(v) for v in self.agg._sender_evidence.values()], [5])
         self.agg.add("e", report(time=T0 + 900), T0 + 1000)  # head expiry in add
-        self.assertEqual(list(self.agg._sender_evidence.values()), [5, 5])
+        self.assertEqual([len(v) for v in self.agg._sender_evidence.values()], [5, 5])
         self.agg.state(T0 + 2000)
         self.assertEqual(self.agg._sender_evidence, {})
         self.send("abc", now=T0 + 2000, time=T0 + 2000)

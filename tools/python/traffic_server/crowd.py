@@ -5,7 +5,10 @@ itself is never kept. The rule (docs/TRAFFIC_REPORTS.md, "When a stretch becomes
 
 1. Evidence (Aggregator.add): a report within the rate limit, timely and on a reportable road (_fits) gives, for
    every segment it covers, one entry per sender: when the sender was first seen there and the group of its latest
-   report. A later report changes the group, not the age.
+   report. A later report changes the group, not the age. Within the caps ("Caps on memory and on forged senders"):
+   a report of more than MAX_REPORT_SEGMENTS segments is not used; a sender with MAX_SENDER_EVIDENCE entries gets no
+   new ones; a segment with MAX_SEGMENT_SENDERS senders drops the one after the K_SENDERS newest; and a full table
+   (MAX_EVIDENCE) drops the oldest entry of the sender with the most.
 2. Trunk roads: on a road that is not a motorway G2 and G3 are no evidence (a wait at a red light looks like them):
    such a report is not stored and does not replace the sender's entry.
 3. Lapse: an entry lapses EXPIRY_S after its sender was first seen there, however often it reports.
@@ -42,7 +45,7 @@ SALT_HOUR_UTC = 9
 MAX_BODY = 512
 MAX_REGION_LENGTH = 64
 # The caps are about twice what a phone can reach (docs/TRAFFIC_REPORTS.md, "Caps on memory and on forged senders").
-MAX_EVIDENCE = 200_000  # segment-and-sender entries; when full, a new entry takes the place of the oldest
+MAX_EVIDENCE = 200_000  # segment-and-sender entries; when full, the sender with the most gives up its oldest
 MAX_SENDERS = 50_000  # rate-limit entries
 MAX_REPORT_SEGMENTS = 350  # a phone's stretch covers at most 175 segments; longer reports are not used
 MAX_SENDER_EVIDENCE = 1600  # live entries of one sender (a phone: at most 778); its new entries are dropped beyond
@@ -134,8 +137,11 @@ class Aggregator:
         self._evidence: "OrderedDict[Tuple[_Segment, bytes], Tuple[float, int]]" = OrderedDict()
         # sender hash -> [start of its window, reports in it], in order of the start.
         self._rates: "OrderedDict[bytes, List[float]]" = OrderedDict()
-        # sender hash -> its entries in _evidence; a sender without entries has no counter.
-        self._sender_evidence: Dict[bytes, int] = {}
+        # sender hash -> the segments of its entries in _evidence, in order of first seen; none without entries.
+        self._sender_evidence: Dict[bytes, List[_Segment]] = {}
+        # number of entries -> the senders that have that many, in order of reaching it, and the largest number.
+        self._by_count: Dict[int, Dict[bytes, None]] = {}
+        self._most = 0
         # segment -> its senders in _evidence, in order of first seen; at most MAX_SEGMENT_SENDERS.
         self._segment_senders: Dict[_Segment, List[bytes]] = {}
         # Reports since the last take_totals(), by what became of them: numbers only.
@@ -158,6 +164,8 @@ class Aggregator:
             self._rates.clear()
             self._sender_evidence.clear()
             self._segment_senders.clear()
+            self._by_count.clear()
+            self._most = 0
 
     def _count(self, sender: bytes, now: float) -> Optional[bool]:
         """Counts a report of the sender in a fixed window from its first one: whether it is within the limit, or
@@ -178,6 +186,20 @@ class Aggregator:
         entry[1] += 1
         return entry[1] <= RATE_LIMIT
 
+    def _recount(self, sender: bytes, before: int, after: int) -> None:
+        """Moves |sender| from the senders with |before| entries to those with |after|; O(1), and O(1) amortised for
+        _most, which moves by one with every change of one count."""
+        if before:
+            senders = self._by_count[before]
+            del senders[sender]
+            if not senders:
+                del self._by_count[before]
+        if after:
+            self._by_count.setdefault(after, {})[sender] = None
+        self._most = max(self._most, after)
+        while self._most and self._most not in self._by_count:
+            self._most -= 1
+
     def _remove(self, key: Tuple[_Segment, bytes]) -> None:
         """Removes an entry of _evidence and its counts."""
         del self._evidence[key]
@@ -186,11 +208,18 @@ class Aggregator:
         senders.remove(sender)
         if not senders:
             del self._segment_senders[segment]
-        left = self._sender_evidence[sender] - 1
-        if left:
-            self._sender_evidence[sender] = left
-        else:
+        held = self._sender_evidence[sender]
+        held.remove(segment)  # O(entries of the sender), at most MAX_SENDER_EVIDENCE; usually the first
+        if not held:
             del self._sender_evidence[sender]
+        self._recount(sender, len(held) + 1, len(held))
+
+    def _make_room(self) -> None:
+        """A full table gives up the oldest entry of the sender with the most entries, of those the last to reach that
+        many: so a sender with k entries loses one only when all others have fewer (docs/TRAFFIC_REPORTS.md, "Known
+        limits"), and a flood at the most churns its own entries. O(1) but for _remove."""
+        sender = next(reversed(self._by_count[self._most]))
+        self._remove((self._sender_evidence[sender][0], sender))
 
     def _expire(self, now: float) -> None:
         while self._evidence:
@@ -237,7 +266,8 @@ class Aggregator:
                 # The value only: the entry keeps its place in the order and its lifetime.
                 self._evidence[key] = (entry[0], report.group)
                 continue
-            if self._sender_evidence.get(sender, 0) >= MAX_SENDER_EVIDENCE:
+            held = self._sender_evidence.get(sender)
+            if held is not None and len(held) >= MAX_SENDER_EVIDENCE:
                 continue  # no new entry; the sender's existing ones further on may still be updated
             senders = self._segment_senders.get(key[0])
             if senders is not None and len(senders) >= MAX_SEGMENT_SENDERS:
@@ -246,8 +276,10 @@ class Aggregator:
                 self._remove((key[0], senders[-self._k - 1]))
             if len(self._evidence) >= MAX_EVIDENCE:
                 # Rather than refuse everybody's new evidence until the oldest lapses.
-                self._remove(next(iter(self._evidence)))
-            self._sender_evidence[sender] = self._sender_evidence.get(sender, 0) + 1
+                self._make_room()
+            held = self._sender_evidence.setdefault(sender, [])
+            held.append(key[0])
+            self._recount(sender, len(held) - 1, len(held))
             self._segment_senders.setdefault(key[0], []).append(sender)
             self._evidence[key] = (now, report.group)
 

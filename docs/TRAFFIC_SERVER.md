@@ -503,7 +503,7 @@ Rules for running it:
   5 s (`REQUEST_TIMEOUT_S`) and be at most 96 KiB (`MAX_REQUEST_BYTES`: the stdlib's 64 KiB for the
   request line, `414` beyond, and 32 KiB for headers and body, `431` beyond). So the requests take
   at most about 32 × 140 KiB = 4.5 MiB (measured: 32 held connections of 92 KiB each added
-  4.4 MiB to the process), however many clients connect. With the evidence's 151 MiB at most (see
+  4.4 MiB to the process), however many clients connect. With the evidence's 178 MiB at most (see
   [TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md#caps-on-memory-and-on-forged-senders)) and the
   interpreter's 29 MiB, that stays under the unit's `MemoryMax=256M` with the road indexes.
 - The process exits 0 if its serving thread dies; the unit restarts it always.
