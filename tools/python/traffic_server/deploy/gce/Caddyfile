@@ -21,7 +21,8 @@
 		include tls
 	}
 	servers {
-		# Slow clients are cut off here, not in the Python server.
+		# Slow clients are cut off here; the Python server has its own 5 s for a whole request as well.
+		# Caddy has no limit of connections per client address (not without a plugin).
 		timeouts {
 			read_header 5s
 			read_body 10s
@@ -56,7 +57,19 @@ http://{$TRAFFIC_HOST} {
 		request_body {
 			max_size 1KB
 		}
-		reverse_proxy 127.0.0.1:8081
+		reverse_proxy 127.0.0.1:8081 {
+			# The whole body (at most 1 KB, above) is read here before the server is contacted, so a slow
+			# client holds a connection of Caddy's, not one of the server's 32 workers. Caddy v2.7.0 or newer
+			# (v2.6 has only buffer_requests).
+			request_buffers 1KB
+			transport http {
+				# As many as the server's workers (report_server.MAX_WORKERS); more requests wait here.
+				# In Caddy v2.5.0 already.
+				max_conns_per_host 32
+				# The server answers within its own 5 s; a server that hangs frees the connection.
+				response_header_timeout 10s
+			}
+		}
 	}
 	handle {
 		respond 404

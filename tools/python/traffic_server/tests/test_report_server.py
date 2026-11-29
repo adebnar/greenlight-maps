@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import logging
+import select
 import socket
 import threading
 import time
@@ -301,6 +302,87 @@ class TimeoutTest(unittest.TestCase):
             server.shutdown()
             thread.join()
             server.server_close()
+
+
+class LimitsTest(unittest.TestCase):
+    """With real sockets: the workers are bounded, and so are the time and the bytes of a request."""
+
+    def start(self, max_workers=2, timeout_s=0.5):
+        self.aggregator = crowd.Aggregator(lambda v, r: None)
+        with mock.patch.object(report_server, "MAX_WORKERS", max_workers), \
+                mock.patch.object(report_server, "REQUEST_TIMEOUT_S", timeout_s):
+            self.server = report_server.make_server("127.0.0.1", 0, self.aggregator, clock, False)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+
+        def stop():
+            self.server.shutdown()
+            thread.join()
+            self.server.server_close()
+
+        self.addCleanup(stop)
+
+    def connect(self):
+        s = socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=5)
+        self.addCleanup(s.close)
+        return s
+
+    def post(self, body=b"{}"):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=5)
+        try:
+            connection.request("POST", "/report", body=body)
+            return connection.getresponse().status
+        finally:
+            connection.close()
+
+    def test_a_connection_beyond_the_workers_is_refused_at_once_and_an_honest_one_served_after(self):
+        self.start(max_workers=2, timeout_s=0.5)
+        held = [self.connect() for _ in range(2)]
+        for s in held:
+            s.sendall(b"POST /report HTTP/1.1\r\n")
+        time.sleep(0.1)
+        extra = self.connect()
+        started = time.monotonic()
+        answer = extra.recv(200)
+        self.assertTrue(answer.startswith(b"HTTP/1.1 503 "), answer)
+        self.assertIn(b"\r\nContent-Length: 0\r\n", answer)
+        self.assertLess(time.monotonic() - started, 0.4)
+        for s in held:  # cut at the deadline, without an answer
+            self.assertEqual(s.recv(100), b"")
+        self.assertEqual(self.post(), 400)
+
+    def test_a_dripping_client_is_cut_at_the_deadline(self):
+        self.start(timeout_s=0.5)
+        s = self.connect()
+        s.sendall(b"POST /report HTTP/1.1\r\nX-Slow: ")
+        started = time.monotonic()
+        closed_after = None
+        while time.monotonic() - started < 3:
+            try:
+                s.sendall(b"a")
+            except (BrokenPipeError, ConnectionResetError):
+                closed_after = time.monotonic() - started
+                break
+            readable, _, _ = select.select([s], [], [], 0.1)
+            if readable:
+                self.assertEqual(s.recv(100), b"")
+                closed_after = time.monotonic() - started
+                break
+        self.assertIsNotNone(closed_after)
+        self.assertLess(closed_after, 1.5)
+
+    def test_headers_beyond_the_cap_are_not_read(self):
+        # The stdlib alone reads 100 headers of 64 KiB each.
+        self.start()
+        s = self.connect()
+        header = b"".join(b"X-Pad-%d: %s\r\n" % (i, b"p" * 2000) for i in range(60))
+        self.assertGreater(len(header), report_server.MAX_REQUEST_BYTES)
+        try:
+            s.sendall(b"POST /report HTTP/1.1\r\n" + header + b"Content-Length: 2\r\n\r\n{}")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.assertTrue(s.recv(100).startswith(b"HTTP/1.0 431 "))
+        self.assertEqual(self.post(), 400)
 
 
 class RoadsTest(unittest.TestCase):

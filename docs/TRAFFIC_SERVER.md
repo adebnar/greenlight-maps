@@ -474,7 +474,7 @@ and every command that was run are in
 | Report URL (development) | `https://34-28-196-30.sslip.io/` (the app adds `report`). Only for the debug command `?traffic-report-server:`; it is **not** in `private.h`: no release build points at a development name |
 | VM | `traffic-reports`, `e2-micro` in `us-central1-a`, Debian 12 (Python 3.11), 10 GB standard disk, static address `34.28.196.30` (`traffic-reports`), network tag `traffic-reports` |
 | Firewall | `traffic-reports-web`: tcp 80 and 443 to that tag |
-| In front | Caddy from its Debian repository: certificate from Let's Encrypt for the `sslip.io` name, `POST /report` to `127.0.0.1:8081`, everything else 404, no access log, no admin API, a body of at most 1 KB, header/body timeouts of 5/10 s, no `Server` or `Via` header |
+| In front | Caddy from its Debian repository: certificate from Let's Encrypt for the `sslip.io` name, `POST /report` to `127.0.0.1:8081`, everything else 404, no access log, no admin API, a body of at most 1 KB read whole before it is passed on, header/body timeouts of 5/10 s, at most 32 connections to the server, no `Server` or `Via` header |
 | The server | `traffic-reports.service`: `python3 -m traffic_server reports --private-bucket greenlight-maps-traffic-private --trust-forwarded` as the user `traffic`, on `127.0.0.1:8081`, `Restart=always` |
 | Service account | `traffic-reports`, no project role. On the private bucket, by IAM conditions: `roles/storage.objectViewer` for objects under `roads/` and `deploy/`, `roles/storage.objectUser` for objects under `crowd/`. It cannot list the bucket, nor read `match/` or `state/` (checked: 403) |
 | Code | `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`, fetched by the startup script at every boot |
@@ -488,7 +488,18 @@ Rules for running it:
 - The server listens on `127.0.0.1` only, not on `::`.
 - The VM is IPv4-only on purpose. The server counts an IPv6 /64 as one sender, so IPv6 could be
   switched on; check that rule is still there before adding an AAAA record.
-- Caddy's timeouts and body limit protect the server against slow and large clients.
+- Slow and many clients: Caddy cuts a client after 5 s for the headers and 10 s for the body,
+  takes a body of at most 1 KB and reads it whole before it contacts the server
+  (`request_buffers`, Caddy v2.7.0 or newer), and opens at most 32 connections to the server
+  (`max_conns_per_host`); more requests wait in Caddy. Caddy has no limit per client address.
+  The server itself handles at most 32 requests at a time (`report_server.MAX_WORKERS`, a thread
+  each) and answers `503` at once to a connection beyond them; a request must arrive whole within
+  5 s (`REQUEST_TIMEOUT_S`) and be at most 96 KiB (`MAX_REQUEST_BYTES`: the stdlib's 64 KiB for the
+  request line, `414` beyond, and 32 KiB for headers and body, `431` beyond). So the requests take
+  at most about 32 × 140 KiB = 4.5 MiB (measured: 32 held connections of 92 KiB each added
+  4.4 MiB to the process), however many clients connect. With the evidence's 151 MiB at most (see
+  [TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md#caps-on-memory-and-on-forged-senders)) and the
+  interpreter's 29 MiB, that stays under the unit's `MemoryMax=256M` with the road indexes.
 - The process exits 0 if its serving thread dies; the unit restarts it always.
 - A restart of the report server loses all evidence, by design.
 

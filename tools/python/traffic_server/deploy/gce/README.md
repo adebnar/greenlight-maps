@@ -57,8 +57,12 @@ source list is written by `startup.sh`, not downloaded.
   mobile networks arrive through their carrier's NAT64, many behind one IPv4 address, and share one
   sender. Check that the /64 rule is still in the code before adding an AAAA record or an IPv6 NIC.
 - Caddy protects against slow clients: `read_header 5s`, `read_body 10s`, `write 10s`, `idle 30s`,
-  and a body of at most 1 KB for `/report` (the server takes 512 bytes). HTTP/3 is off (the firewall
-  opens TCP only).
+  and a body of at most 1 KB for `/report` (the server takes 512 bytes), read whole before the
+  server is contacted (`request_buffers 1KB`, which needs Caddy v2.7.0 or newer: check
+  `caddy version` in `check-on-vm.sh`'s output) and at most 32 connections to the server
+  (`max_conns_per_host`, Caddy v2.5.0 or newer). The server has its own bounds as well: 32 requests
+  at a time (`503` beyond), 5 s and 96 KiB for a whole request (`docs/TRAFFIC_SERVER.md`, *Crowd
+  reports*). HTTP/3 is off (the firewall opens TCP only).
 - The process exits 0 if its serving thread dies; the unit has `Restart=always`.
 - A restart of the report server (a new tarball, a reboot, a crash) loses all evidence, by design:
   the jams then need three senders again.

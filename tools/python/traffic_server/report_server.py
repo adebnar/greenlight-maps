@@ -13,13 +13,16 @@ A report for a region whose road index another thread is reading at that moment 
 process start, while the first read is under way.
 """
 
+import http.client
 import http.server
+import io
 import ipaddress
 import json
 import logging
 import socket
 import sys
 import threading
+import time
 from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from traffic_server import crowd, roads_index
@@ -31,8 +34,17 @@ STATE_INTERVAL_S = 60
 TOTALS_INTERVAL_S = 3600
 INDEX_RETRY_S = 600
 MAX_INDEX_ENTRIES = 1000
-# For a client that connects and says nothing, per read of the socket.
-REQUEST_TIMEOUT_S = 30
+# The whole request (line, headers and body) must arrive within this, and be at most MAX_REQUEST_BYTES. Caddy reads
+# it whole before it connects (request_buffers), so for it this is far more than enough.
+REQUEST_TIMEOUT_S = 5
+# The stdlib's 64 KiB for the request line (414 beyond) and 32 KiB for the headers and the body (431 beyond).
+MAX_REQUEST_BYTES = 96 * 1024
+# Requests handled at a time, a thread each; a connection beyond them is answered 503 at once and closed. Caddy
+# opens at most as many (max_conns_per_host).
+MAX_WORKERS = 32
+_READ_BUFFER = 8192
+_REFUSED = (b"HTTP/1.1 503 Service Unavailable\r\nServer: traffic-reports\r\nContent-Length: 0\r\n"
+            b"Connection: close\r\n\r\n")
 SERVER_NAME = "traffic-reports"
 
 log = logging.getLogger(__name__)
@@ -172,6 +184,30 @@ def sender_address(peer: str, forwarded: List[str], trust_forwarded: bool) -> st
     return canonical if canonical is not None else peer
 
 
+class _BoundedReader(io.RawIOBase):
+    """The socket of a request, read until a deadline and up to a number of bytes: TimeoutError after the deadline
+    (the stdlib handler drops the connection for it), HTTPException beyond the bytes (431 in the headers)."""
+
+    def __init__(self, sock: socket.socket, deadline: float, max_bytes: int):
+        self._sock = sock
+        self._deadline = deadline
+        self._left = max_bytes
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the request took too long")
+        if self._left <= 0:
+            raise http.client.HTTPException("the request is too large")
+        self._sock.settimeout(remaining)
+        n = self._sock.recv_into(buffer, min(len(buffer), self._left))
+        self._left -= n
+        return n
+
+
 class ReportServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     # The stdlib's 5 refuses connections in a burst, and the phone does not retry.
@@ -182,7 +218,30 @@ class ReportServer(http.server.ThreadingHTTPServer):
             self.address_family = socket.AF_INET6
         # Around every use of the aggregator, which is not thread-safe.
         self.lock = threading.Lock()
+        self._workers = threading.BoundedSemaphore(MAX_WORKERS)
         super().__init__(address, handler)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._workers.acquire(blocking=False):
+            # In the serving thread, so without waiting for the client: the answer fits in the socket's buffer.
+            try:
+                request.settimeout(0)
+                request.send(_REFUSED)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._workers.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._workers.release()
 
     def handle_error(self, request, client_address) -> None:
         # The default prints the peer address and a traceback to stderr.
@@ -194,8 +253,17 @@ def make_server(host: str, port: int, aggregator: crowd.Aggregator, clock: Calla
     """The server; run() serves it. |roads|, the one of the aggregator, is asked before the lock is taken, so that
     reading an index from the bucket does not hold up the reports of other regions."""
 
+    timeout_s = REQUEST_TIMEOUT_S
+    max_bytes = MAX_REQUEST_BYTES
+
     class Handler(http.server.BaseHTTPRequestHandler):
-        timeout = REQUEST_TIMEOUT_S
+        timeout = timeout_s
+
+        def setup(self) -> None:
+            super().setup()
+            self.rfile.close()
+            self.rfile = io.BufferedReader(_BoundedReader(self.connection, time.monotonic() + timeout_s, max_bytes),
+                                           _READ_BUFFER)
 
         def version_string(self) -> str:
             return SERVER_NAME
@@ -218,6 +286,7 @@ def make_server(host: str, port: int, aggregator: crowd.Aggregator, clock: Calla
                 self._answer(code)
 
         def _answer(self, status: int, allow: Optional[str] = None) -> None:
+            self.connection.settimeout(timeout_s)  # the reads leave the time that was left of the deadline
             self.send_response(status)
             if status != 204:  # RFC 9110: no Content-Length in a 204
                 self.send_header("Content-Length", "0")
