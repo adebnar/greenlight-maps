@@ -4,17 +4,22 @@
 #include "app/organicmaps/sdk/util/Distance.hpp"
 
 #include "map/place_page_info.hpp"
+#include "map/traffic_incident_mark.hpp"
 
+#include "routing/incidents_on_route.hpp"
 #include "routing/lanes/lane_info.hpp"
 #include "routing/routing_options.hpp"
 #include "routing/turns.hpp"
 
 #include "indexer/road_shields_parser.hpp"
 
+#include "platform/localization.hpp"
+
 #include "geometry/mercator.hpp"
 
 #include "base/assert.hpp"
 
+#include <optional>
 #include <string>
 
 namespace routing_jni
@@ -220,6 +225,33 @@ jobjectArray CreateTransitStepInfoArray(JNIEnv * env, std::vector<TransitStepInf
   });
 }
 
+// Null if there is no incident ahead. The lanes are summarized and localized as on the place page.
+jobject ToJavaIncidentAhead(JNIEnv * env, std::optional<routing::IncidentAhead> const & incident)
+{
+  if (!incident)
+    return nullptr;
+
+  using namespace jni;
+  static jclass const klass = GetGlobalClassRef(env, "app/organicmaps/sdk/routing/IncidentAhead");
+  static jclass const kindClass = GetGlobalClassRef(env, "app/organicmaps/sdk/routing/IncidentAhead$Kind");
+  // Java signature : IncidentAhead(@NonNull Kind kind, @NonNull Distance distance, @NonNull String lanes,
+  //                                boolean closesRoad)
+  static jmethodID const ctor = GetConstructorID(env, klass,
+                                                 "(Lapp/organicmaps/sdk/routing/IncidentAhead$Kind;"
+                                                 "Lapp/organicmaps/sdk/util/Distance;Ljava/lang/String;Z)V");
+
+  auto const summary = SummarizeLanes(incident->m_lanes);
+  auto const key = LaneSummaryKey(summary);
+  auto const lanes = key.empty() ? std::string() : FormatLaneSummary(summary, platform::GetLocalizedString(key));
+
+  TScopedLocalRef const kind(env, ToJavaEnum(env, kindClass, "Lapp/organicmaps/sdk/routing/IncidentAhead$Kind;",
+                                             DebugPrint(incident->m_kind).c_str()));
+  TScopedLocalRef const distance(env, ToJavaDistance(env, platform::Distance::CreateFormatted(incident->m_distanceM)));
+  TScopedLocalRef const lanesRef(env, ToJavaString(env, lanes));
+  return env->NewObject(klass, ctor, kind.get(), distance.get(), lanesRef.get(),
+                        static_cast<jboolean>(incident->m_closesRoad));
+}
+
 routing::RoutingOptions::Road ToRoutingOptionsRoad(jint option)
 {
   using routing::RoutingOptions;
@@ -255,6 +287,7 @@ jobject CreateRoutingInfo(JNIEnv * env, routing::FollowingInfo const & info, Rou
     "D"                                                        // speedLimitMps
     "Z"                                                        // speedLimitExceeded
     "Z"                                                        // shouldPlayWarningSignal
+    "Lapp/organicmaps/sdk/routing/IncidentAhead;"              // incidentAhead
     ")V"
   );
   // clang-format on
@@ -277,7 +310,8 @@ jobject CreateRoutingInfo(JNIEnv * env, routing::FollowingInfo const & info, Rou
     CreateLanesInfo(env, info.m_lanes),
     info.m_speedLimitMps,
     static_cast<jboolean>(rm.IsSpeedCamLimitExceeded()),
-    static_cast<jboolean>(rm.GetSpeedCamManager().ShouldPlayBeepSignal())
+    static_cast<jboolean>(rm.GetSpeedCamManager().ShouldPlayBeepSignal()),
+    ToJavaIncidentAhead(env, info.m_incidentAhead)
   );
   // clang-format on
   ASSERT(result, (DescribeException()));

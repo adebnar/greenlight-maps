@@ -2,6 +2,7 @@ package app.organicmaps.routing;
 
 import static app.organicmaps.sdk.util.Utils.dimen;
 
+import android.content.Context;
 import android.location.Location;
 import android.text.TextUtils;
 import android.view.View;
@@ -25,6 +26,7 @@ import app.organicmaps.sdk.Framework;
 import app.organicmaps.sdk.Router;
 import app.organicmaps.sdk.bookmarks.data.MapObject;
 import app.organicmaps.sdk.maplayer.traffic.TrafficManager;
+import app.organicmaps.sdk.routing.IncidentAhead;
 import app.organicmaps.sdk.routing.RoutingController;
 import app.organicmaps.sdk.routing.RoutingInfo;
 import app.organicmaps.sdk.util.StringUtils;
@@ -52,6 +54,7 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
 
   private final View mStreetFrame;
   private final TextView mNextStreet;
+  private final TextView mIncident;
 
   @NonNull
   private final LanesView mLanesView;
@@ -97,6 +100,7 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
 
     mStreetFrame = mTopFrame.findViewById(R.id.street_frame);
     mNextStreet = mStreetFrame.findViewById(R.id.street);
+    mIncident = mStreetFrame.findViewById(R.id.nav_incident);
 
     mLanesView = mTopFrame.findViewById(R.id.lanes);
 
@@ -213,16 +217,45 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
   private void updateStreetView(@NonNull RoutingInfo info)
   {
     boolean hasStreet = !TextUtils.isEmpty(info.nextStreet);
+    final IncidentAhead incident = info.incidentAhead;
+    final boolean hasIncident = incident != null;
     // Sic: don't use UiUtils.showIf() here because View.GONE breaks layout
     // https://github.com/organicmaps/organicmaps/issues/3732
-    UiUtils.visibleIf(hasStreet, mStreetFrame);
+    UiUtils.visibleIf(hasStreet || hasIncident, mStreetFrame);
+    UiUtils.showIf(hasStreet || !hasIncident, mNextStreet);
     if (!TextUtils.isEmpty(info.nextStreet))
       mNextStreet.setText(RoadShieldUtils.createStreetTextWithShields(info.nextStreet, info.nextStreetRoadShields,
                                                                       mNextStreet.getTextSize()));
+    UiUtils.showIf(hasIncident, mIncident);
+    if (hasIncident)
+      mIncident.setText(incidentAheadText(mFrame.getContext(), incident));
     int margin = dimen(mFrame.getContext(), R.dimen.nav_frame_padding);
-    if (hasStreet)
+    if (hasStreet || hasIncident)
       margin += mStreetFrame.getHeight();
     mMapButtonsViewModel.setTopButtonsMarginTop(margin);
+  }
+
+  // "Crash in 2.1 km • Right lane blocked", or "• Road closed" when it closes the road.
+  @VisibleForTesting
+  @NonNull
+  static String incidentAheadText(@NonNull Context context, @NonNull IncidentAhead incident)
+  {
+    final String what = context.getString(incidentKindRes(incident.kind));
+    final String text = context.getString(R.string.traffic_incident_ahead, what, incident.distance.toString(context));
+    final String details = incident.closesRoad ? context.getString(R.string.traffic_incident_road_closed)
+                                               : incident.lanes;
+    return details.isEmpty() ? text : text + " • " + details;
+  }
+
+  private static int incidentKindRes(@NonNull IncidentAhead.Kind kind)
+  {
+    return switch (kind)
+    {
+      case Crash -> R.string.traffic_incident_crash;
+      case Stall -> R.string.traffic_incident_stall;
+      case Roadwork -> R.string.traffic_incident_roadwork;
+      case Hazard -> R.string.traffic_incident_hazard;
+    };
   }
 
   public void show(boolean show)

@@ -43,6 +43,9 @@ public final class RoutingInfo
   // Current speed limit in meters per second.
   // If no info about speed limit then speedLimitMps < 0.
   public final double speedLimitMps;
+  // The nearest traffic incident on the route ahead, for car navigation; null if none.
+  @Nullable
+  public final IncidentAhead incidentAhead;
   private final boolean speedCamLimitExceeded;
   private final boolean shouldPlayWarningSignal;
 
@@ -52,7 +55,7 @@ public final class RoutingInfo
                       @NonNull CarDirection carTurnDirection, @NonNull CarDirection carNextTurnDirection,
                       @NonNull PedestrianDirection pedestrianDirection, int exitNum, int totalTime,
                       @Nullable LaneInfo[] lanes, double speedLimitMps, boolean speedLimitExceeded,
-                      boolean shouldPlayWarningSignal)
+                      boolean shouldPlayWarningSignal, @Nullable IncidentAhead incidentAhead)
   {
     this.distToTarget = distToTarget;
     this.distToTurn = distToTurn;
@@ -71,6 +74,7 @@ public final class RoutingInfo
     this.speedLimitMps = speedLimitMps;
     this.speedCamLimitExceeded = speedLimitExceeded;
     this.shouldPlayWarningSignal = shouldPlayWarningSignal;
+    this.incidentAhead = incidentAhead;
   }
 
   public boolean isSpeedCamLimitExceeded()

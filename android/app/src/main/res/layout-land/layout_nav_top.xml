@@ -8,10 +8,11 @@
   android:layout_height="match_parent"
   tools:background="#20FF0000"
   tools:showIn="@layout/layout_nav">
-  <FrameLayout
+  <LinearLayout
     android:id="@+id/street_frame"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:orientation="vertical"
     android:elevation="@dimen/nav_elevation"
     app:layout_constraintTop_toTopOf="parent"
     android:clickable="true"
@@ -27,7 +28,21 @@
         android:layout_gravity="center_vertical"
         android:gravity="center"
         tools:text="Sample street name.\nLong looooooooong!!!!"/>
-  </FrameLayout>
+    <!-- The nearest traffic incident on the route ahead. -->
+    <TextView
+        android:id="@+id/nav_incident"
+        android:textAppearance="@style/MwmTextAppearance.Body2.Primary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="@dimen/nav_street_left"
+        android:paddingBottom="@dimen/margin_half"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:visibility="gone"
+        tools:text="Crash in 2.1 km • Right lane blocked"
+        tools:visibility="visible"/>
+  </LinearLayout>
 
   <RelativeLayout
     android:id="@+id/nav_next_turn_container"
