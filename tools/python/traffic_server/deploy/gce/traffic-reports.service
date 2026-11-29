@@ -1,0 +1,42 @@
+# The report server on the VM traffic-reports, behind Caddy; see README.md.
+# startup.sh installs it as /etc/systemd/system/traffic-reports.service.
+[Unit]
+Description=Traffic report server (crowd reports)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=traffic
+Group=traffic
+WorkingDirectory=/opt/traffic
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# 127.0.0.1 only (not ::): Caddy on this machine is the only client. --trust-forwarded: without it
+# every phone would be one sender, Caddy's address.
+ExecStart=/usr/bin/python3 -m traffic_server reports --private-bucket greenlight-maps-traffic-private \
+  --trust-forwarded --host 127.0.0.1 --port 8081
+# The process exits 0 when its serving thread dies, so always. A restart loses all evidence (by design).
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

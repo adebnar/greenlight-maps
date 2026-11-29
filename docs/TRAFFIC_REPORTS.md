@@ -3,8 +3,9 @@
 With the user's consent, during car navigation the app tells a report server where a motorway is
 clearly slower than the map shows, and how fast traffic moves where the map shows a jam, which
 confirms or clears it. The server is built (`tools/python/traffic_server`, see
-[What the server does with a report](#what-the-server-does-with-a-report)) but not running anywhere
-yet; until it is, the report URL is empty and nothing is observed or sent. This page says what the
+[What the server does with a report](#what-the-server-does-with-a-report)) and runs as a development
+server ([Where it runs](#where-it-runs)), but no build points at it: the report URL is empty unless
+it is set by hand, and until then nothing is observed or sent. This page says what the
 app sends, when, what it never sends and what the server does with it, so that it can be checked
 against the code:
 
@@ -246,8 +247,26 @@ segments the official feed says nothing about: where the feed has a value, it st
   once per region after the server starts. A region whose index is missing or unreadable is
   unknown for 10 minutes; its reports are not used for that long.
 
-<!-- Task 6: where the server runs (the VM), what is in front of it and what that keeps. -->
-**Where it runs:** *to be written with the deployment (Project 3B, Task 6).*
+### Where it runs
+
+On one small virtual machine of Google Cloud (Compute Engine, `us-central1`, Iowa), since
+2026-11-28, at the development address `https://34-28-196-30.sslip.io/` (set it with
+`?traffic-report-server:` in a debug build; no build has it).
+[TRAFFIC_SERVER.md](TRAFFIC_SERVER.md#running-it-as-a-service-1) has the setup, and
+`tools/python/traffic_server/deploy/gce/README.md` every command that made it.
+
+- **In front:** Caddy, on the same machine, ends TLS and passes `POST /report` to the server, which
+  listens on the loopback address only. Caddy writes no access log, and its own log (start,
+  certificates) has no client address; it is kept in memory only. Caddy is the only proxy: no CDN,
+  no load balancer.
+- **What Google, as the host, can see:** the address of every request at the network level (its
+  network carries the packets to the VM; the TLS content it does not see in transit), and the VM's
+  disk and memory, which it runs. Flow logs, firewall logging and data-access audit logs are off,
+  and the VM cannot write to Google's logging. What Google keeps of its own network is its business
+  and not something this setup can check.
+- **What we keep:** nothing of a request. The evidence is in the server's memory and gone at a
+  restart; `crowd/state.json` in a private bucket has only the jams (segments and groups) and the
+  time it was made.
 
 ## Switching it on and off
 
@@ -294,7 +313,7 @@ roads traffic is matched for, which `traffic_tool` needs.
 - A car standing on the hard shoulder or parked within matching distance of the route looks like a
   jam: it can give one `G0` report. The server keeps a stretch only when three senders report it,
   which bounds this.
-- The report server is not running anywhere yet, so `TRAFFIC_REPORT_BASE_URL` is empty.
+- The report server runs only as a development server, so `TRAFFIC_REPORT_BASE_URL` is empty.
 
 ## Trying it with a local server
 

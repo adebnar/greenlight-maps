@@ -1,0 +1,61 @@
+# Caddy in front of the report server on the VM traffic-reports, see README.md.
+# startup.sh installs it as /etc/caddy/Caddyfile and sets TRAFFIC_HOST (<address with dashes>.sslip.io).
+#
+# Caddy is the only proxy in front of the server: the server takes the last entry of X-Forwarded-For,
+# which is the one Caddy writes (Caddy trusts no incoming X-Forwarded-For and replaces it).
+{
+	# No access log: there is no `log` directive in the site. The default logger is Caddy's own
+	# (start, certificates). http.log.error would hold the request of a failed proxying, with the
+	# client's address: it is left out.
+	log default {
+		output stderr
+		format console
+		level INFO
+		exclude http.log.error
+	}
+	servers {
+		# Slow clients are cut off here, not in the Python server.
+		timeouts {
+			read_header 5s
+			read_body 10s
+			write 10s
+			idle 30s
+		}
+		# No HTTP/3: the firewall opens TCP only.
+		protocols h1 h2
+	}
+}
+
+# Instead of Caddy's automatic redirect, which says "Server: Caddy". The certificate's HTTP challenge
+# is answered on port 80 all the same.
+http://{$TRAFFIC_HOST} {
+	header -Server
+	redir https://{host}{uri} 308
+}
+
+{$TRAFFIC_HOST} {
+	# Neither the software nor the proxying (Caddy adds Via) is anybody's business.
+	header {
+		-Server
+		-Via
+		defer
+	}
+
+	@report {
+		method POST
+		path /report
+	}
+	handle @report {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle {
+		respond 404
+	}
+	# A body over 1 KB (413), the server down (502): the status alone, without "Server: Caddy".
+	handle_errors {
+		header -Server
+	}
+}

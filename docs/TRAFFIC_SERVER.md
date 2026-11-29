@@ -299,8 +299,57 @@ feed's `G5` there: station S220 covers that feature, and the feed's value stands
 
 ### Running it as a service
 
-<!-- Task 6: the VM, the proxy in front (TLS, X-Forwarded-For), the unit file, the service account. -->
-*To be written with the deployment (Project 3B, Task 6).*
+Since 2026-11-28 it runs on a Compute Engine VM of the project `greenlight-maps-traffic`; the files
+and every command that was run are in
+[`tools/python/traffic_server/deploy/gce/`](../tools/python/traffic_server/deploy/gce/README.md).
+
+| Piece | Setting |
+| --- | --- |
+| Report URL (development) | `https://34-28-196-30.sslip.io/` (the app adds `report`). Only for the debug command `?traffic-report-server:`; it is **not** in `private.h`: no release build points at a development name |
+| VM | `traffic-reports`, `e2-micro` in `us-central1-a`, Debian 12 (Python 3.11), 10 GB standard disk, static address `34.28.196.30` (`traffic-reports`), network tag `traffic-reports` |
+| Firewall | `traffic-reports-web`: tcp 80 and 443 to that tag |
+| In front | Caddy from its Debian repository: certificate from Let's Encrypt for the `sslip.io` name, `POST /report` to `127.0.0.1:8081`, everything else 404, no access log, a body of at most 1 KB, header/body timeouts of 5/10 s, no `Server` or `Via` header |
+| The server | `traffic-reports.service`: `python3 -m traffic_server reports --private-bucket greenlight-maps-traffic-private --trust-forwarded` as the user `traffic`, on `127.0.0.1:8081`, `Restart=always` |
+| Service account | `traffic-reports`, no project role. On the private bucket, by IAM conditions: `roles/storage.objectViewer` for objects under `roads/` and `deploy/`, `roles/storage.objectUser` for objects under `crowd/`. It cannot list the bucket, nor read `match/` or `state/` (checked: 403) |
+| Code | `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`, fetched by the startup script at every boot |
+| Publisher | `traffic-publisher` revision `traffic-publisher-00004-89n`, image `publisher:v3`: merges `crowd/state.json` (its log line has `crowd_age` and `crowd_runs`) |
+
+Rules for running it:
+
+- `--trust-forwarded` is required behind Caddy: without it every phone is one sender.
+- Caddy must be the only proxy in front: the server takes the last entry of `X-Forwarded-For`, which
+  Caddy writes. A CDN or another proxy in front would make that entry its own address.
+- The server listens on `127.0.0.1` only, not on `::`.
+- Caddy's timeouts and body limit protect the server against slow and large clients.
+- The process exits 0 if its serving thread dies; the unit restarts it always.
+- A restart of the report server loses all evidence, by design.
+
+What is logged on the VM: the report server's journal (start, stop, failures by exception type);
+Caddy's own log at `INFO` (start, certificates) in a journal namespace kept in memory only, without
+`http.log.error`, where a failed proxying would have the client's address; TLS handshake errors
+are below that level. Neither has a phone's address or a request line. sshd logs the addresses of
+those who connect to port 22. Google: no VPC flow logs, no firewall logging, no Data Access audit
+logs, no Ops Agent, and the VM's scope does not allow it to write to Cloud Logging.
+
+What was checked on 2026-11-28, from the Mac (one address, so the threshold of three senders was
+not exercised live; the run on the Mac above covers the rule):
+
+| Request | Answer |
+| --- | --- |
+| `POST /report` with `{"r":"US_Minnesota_Minneapolis","v":261110,"f":2192,"a":0,"b":5,"d":0,"g":1,"t":<now rounded down to 300>}` | `204` |
+| `POST /report` with `{"r":"x","v":"nope"` | `400` |
+| `POST /report` with 2,000 bytes | `413` (Caddy) |
+| `GET /`, `GET /report`, `GET /healthz` | `404` |
+| `http://…/report` | `308` to `https://` |
+| report server stopped, `POST /report` | `502`, and no log line |
+
+`crowd/state.json` was rewritten within the minute (`made` 31 s old) and stayed
+`{"version":1,"made":…,"regions":{}}`: one sender is no jam. The publisher's next cycles logged
+`crowd_age=13`, `crowd_runs=0`, `ok=True`, `stale=False`, and the Minneapolis file still decoded to
+4,324 runs of the feed.
+
+Cost by the pricing pages of that day: the VM and its disk are in the Free Tier; the address is
+$0.005 an hour (about $3.65 a month) and the state's writes about $0.22 a month: about $3.87 a month.
 
 ## Not there yet
 
