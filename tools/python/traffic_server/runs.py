@@ -1,0 +1,240 @@
+"""The runs of a traffic file, whatever the publisher writes it to: the speeds of the feed, with the jams of the crowd
+merged in and the closures of the incidents cut out.
+
+Both publishers, publisher.Publisher (a directory, a process that keeps running) and cloud.run_once (a bucket, one
+cycle per call), take a sample by accept_sample() and make every file by traffic_file().
+"""
+
+import heapq
+import logging
+import statistics
+import time
+from typing import Dict, List, NamedTuple, Optional, Tuple
+
+from traffic_server import crowd, matcher
+from traffic_server import incidents_format as inf
+from traffic_server import traffic_format as tf
+
+# kSpeedGroupThresholdPercentage of libs/traffic/speed_groups.cpp: up to 8 % of the free-flow speed is G0, ...
+_THRESHOLDS = ((8, tf.G0), (16, tf.G1), (33, tf.G2), (58, tf.G3), (83, tf.G4))
+
+# The clock of the feed may be this much ahead of ours. A time stamp further in the future is a mistake,
+# and accepting it would make every sample after it look old.
+MAX_AHEAD_S = 120
+
+# The timestamp of a traffic file moves in steps of this many seconds. Within a step, traffic that
+# does not change is the same file, which is not written again and for which the web server answers
+# "not modified". The app takes traffic older than 15 minutes for none (TrafficInfo::kMaxDataAgeSec),
+# so three steps may be missed before it does.
+REFRESH_S = 300
+
+log = logging.getLogger(__name__)
+
+# (map version, region name) -> the road segments of the stations.
+Regions = Dict[Tuple[int, str], Dict[str, matcher.Station]]
+# The time stamp of the feed and the speed in mph by station.
+Sample = Tuple[int, Dict[str, float]]
+# (map version, region name) -> the jams the crowd reported there, crowd runs of crowd.parse_state().
+CrowdRuns = crowd.StateRuns
+
+
+def file_timestamp(now: float) -> int:
+    """What a traffic file made at |now| says about when it was made."""
+    return int(now // REFRESH_S) * REFRESH_S
+
+
+def speed_group(speed_mph: float, limit_mph: float) -> Optional[int]:
+    """The speed limit at the station stands for the free-flow speed."""
+    if limit_mph <= 0:
+        return None
+    percent = 100.0 * speed_mph / limit_mph
+    for threshold, group in _THRESHOLDS:
+        if percent <= threshold:
+            return group
+    return tf.G5
+
+
+class Smoother:
+    """The median speed of every station over the last samples: a single slow vehicle is not a jam."""
+
+    def __init__(self, window_s: int):
+        self._window_s = window_s
+        self._samples: Dict[int, Dict[str, float]] = {}
+
+    @property
+    def latest(self) -> Optional[int]:
+        return max(self._samples, default=None)
+
+    @property
+    def samples(self) -> Dict[int, Dict[str, float]]:
+        """What it holds, for a publisher that does not live from one cycle to the next. See cloud.py."""
+        return self._samples
+
+    def add(self, timestamp: int, speeds: Dict[str, float]) -> None:
+        self._samples[timestamp] = dict(speeds)
+        newest = max(self._samples)
+        for t in [t for t in self._samples if t < newest - self._window_s]:
+            del self._samples[t]
+
+    def speeds(self, now: int) -> Dict[str, float]:
+        by_station: Dict[str, List[float]] = {}
+        for t, sample in self._samples.items():
+            if now - self._window_s <= t <= now:
+                for station, speed in sample.items():
+                    by_station.setdefault(station, []).append(speed)
+        return {station: statistics.median(values) for station, values in by_station.items()}
+
+
+def accept_sample(smoother: Smoother, timestamp: int, speeds: Dict[str, float], now: float, clock: str) -> bool:
+    """Adds the sample to |smoother| unless it is the last one again (a server without ETag, or a new instance), older
+    than that, or more than MAX_AHEAD_S ahead of |now|, the clock of |clock|. Whether it was added."""
+    latest = smoother.latest
+    if latest is not None and timestamp == latest:
+        return False
+    if latest is not None and timestamp < latest:
+        log.warning("Sample ignored: its time stamp is %d s older than that of the last one", latest - timestamp)
+        return False
+    if timestamp > now + MAX_AHEAD_S:
+        log.warning("Sample ignored: its time stamp is %d s ahead of the clock of %s", timestamp - now, clock)
+        return False
+    smoother.add(timestamp, speeds)
+    log.info("Sample of %sZ: %d stations with a speed", time.strftime("%H:%M:%S", time.gmtime(timestamp)), len(speeds))
+    return True
+
+
+def build_runs(matching: Dict[str, matcher.Station], speeds: Dict[str, float]) -> List[tf.Run]:
+    runs = []
+    for station_id, station in matching.items():
+        if station_id not in speeds:
+            continue
+        group = speed_group(speeds[station_id], station.limit_mph)
+        if group is None:
+            continue
+        runs.extend(tf.Run(fid, first, count, reverse, group) for fid, first, count, reverse in station.runs)
+    return runs
+
+
+def _usable_crowd_run(r: tf.Run) -> bool:
+    """A jam within its feature: a crowd never closes a road, and "free" (G4 and above) is not published."""
+    return r.group < tf.G4 and r.first >= 0 and r.count >= 1 and r.first + r.count <= tf.MAX_SEGMENTS_IN_FEATURE
+
+
+def merge_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> List[tf.Run]:
+    """The runs of the feed with the jams of the crowd where the feed has no value.
+
+    Per segment and direction the value of the feed wins, whatever it is. Runs of the feed that share a segment
+    are resolved as the app reads the file of tf.encode(): in its order, by (fid, reverse, first) and stable, the
+    later run counts. A crowd run that is not _usable_crowd_run() is dropped; among crowd runs that share a segment
+    the later one counts. The result is ordered by feature, direction and segment, has no segment in two runs, and
+    joins consecutive equal segments. It works on intervals: the time is O(n log n) in the number of runs, whatever
+    their lengths. Raises ValueError for a run of the feed that tf.encode() would refuse for its segments.
+    """
+    for r in feed:
+        if r.count < 1 or r.first < 0 or r.first + r.count > tf.MAX_SEGMENTS_IN_FEATURE:
+            # As tf.encode() would: a broken matching is not left out without a word.
+            raise ValueError(f"Segments out of range: {r}")
+    usable = [r for r in crowd_runs if _usable_crowd_run(r)]
+    ordered_feed = sorted(feed, key=lambda r: (r.fid, r.reverse, r.first))
+    # (fid, reverse) -> (first, end, priority, group, crowd); every feed run outranks every crowd run.
+    by_road: Dict[Tuple[int, bool], List[Tuple[int, int, int, int, bool]]] = {}
+    for priority, r in enumerate(usable + ordered_feed):
+        by_road.setdefault((r.fid, r.reverse), []).append((r.first, r.first + r.count, priority, r.group, r.crowd))
+    merged: List[tf.Run] = []
+    for (fid, reverse), intervals in sorted(by_road.items()):
+        intervals.sort()
+        bounds = sorted({i[0] for i in intervals} | {i[1] for i in intervals})
+        active: List[Tuple[int, int, int, bool]] = []  # a heap of (-priority, end, group, crowd)
+        n = 0
+        for start, stop in zip(bounds, bounds[1:]):
+            while n < len(intervals) and intervals[n][0] <= start:
+                first, end, priority, group, crowd = intervals[n]
+                heapq.heappush(active, (-priority, end, group, crowd))
+                n += 1
+            while active and active[0][1] <= start:
+                heapq.heappop(active)
+            if not active:
+                continue
+            _, _, group, crowd = active[0]
+            last = merged[-1] if merged else None
+            if (last is not None and (last.fid, last.reverse, last.group, last.crowd) == (fid, reverse, group, crowd)
+                    and last.first + last.count == start):
+                merged[-1] = last._replace(count=stop - last.first)
+            else:
+                merged.append(tf.Run(fid, start, stop - start, reverse, group, crowd))
+    return merged
+
+
+def runs_with_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> Tuple[List[tf.Run], Optional[str]]:
+    """The runs of a file, and why the crowd runs were left out, or None.
+
+    The crowd state is not to be trusted, and the feed's traffic is never worse off for it: crowd runs that, with
+    the feed's, could exceed MAX_SEGMENTS are left out before any work, and so are crowd runs for which the merge
+    fails in any way. Without crowd runs the runs of the feed are as they were.
+    """
+    if not crowd_runs:
+        return feed, None
+    try:
+        segments = sum(r.count for r in feed) + sum(r.count for r in crowd_runs if _usable_crowd_run(r))
+        if segments > tf.MAX_SEGMENTS:
+            return feed, f"crowd runs left out: with them more than {tf.MAX_SEGMENTS} segments"
+        return merge_crowd(feed, crowd_runs), None
+    except Exception as e:
+        # A feed run that tf.encode() refuses is refused there, as without the crowd.
+        return feed, f"crowd runs left out: {type(e).__name__}"
+
+
+def with_closures(runs: List[tf.Run], entries: List[inf.Entry]) -> List[tf.Run]:
+    """|runs| with a one-segment TEMP_BLOCK run for every entry that closes its segment, which wins over the value
+    of the feed and of the crowd there: the runs that had the segment no longer have it."""
+    closed = sorted({(e.segment[0], bool(e.segment[2]), e.segment[1]) for e in entries
+                     if e.closes and e.segment is not None})
+    if not closed:
+        return runs
+    by_road: Dict[Tuple[int, bool], List[int]] = {}
+    for fid, reverse, index in closed:
+        by_road.setdefault((fid, reverse), []).append(index)
+    result = []
+    for r in runs:
+        cut = [i for i in by_road.get((r.fid, r.reverse), ()) if r.first <= i < r.first + r.count]
+        start = r.first
+        for i in cut:
+            if i > start:
+                result.append(r._replace(first=start, count=i - start))
+            start = i + 1
+        if start < r.first + r.count:
+            result.append(r._replace(first=start, count=r.first + r.count - start))
+    result.extend(tf.Run(fid, index, 1, reverse, tf.TEMP_BLOCK) for fid, reverse, index in closed)
+    return result
+
+
+def closed_runs(runs: List[tf.Run], entries: List[inf.Entry], name: str) -> Tuple[List[tf.Run], Optional[str]]:
+    """with_closures(), or |runs| as they are and the type of the exception if it fails: a region's traffic is
+    written whatever happens to its closures."""
+    try:
+        return with_closures(runs, entries), None
+    except Exception as e:
+        log.warning("%s: no closures: %s", name, type(e).__name__)
+        return runs, type(e).__name__
+
+
+class TrafficFile(NamedTuple):
+    runs: List[tf.Run]
+    data: bytes
+    # Why the crowd runs were left out, or None: not a failure, the file has the feed's traffic.
+    crowd_problem: Optional[str]
+    # The type of the exception of the closures, or None.
+    closure_problem: Optional[str]
+
+
+def traffic_file(matching: Dict[str, matcher.Station], speeds: Dict[str, float], crowd_runs: List[tf.Run],
+                 entries: Optional[List[inf.Entry]], timestamp: int, name: str) -> TrafficFile:
+    """The traffic file of a region, named |name| in the log: the runs of |speeds| on |matching|, with |crowd_runs|
+    merged in (runs_with_crowd()) and, with the incidents |entries|, the closures (closed_runs()). Raises what
+    build_runs() and tf.encode() raise: a failure of the region."""
+    runs, crowd_problem = runs_with_crowd(build_runs(matching, speeds), crowd_runs)
+    if crowd_problem:
+        log.warning("%s: %s", name, crowd_problem)
+    closure_problem = None
+    if entries is not None:
+        runs, closure_problem = closed_runs(runs, entries, name)
+    return TrafficFile(runs, tf.encode(runs, timestamp), crowd_problem, closure_problem)

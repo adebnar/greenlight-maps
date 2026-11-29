@@ -237,7 +237,7 @@ it does not remove the files.
 The report server ([Crowd reports](#crowd-reports)) has its own: `deploy/gcp/crowd-states-metric.json`
 (`traffic_crowd_states`) counts the publisher's cycles whose log line has a non-null `crowd_age`,
 that is that found a usable `crowd/state.json` (filter `jsonPayload.crowd_age>=-60`: a usable state
-may be up to `CROWD_MAX_FUTURE_S`, 60 s, ahead, with a negative age), and `deploy/gcp/crowd-alert-policy.json` opens an
+may be up to `crowd.MAX_STATE_FUTURE_S`, 60 s, ahead, with a negative age), and `deploy/gcp/crowd-alert-policy.json` opens an
 incident when there was none for ten minutes: the report server is down or cannot write the state.
 The publisher's own alert does not see this, since a cycle without a crowd state is still `ok`.
 Both were created through the REST API on 2026-11-28 (`gcloud alpha` and `beta` were not installed;
@@ -314,7 +314,7 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   40 m: a piece joined to the nearest one through a chain of shared ends, each nearest to the incident
   at its end, is not a second road; a road beside the incident is nearest at a point within it. The
   traffic file gets a one-segment `TempBlock` run there, which wins
-  over the feed's and the crowd's value (`publisher.with_closures`). Nothing else of an incident
+  over the feed's and the crowd's value (`runs.with_closures`). Nothing else of an incident
   changes the traffic. A closure is that one segment, between two points of the feature: tens to a
   few hundred metres, whatever the length of the real closure, which the feed does not give. It makes a
   route leave the road at the last exit before the segment, but a route that joins the road after the
@@ -324,8 +324,8 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
 - **Failures**: the incidents are optional and never change the traffic files otherwise. Whatever fails
   (the feed cannot be read or parsed within 5 s, its time is more than 15 minutes old or more than two
   minutes ahead, the placing, the encoding) gives dated incidents files without incidents and no
-  closures, and the cycle goes on (`publisher.incident_files`, the one place that catches it). Except
-  one missed read: both publishers keep the last feed they read in memory (`publisher.HeldFeed`, in
+  closures, and the cycle goes on (`incidents.publish`, the one place that catches it). Except
+  one missed read: both publishers keep the last feed they read in memory (`incidents.HeldFeed`, in
   `Publisher` and `cloud.Memory`), and when the feed cannot be read or parsed they use that one, while
   its own time is 300 s old at most by the cycle's clock (`incidents.HOLD_S`). So one failed read
   neither drops every incident for a minute nor opens a closed road and closes it again, which would
@@ -337,7 +337,7 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   in, a server that is silent or sends a byte at a time costs the cycle about 5 s at most
   (`TimeoutError`; the connection and each read of the headers wait at most 2 s). It may be at
   most 1 MiB, 4 MiB unpacked. Closures that fail leave the region's traffic as without them
-  (`publisher.closed_runs`). An incidents file that cannot be written is logged and is not a failed
+  (`runs.closed_runs`). An incidents file that cannot be written is logged and is not a failed
   file: `ok` and the heartbeat are as without incidents. Nothing of the incidents path logs more than
   the type of an exception, without a traceback: the text could carry the feed's. The log line of
   `serve` has `incidents` (the number published, `null` after a failure), `incidents_error` (the

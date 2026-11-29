@@ -94,7 +94,7 @@ class ServerTest(unittest.TestCase):
     def jams(self):
         store = storage.MemoryStore()
         report_server.write_state(self.aggregator, store, T0, self.server.lock)
-        return json.loads(store.objects[report_server.STATE_NAME])["regions"]
+        return json.loads(store.objects[crowd.STATE_NAME])["regions"]
 
 
 class ReportTest(ServerTest):
@@ -469,9 +469,9 @@ class StateTest(unittest.TestCase):
         aggregator = crowd.Aggregator(lambda v, r: None)
         store = storage.MemoryStore()
         report_server.write_state(aggregator, store, T0, threading.Lock())
-        self.assertEqual(store.objects[report_server.STATE_NAME], b'{"version":1,"made":%d,"regions":{}}' % T0)
-        self.assertEqual(store.metadata[report_server.STATE_NAME], ("application/json", "no-store"))
-        self.assertEqual((report_server.STATE_NAME, report_server.STATE_INTERVAL_S), ("crowd/state.json", 60))
+        self.assertEqual(store.objects[crowd.STATE_NAME], b'{"version":1,"made":%d,"regions":{}}' % T0)
+        self.assertEqual(store.metadata[crowd.STATE_NAME], ("application/json", "no-store"))
+        self.assertEqual((crowd.STATE_NAME, report_server.STATE_INTERVAL_S), ("crowd/state.json", 60))
 
     def test_failed_write_does_not_raise(self):
         aggregator = crowd.Aggregator(lambda v, r: None)
@@ -511,7 +511,7 @@ class StateTest(unittest.TestCase):
     def test_run_writes_and_stops(self):
         store = storage.MemoryStore()
         server = self.run_server(store, 3)
-        self.assertGreaterEqual(store.writes.count(report_server.STATE_NAME), 3)
+        self.assertGreaterEqual(store.writes.count(crowd.STATE_NAME), 3)
         self.assertEqual(server.socket.fileno(), -1)  # closed
 
     def test_run_goes_on_after_failed_writes(self):

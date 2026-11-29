@@ -17,7 +17,7 @@ import urllib.request
 from unittest import mock
 
 from traffic_server import __main__ as main
-from traffic_server import incident_roads, matcher, mndot, roads_index, storage
+from traffic_server import incident_roads, matcher, mndot, publisher, roads_index, storage
 from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
@@ -222,9 +222,9 @@ class IncidentsReaderTest(unittest.TestCase):
         self.assertLessEqual(main.INCIDENTS_DEADLINE_S + main.INCIDENTS_SOCKET_TIMEOUT_S, 7)
         self.assertLessEqual(response.reads, main.INCIDENTS_DEADLINE_S + 1)
         # As the publishers see it.
-        from traffic_server import publisher
+        from traffic_server import incidents
         with self.assertLogs("traffic_server", "WARNING"):
-            got = publisher.incident_files(read, lambda keys, now: ({}, None), [(1, "R")], 1795806010)
+            got = incidents.publish(read, lambda keys, now: ({}, None), [(1, "R")], 1795806010)
         self.assertEqual(got.error, "TimeoutError")
 
     def test_a_large_feed_is_refused(self):
@@ -317,7 +317,7 @@ class PublishCommandTest(unittest.TestCase):
 
     def test_crowd_state_is_read_every_cycle(self):
         crowd_state = os.path.join(os.path.dirname(self.out), "state.json")
-        read = main.crowd_reader(crowd_state)
+        read = publisher.crowd_reader(crowd_state)
         now = time.time()
         self.assertEqual(read(now), {})
         with open(crowd_state, "w") as f:

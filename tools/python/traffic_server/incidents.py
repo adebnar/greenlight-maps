@@ -1,4 +1,5 @@
-"""Places the incidents of the feed on the roads of a map file, and tells which close their road.
+"""Places the incidents of the feed on the roads of a map file, tells which close their road, and makes the incidents
+files of a publishing cycle (publish()).
 
 The rule, in the order it is applied (docs/TRAFFIC_SERVER.md, "Incidents"):
 
@@ -26,9 +27,9 @@ The rule, in the order it is applied (docs/TRAFFIC_SERVER.md, "Incidents"):
 
 import logging
 import math
-from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
-from traffic_server import incident_roads, matcher, mndot
+from traffic_server import incident_roads, matcher, mndot, runs
 from traffic_server import incidents_format as inf
 from traffic_server.incident_roads import Key, Roads
 
@@ -38,12 +39,11 @@ MAX_CLOSING_ANGLE_DEG = 60.0
 MAX_POINT_DIST_M = 2000.0
 TIE_M = 5.0
 SAME_PLACE_M = 1.0
-# The feed is written every 30 s; one older than this is of a feed that stopped. One further ahead of our clock is a
-# mistake (publisher.MAX_AHEAD_S).
+# The feed is written every 30 s; one older than this is of a feed that stopped. One further ahead of our clock than
+# runs.MAX_AHEAD_S is a mistake, as with the speeds.
 MAX_FEED_AGE_S = 900
-MAX_FEED_AHEAD_S = 120
 # A read of the feed that fails is made up for by the last one that did not, while that is this old at most: one
-# missed read neither removes the incidents for a cycle nor opens a closed road. publisher.HeldFeed.
+# missed read neither removes the incidents for a cycle nor opens a closed road. HeldFeed.
 HOLD_S = 300
 HEADINGS = {"NB": 0.0, "EB": 90.0, "SB": 180.0, "WB": 270.0}
 MAINLINE = "Mainline"
@@ -97,10 +97,10 @@ class StaleFeed(ValueError):
 
 
 def check_feed_time(feed_time: int, now: float) -> None:
-    """StaleFeed for a feed more than MAX_FEED_AGE_S old or more than MAX_FEED_AHEAD_S ahead of |now|."""
+    """StaleFeed for a feed more than MAX_FEED_AGE_S old or more than runs.MAX_AHEAD_S ahead of |now|."""
     if now - feed_time > MAX_FEED_AGE_S:
         raise StaleFeed(f"The incidents are {int(now - feed_time)} s old")
-    if feed_time - now > MAX_FEED_AHEAD_S:
+    if feed_time - now > runs.MAX_AHEAD_S:
         raise StaleFeed(f"The incidents are {int(feed_time - now)} s ahead of the clock")
 
 
@@ -345,7 +345,8 @@ def entries(feed: List[mndot.Incident], roads: Dict[str, Roads]) -> Dict[str, Li
 
 def for_regions(feed: List[mndot.Incident], roads: Dict[Key, Roads], keys: Iterable[Key]) -> Dict[Key, List[inf.Entry]]:
     """entries() for every (map version, region) of |keys|, each map version apart. A region without roads has no
-    incidents. Of more than MAX_FEED in the feed and inf.MAX_ENTRIES in a region, the most recently reported are kept."""
+    incidents. Of more than MAX_FEED in the feed and inf.MAX_ENTRIES in a region, the most recently reported are
+    kept."""
     keys = list(keys)
     if len(feed) > MAX_FEED:
         log.warning("%d incidents in the feed, the %d most recent are placed", len(feed), MAX_FEED)
@@ -362,3 +363,85 @@ def for_regions(feed: List[mndot.Incident], roads: Dict[Key, Roads], keys: Itera
                 found = [found[i] for i in kept]
             result[(version, region)] = found
     return result
+
+
+# A publishing cycle -------------------------------------------------------------------------------------------------
+
+# The time of the incidents feed and its incidents: mndot.parse_incidents() of what was read. Raises if it cannot.
+Feed = Callable[[], Tuple[int, List[mndot.Incident]]]
+# The roads incidents are placed on, of the regions asked for at a time, and what is wrong with them, if anything:
+# incident_roads.Cache.get.
+RoadsOf = Callable[[List[Key], float], Tuple[Dict[Key, Roads], Optional[str]]]
+# (map version, region name) -> the incidents of the region and its file.
+Files = Dict[Key, Tuple[List[inf.Entry], bytes]]
+
+
+class Published(NamedTuple):
+    files: Files
+    # Incidents published, in all regions; None if the feed or anything after it failed.
+    count: Optional[int]
+    # The type of the exception, None without one; with a feed held over, that of the read and any problem of the
+    # roads, joined by "; ".
+    error: Optional[str]
+    # Incidents published with a segment.
+    placed: int
+    closing: int
+    # The age of the feed used instead of one that could not be read, seconds; None if none was.
+    held_s: Optional[int] = None
+
+
+class HeldFeed:
+    """The last incidents feed that was read, of a publisher: (its time, its incidents), or None."""
+
+    def __init__(self) -> None:
+        self.feed: Optional[Tuple[int, List[mndot.Incident]]] = None
+
+
+def empty_files(keys: Iterable[Key], now: float) -> Files:
+    """Files without incidents for |keys|, dated as the traffic files."""
+    empty = inf.encode([], runs.file_timestamp(now))
+    return {key: ([], empty) for key in keys}
+
+
+def publish(read: Feed, roads_of: RoadsOf, keys: Iterable[Key], now: float,
+            held: Optional[HeldFeed] = None) -> Published:
+    """The incidents files of the regions |keys| at |now|, dated as the traffic files.
+
+    Incidents are optional, and nothing of them may hurt the traffic: whatever fails (the feed cannot be read or
+    parsed, its time is more than MAX_FEED_AGE_S old, the roads, the placing, the encoding) gives files without
+    incidents, which say so in the summary. Never raises. With |held|, a feed that cannot be read or parsed is made up
+    for by the last one that could, while its own time is HOLD_S old at most; the summary tells the error and the age
+    of what was used.
+    """
+    keys = list(keys)
+    timestamp = runs.file_timestamp(now)
+    # Before the try: what its except gives cannot fail.
+    empty = empty_files(keys, now)
+    read_error: Optional[str] = None
+    held_s: Optional[int] = None
+    try:
+        try:
+            feed_time, feed = read()
+        except Exception as e:
+            last = None if held is None else held.feed
+            if last is None or not 0 <= now - last[0] <= HOLD_S:
+                raise
+            feed_time, feed = last
+            read_error, held_s = type(e).__name__, int(now - feed_time)
+            log.warning("No incidents read: %s; those of the feed of %d s ago are used", read_error, held_s)
+        check_feed_time(feed_time, now)
+        if held is not None:
+            held.feed = (feed_time, feed)
+        roads, problem = roads_of(keys, now)
+        by_region = for_regions(feed, roads, keys)
+        files = {key: (by_region[key], inf.encode(by_region[key], timestamp)) for key in keys}
+        published = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries}
+        placed = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries
+                  if e.segment is not None}
+        closing = sum(e.closes for entries, _ in files.values() for e in entries)
+        return Published(files, len(published), "; ".join(filter(None, (read_error, problem))) or None, len(placed),
+                         closing, held_s)
+    except Exception as e:
+        # The type only, and no traceback: the text may have what the feed sent in it.
+        log.warning("No incidents: %s", type(e).__name__)
+        return Published(empty, None, type(e).__name__, 0, 0)

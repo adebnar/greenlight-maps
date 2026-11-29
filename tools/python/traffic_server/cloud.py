@@ -18,24 +18,14 @@ import hashlib
 import json
 import logging
 import math
-import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from traffic_server import crowd, incident_roads, matcher, publisher, report_server
-from traffic_server import traffic_format as tf
+from traffic_server import crowd, incident_roads, incidents, matcher, publisher, runs
 from traffic_server.storage import Store
 
 MATCH_PREFIX = "match/"
 STATE_NAME = "state/samples.json"
 STATE_VERSION = 1
-
-# The jams of the crowd: the report server writes them once a minute. A state older than this is of a server that
-# stopped, and one further ahead of our clock than CROWD_MAX_FUTURE_S is a mistake.
-CROWD_STATE_NAME = report_server.STATE_NAME
-CROWD_MAX_AGE_S = 300
-CROWD_MAX_FUTURE_S = 60
-# Far more than the report server writes; a larger object is not read into a parser.
-CROWD_MAX_BYTES = 1 << 20
 
 # A warm instance asks for the match files this often: a new one needs no new deployment.
 REGIONS_TTL_S = 600
@@ -54,7 +44,7 @@ class Memory:
     """What an instance knows from its last call. Nothing here is needed: a new instance starts without."""
 
     def __init__(self) -> None:
-        self.regions: publisher.Regions = {}
+        self.regions: runs.Regions = {}
         # The match files that could not be read, as texts for the summary.
         self.region_errors: List[str] = []
         # When the regions were last read, all of them; None to read them at the next call.
@@ -65,7 +55,7 @@ class Memory:
         # The roads incidents are placed on, read from the private store the first time they are needed.
         self.incident_roads: Optional[incident_roads.Cache] = None
         # The last incidents feed that was read, for a read that fails.
-        self.incidents_feed = publisher.HeldFeed()
+        self.incidents_feed = incidents.HeldFeed()
 
 
 _MEMORY = Memory()
@@ -100,7 +90,7 @@ def _region_of(name: str) -> Optional[Tuple[int, str]]:
 
 def _read_regions(memory: Memory, store: Store) -> None:
     """Like publisher.load_regions(), but a file that cannot be read does not stop the others."""
-    regions: publisher.Regions = {}
+    regions: runs.Regions = {}
     errors: List[str] = []
     for name in sorted(store.list(MATCH_PREFIX)):
         key = _region_of(name)
@@ -125,7 +115,7 @@ def _read_regions(memory: Memory, store: Store) -> None:
     log.info("%d regions: %s", len(regions), ", ".join(f"{v}/{r}" for v, r in regions))
 
 
-def _regions(memory: Memory, store: Store, now: float) -> publisher.Regions:
+def _regions(memory: Memory, store: Store, now: float) -> runs.Regions:
     if memory.regions_at is None or not 0 <= now - memory.regions_at < REGIONS_TTL_S:
         try:
             _read_regions(memory, store)
@@ -163,7 +153,7 @@ def _parse_state(data: bytes, now: float) -> State:
         state.hashes[name] = digest
 
     # Never written by a cycle, see _accept(). With such a sample every one of the feed would be too old.
-    ahead = [t for t in state.samples if t > now + publisher.MAX_AHEAD_S]
+    ahead = [t for t in state.samples if t > now + runs.MAX_AHEAD_S]
     if ahead:
         log.warning("State: %d samples ahead of the clock dropped", len(ahead))
         for t in ahead:
@@ -198,111 +188,67 @@ def save_state(store: Store, state: State) -> None:
     store.write(STATE_NAME, data.encode(), "application/json", "no-store")
 
 
-def crowd_runs(data: Optional[bytes], now: float) -> Tuple[Optional[int], publisher.CrowdRuns]:
-    """The age in seconds and the runs of a crowd state |data| at |now|; (None, {}) for no state, or one that
-    cannot be used: too large, not a state, too old, or too far ahead of the clock. Shared by the cloud and the
-    local publisher. Never raises: the state is not to be trusted, and the feed is published without it.
-    """
-    if data is None:
-        return None, {}
+def load_crowd(store: Store, now: float) -> Tuple[Optional[int], runs.CrowdRuns]:
+    """crowd.usable_runs() of crowd.STATE_NAME. Nothing of it is a failure of the cycle: the feed is published
+    without."""
     try:
-        if len(data) > CROWD_MAX_BYTES:
-            log.warning("The crowd state has more than %d bytes: no crowd jams", CROWD_MAX_BYTES)
-            return None, {}
-        made, runs = crowd.parse_state(data)
-        # In integers: parse_state() bounds |made|, but a float of a large one would not be exact.
-        age = int(now) - made
-        if age > CROWD_MAX_AGE_S:
-            log.warning("The crowd state is %d s old: no crowd jams", age)
-            return None, {}
-        if age < -CROWD_MAX_FUTURE_S:
-            log.warning("The crowd state is %d s ahead of the clock: no crowd jams", -age)
-            return None, {}
-        return age, runs
-    except ValueError as e:
-        log.warning("Cannot use the crowd state: %s", _short(e))
+        data = store.read(crowd.STATE_NAME)
     except Exception as e:
-        log.error("Cannot use the crowd state: %s", type(e).__name__, exc_info=True)
-    return None, {}
-
-
-def load_crowd(store: Store, now: float) -> Tuple[Optional[int], publisher.CrowdRuns]:
-    """crowd_runs() of CROWD_STATE_NAME. Nothing of it is a failure of the cycle: the feed is published without."""
-    try:
-        data = store.read(CROWD_STATE_NAME)
-    except Exception as e:
-        log.warning("Cannot read %s: %s", CROWD_STATE_NAME, _short(e))
+        log.warning("Cannot read %s: %s", crowd.STATE_NAME, _short(e))
         return None, {}
     if data is None:
-        log.info("No %s: no crowd jams", CROWD_STATE_NAME)
-    return crowd_runs(data, now)
-
-
-def _accept(smoother: publisher.Smoother, timestamp: int, speeds: Dict[str, float], now: float) -> bool:
-    """The rules of Publisher._accept()."""
-    latest = smoother.latest
-    if latest is not None and timestamp == latest:
-        # The same sample again: the feed has nothing new, or this instance is new and has no ETag.
-        return False
-    if latest is not None and timestamp < latest:
-        log.warning("Sample ignored: its time stamp is %d s older than that of the last one", latest - timestamp)
-        return False
-    if timestamp > now + publisher.MAX_AHEAD_S:
-        log.warning("Sample ignored: its time stamp is %d s ahead of the clock of the server", timestamp - now)
-        return False
-    smoother.add(timestamp, speeds)
-    log.info("Sample of %sZ: %d stations with a speed", time.strftime("%H:%M:%S", time.gmtime(timestamp)), len(speeds))
-    return True
+        log.info("No %s: no crowd jams", crowd.STATE_NAME)
+    return crowd.usable_runs(data, now)
 
 
 def _write_files(
-    regions: publisher.Regions,
+    regions: runs.Regions,
     speeds: Dict[str, float],
     store: Store,
     hashes: Dict[str, str],
     errors: List[str],
     now: float,
-    crowd_jams: Optional[publisher.CrowdRuns] = None,
-    incident_files: Optional[publisher.IncidentFiles] = None,
+    crowd_jams: Optional[runs.CrowdRuns] = None,
+    incident_files: Optional[incidents.Files] = None,
 ) -> Tuple[Dict[str, str], int, int, int, Optional[str]]:
-    """Writes the files that are not what |hashes| says, with |crowd_jams| merged in and the closures and incidents
-    files of |incident_files|. Returns the hashes of what the store has now, the numbers of traffic files that changed
-    and that failed, the number of crowd runs in the files, and the type of the first error of an incidents file.
+    """Writes the files of runs.traffic_file() that are not what |hashes| says, with |crowd_jams| and the closures
+    and incidents files of |incident_files|. Returns the hashes of what the store has now, the numbers of traffic
+    files that changed and that failed, the number of crowd runs in the files, and the type of the first error of an
+    incidents file.
     """
     written: Dict[str, str] = {}
     changed = failed = merged = 0
     incidents_error: Optional[str] = None
     # In steps: traffic that does not change is written again once per step, not once per cycle.
-    timestamp = publisher.file_timestamp(now)
+    timestamp = runs.file_timestamp(now)
+
+    def put(name: str, data: bytes) -> bool:
+        """Writes |data| unless the store has it; whether it wrote. Without a hash until it is written: after a
+        failure nobody knows what the store has."""
+        digest = hashlib.sha256(data).hexdigest()
+        wrote = hashes.get(name) != digest
+        if wrote:
+            store.write(name, data, TRAFFIC_CONTENT_TYPE, TRAFFIC_CACHE_CONTROL)
+        written[name] = digest
+        return wrote
+
     for (version, region), matching in regions.items():
         name = f"{version}/{region}{publisher.TRAFFIC_SUFFIX}"
         # A region that cannot be written must not keep the others from being written.
         try:
-            feed = publisher.build_runs(matching, speeds)
-            runs, problem = publisher.runs_with_crowd(feed, (crowd_jams or {}).get((version, region), []))
-            if problem:
-                # Not a failure: the file has the feed's traffic.
-                log.warning("%s: %s", name, problem)
-                errors.append(f"{name}: {problem}")
             incident = None if incident_files is None else incident_files.get((version, region))
-            if incident is not None:
-                runs, problem = publisher.closed_runs(runs, incident[0], name)
-                incidents_error = incidents_error or problem
-            data = tf.encode(runs, timestamp)
-            digest = hashlib.sha256(data).hexdigest()
-            if hashes.get(name) != digest:
-                # Without a hash until it is written: after a failure nobody knows what the store has.
-                store.write(name, data, TRAFFIC_CONTENT_TYPE, TRAFFIC_CACHE_CONTROL)
-                changed += 1
-            written[name] = digest
-            merged += sum(r.crowd for r in runs)
+            traffic = runs.traffic_file(matching, speeds, (crowd_jams or {}).get((version, region), []),
+                                        None if incident is None else incident[0], timestamp, name)
+            if traffic.crowd_problem:
+                # Not a failure: the file has the feed's traffic.
+                errors.append(f"{name}: {traffic.crowd_problem}")
+            incidents_error = incidents_error or traffic.closure_problem
+            changed += put(name, traffic.data)
+            merged += sum(r.crowd for r in traffic.runs)
             if incident is not None:
                 incidents_name = f"{version}/{region}{publisher.INCIDENTS_SUFFIX}"
                 try:
-                    incidents_digest = hashlib.sha256(incident[1]).hexdigest()
-                    if hashes.get(incidents_name) != incidents_digest:
-                        store.write(incidents_name, incident[1], TRAFFIC_CONTENT_TYPE, TRAFFIC_CACHE_CONTROL)
-                    written[incidents_name] = incidents_digest
+                    put(incidents_name, incident[1])
                 except OSError as e:
                     # Not a failure of the traffic.
                     log.warning("Cannot publish %s: %s", incidents_name, type(e).__name__)
@@ -318,19 +264,19 @@ def _write_files(
 def run_once(
     public_store: Store,
     private_store: Store,
-    read_feed: Callable[[], Optional[publisher.Sample]],
+    read_feed: Callable[[], Optional[runs.Sample]],
     now: float,
     window_s: int = 90,
     max_age_s: int = 300,
     memory: Optional[Memory] = None,
-    read_incidents: Optional[publisher.IncidentsFeed] = None,
+    read_incidents: Optional[incidents.Feed] = None,
 ) -> dict:
     """One cycle of the publisher: reads the feed, writes the traffic files that changed, saves the state.
 
     |read_feed| returns a sample, or None if the feed has nothing new, or raises. |now| is the time of
     the server, which here is trusted: with no process that lives from one sample to the next there is
-    no monotonic clock to go by. The crowd jams of CROWD_STATE_NAME are merged in, also when the feed is
-    stale. With |read_incidents| it writes the incidents files too, see publisher.incident_files(): the roads are
+    no monotonic clock to go by. The crowd jams of crowd.STATE_NAME are merged in, also when the feed is
+    stale. With |read_incidents| it writes the incidents files too, see incidents.publish(): the roads are
     those of incident_roads.name() in the private store. Returns a summary for the log; "ok" is false if a traffic
     file, the state or a match file failed, never for the crowd state or the incidents. Raises if there are no
     regions to publish for, because the store cannot be read.
@@ -341,7 +287,7 @@ def run_once(
     ok = not errors
 
     state = load_state(private_store, now)
-    smoother = publisher.Smoother(window_s)
+    smoother = runs.Smoother(window_s)
     for t in sorted(state.samples):
         smoother.add(t, state.samples[t])
 
@@ -349,7 +295,7 @@ def run_once(
     try:
         sample = read_feed()
         if sample is not None:
-            accepted = _accept(smoother, sample[0], sample[1], now)
+            accepted = runs.accept_sample(smoother, sample[0], sample[1], now, "the server")
     except (OSError, ValueError) as e:
         # The last samples stay in use until they are too old.
         log.warning("No new sample: %s", e)
@@ -369,13 +315,12 @@ def run_once(
     speeds = {} if stale or latest is None else smoother.speeds(latest)
 
     crowd_age, crowd_jams = load_crowd(private_store, now)
-    found: Optional[publisher.Incidents] = None
+    found: Optional[incidents.Published] = None
     if read_incidents is not None:
         if memory.incident_roads is None:
             memory.incident_roads = incident_roads.Cache(
                 lambda key: private_store.read(incident_roads.name(*key)), REGIONS_TTL_S)
-        found = publisher.incident_files(read_incidents, memory.incident_roads.get, regions, now,
-                                         memory.incidents_feed)
+        found = incidents.publish(read_incidents, memory.incident_roads.get, regions, now, memory.incidents_feed)
     hashes = {} if memory.state_lost else state.hashes
     state.hashes, changed, failed, merged, incidents_error = _write_files(
         regions, speeds, public_store, hashes, errors, now, crowd_jams, None if found is None else found.files)

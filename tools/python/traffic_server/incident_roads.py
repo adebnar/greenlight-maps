@@ -47,6 +47,8 @@ log = logging.getLogger(__name__)
 Key = Tuple[int, str]
 # What Cache.get() tells of a region without an object.
 MISSING = "MissingIncidentRoads"
+# How often Cache reads an object again: the interval of the match files of the serverless publisher.
+TTL_S = 600
 
 
 def name(version: int, region: str) -> str:
@@ -220,7 +222,7 @@ class Cache:
     one that is gone drops them. Both are tried again after |ttl_s| and are told by get() until they are right.
     """
 
-    def __init__(self, read: Callable[[Key], Optional[bytes]], ttl_s: float):
+    def __init__(self, read: Callable[[Key], Optional[bytes]], ttl_s: float = TTL_S):
         self._read = read
         self._ttl_s = ttl_s
         self._roads: Dict[Key, Roads] = {}

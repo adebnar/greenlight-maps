@@ -19,6 +19,7 @@ are the newest until enough new senders arrive.
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -45,7 +46,15 @@ MAX_SENDERS = 50_000  # rate-limit entries
 MAX_REPORT_SEGMENTS = 512  # a phone's stretch is at most 2 km of one road; longer reports are not used
 MAX_SENDER_EVIDENCE = 2000  # live evidence entries of one sender; its new entries are dropped when it has them
 
+# The jams, written by the report server once a minute (report_server.write_state) and read by the publishers.
+STATE_NAME = "crowd/state.json"
 STATE_VERSION = 1
+# A state older than this is of a server that stopped, and one further ahead of the publisher's clock than
+# MAX_STATE_FUTURE_S is a mistake.
+MAX_STATE_AGE_S = 300
+MAX_STATE_FUTURE_S = 60
+# Far more than the report server writes; a larger state is not read into a parser.
+MAX_STATE_BYTES = 1 << 20
 _DAY_S = 86400
 _SALT_BYTES = 16
 _HASH_BYTES = 16
@@ -55,6 +64,12 @@ _MAX_FID = (1 << 32) - 1
 _MAX_MADE = 1 << 40  # seconds; far beyond any clock, and small enough for any arithmetic
 _MAX_ERROR_TEXT = 200
 _TOTALS = ("taken", "used", "limited", "unknown", "unused")
+
+log = logging.getLogger(__name__)
+
+
+# (map version, region) -> the crowd runs of a state.
+StateRuns = Dict[Tuple[int, str], List[traffic_format.Run]]
 
 
 class Report(NamedTuple):
@@ -267,7 +282,7 @@ def _rows(segments: List[Tuple[int, bool, int, int]]) -> List[List[int]]:
     return rows
 
 
-def parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_format.Run]]]:
+def parse_state(data: bytes) -> Tuple[int, StateRuns]:
     """The time and the crowd runs of a state; ValueError on anything else, also on more segments than
     traffic_format.MAX_SEGMENTS in all. The text of the error is at most _MAX_ERROR_TEXT characters: it goes to
     the publisher's log, and a state can have a megabyte in one row."""
@@ -277,7 +292,7 @@ def parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_fo
         raise ValueError(str(e)[:_MAX_ERROR_TEXT]) from None
 
 
-def _parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_format.Run]]]:
+def _parse_state(data: bytes) -> Tuple[int, StateRuns]:
     try:
         doc = json.loads(data)
     except (ValueError, RecursionError) as e:
@@ -286,7 +301,7 @@ def _parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_f
             or doc["version"] != STATE_VERSION or not _is_int(doc["made"], 0, _MAX_MADE)
             or type(doc["regions"]) is not dict):
         raise ValueError("Not a crowd state of version 1")
-    result: Dict[Tuple[int, str], List[traffic_format.Run]] = {}
+    result: StateRuns = {}
     # The publisher merges the runs into traffic files: together not more than one file can have.
     segments = 0
     for name, rows in doc["regions"].items():
@@ -309,3 +324,32 @@ def _parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_f
             runs.append(traffic_format.Run(fid, first, count, reverse == 1, group, True))
         result[(int(version), region)] = runs
     return doc["made"], result
+
+
+def usable_runs(data: Optional[bytes], now: float) -> Tuple[Optional[int], StateRuns]:
+    """The age in seconds and the runs of a state |data| at |now|, for a publisher; (None, {}) for no state, or one
+    that cannot be used: larger than MAX_STATE_BYTES, not a state, older than MAX_STATE_AGE_S, or more than
+    MAX_STATE_FUTURE_S ahead of the clock. Never raises: the state is not to be trusted, and the feed is published
+    without it.
+    """
+    if data is None:
+        return None, {}
+    try:
+        if len(data) > MAX_STATE_BYTES:
+            log.warning("The crowd state has more than %d bytes: no crowd jams", MAX_STATE_BYTES)
+            return None, {}
+        made, runs = parse_state(data)
+        # In integers: parse_state() bounds |made|, but a float of a large one would not be exact.
+        age = int(now) - made
+        if age > MAX_STATE_AGE_S:
+            log.warning("The crowd state is %d s old: no crowd jams", age)
+            return None, {}
+        if age < -MAX_STATE_FUTURE_S:
+            log.warning("The crowd state is %d s ahead of the clock: no crowd jams", -age)
+            return None, {}
+        return age, runs
+    except ValueError as e:
+        log.warning("Cannot use the crowd state: %s", f"{type(e).__name__}: {e}"[:_MAX_ERROR_TEXT])
+    except Exception as e:
+        log.error("Cannot use the crowd state: %s", type(e).__name__, exc_info=True)
+    return None, {}

@@ -2,7 +2,7 @@
 
 POST /report with one report as the body; the answer is a status and nothing else: 204 for anything that parsed,
 used or not, 400 for what did not, 429 over the rate limit. GET /healthz is the health check. Once a minute the jams
-of the evidence go to the bucket as STATE_NAME, also when there are none: the state is the sign of life.
+of the evidence go to the bucket as crowd.STATE_NAME, also when there are none: the state is the sign of life.
 
 Privacy is the point. The address of a sender is used for the hash of crowd.Aggregator and for nothing else: nothing
 of a request (address, header, path, body) is logged, printed or answered, and the stdlib server's own messages,
@@ -26,7 +26,6 @@ from traffic_server import crowd, roads_index
 from traffic_server.roads_index import RoadIndex
 from traffic_server.storage import Store
 
-STATE_NAME = "crowd/state.json"
 STATE_INTERVAL_S = 60
 # The totals line: long, so that on a quiet night a line does not time a single report.
 TOTALS_INTERVAL_S = 3600
@@ -285,14 +284,14 @@ def make_server(host: str, port: int, aggregator: crowd.Aggregator, clock: Calla
 
 
 def write_state(aggregator: crowd.Aggregator, store: Store, now: float, lock: threading.Lock) -> None:
-    """Writes the jams of |aggregator| as STATE_NAME. A failure is logged, not raised."""
+    """Writes the jams of |aggregator| as crowd.STATE_NAME. A failure is logged, not raised."""
     try:
         with lock:
             state = aggregator.state(now)
         data = json.dumps(state, separators=(",", ":")).encode("utf-8")
-        store.write(STATE_NAME, data, "application/json", "no-store")
+        store.write(crowd.STATE_NAME, data, "application/json", "no-store")
     except OSError as e:
-        # The store's text, of the fixed STATE_NAME and its answer; nothing of a request is in it.
+        # The store's text, of the fixed crowd.STATE_NAME and its answer; nothing of a request is in it.
         log.warning("The state was not written: %s: %s", type(e).__name__, e)
         return
     except Exception as e:

@@ -7,6 +7,7 @@ import zlib
 from unittest import mock
 
 from traffic_server import incident_roads, incidents, matcher, mndot, publisher
+from traffic_server import runs as traffic_runs
 from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
@@ -14,23 +15,23 @@ from traffic_server import traffic_format as tf
 class SpeedGroupTest(unittest.TestCase):
     def test_thresholds_are_those_of_the_app(self):
         # libs/traffic/speed_groups.cpp: 8, 16, 33, 58 and 83 percent of the free-flow speed.
-        self.assertEqual(publisher.speed_group(4.8, 60), tf.G0)
-        self.assertEqual(publisher.speed_group(5, 60), tf.G1)
-        self.assertEqual(publisher.speed_group(9.6, 60), tf.G1)
-        self.assertEqual(publisher.speed_group(19, 60), tf.G2)
-        self.assertEqual(publisher.speed_group(30, 60), tf.G3)
-        self.assertEqual(publisher.speed_group(45, 60), tf.G4)
-        self.assertEqual(publisher.speed_group(50, 60), tf.G5)
-        self.assertEqual(publisher.speed_group(80, 60), tf.G5)
-        self.assertEqual(publisher.speed_group(0, 60), tf.G0)
+        self.assertEqual(traffic_runs.speed_group(4.8, 60), tf.G0)
+        self.assertEqual(traffic_runs.speed_group(5, 60), tf.G1)
+        self.assertEqual(traffic_runs.speed_group(9.6, 60), tf.G1)
+        self.assertEqual(traffic_runs.speed_group(19, 60), tf.G2)
+        self.assertEqual(traffic_runs.speed_group(30, 60), tf.G3)
+        self.assertEqual(traffic_runs.speed_group(45, 60), tf.G4)
+        self.assertEqual(traffic_runs.speed_group(50, 60), tf.G5)
+        self.assertEqual(traffic_runs.speed_group(80, 60), tf.G5)
+        self.assertEqual(traffic_runs.speed_group(0, 60), tf.G0)
 
     def test_no_group_without_a_limit(self):
-        self.assertIsNone(publisher.speed_group(30, 0))
+        self.assertIsNone(traffic_runs.speed_group(30, 0))
 
 
 class SmootherTest(unittest.TestCase):
     def test_median_of_recent_samples(self):
-        s = publisher.Smoother(window_s=90)
+        s = traffic_runs.Smoother(window_s=90)
         s.add(1000, {"A": 60.0, "B": 20.0})
         s.add(1030, {"A": 10.0})
         s.add(1060, {"A": 58.0})
@@ -41,7 +42,7 @@ class SmootherTest(unittest.TestCase):
         self.assertEqual(s.speeds(1200), {})
 
     def test_same_sample_twice_counts_once(self):
-        s = publisher.Smoother(window_s=90)
+        s = traffic_runs.Smoother(window_s=90)
         s.add(1000, {"A": 60.0})
         s.add(1000, {"A": 60.0})
         s.add(1030, {"A": 10.0})
@@ -71,59 +72,59 @@ def crowd(fid, first, count, group, reverse=False):
 class MergeCrowdTest(unittest.TestCase):
     def test_crowd_only(self):
         runs = [crowd(7, 0, 3, tf.G1), crowd(5, 2, 2, tf.G2, True)]
-        self.assertEqual(publisher.merge_crowd([], runs), [crowd(5, 2, 2, tf.G2, True), crowd(7, 0, 3, tf.G1)])
+        self.assertEqual(traffic_runs.merge_crowd([], runs), [crowd(5, 2, 2, tf.G2, True), crowd(7, 0, 3, tf.G1)])
 
     def test_feed_only(self):
         feed = [tf.Run(9, 0, 2, False, tf.G5), tf.Run(3, 4, 1, True, tf.G2)]
-        self.assertEqual(publisher.merge_crowd(feed, []), sorted(feed))
+        self.assertEqual(traffic_runs.merge_crowd(feed, []), sorted(feed))
 
     def test_the_feed_wins_segment_by_segment(self):
-        merged = publisher.merge_crowd([tf.Run(10, 3, 3, False, tf.G2)], [crowd(10, 0, 10, tf.G1)])
+        merged = traffic_runs.merge_crowd([tf.Run(10, 3, 3, False, tf.G2)], [crowd(10, 0, 10, tf.G1)])
         self.assertEqual(merged, [crowd(10, 0, 3, tf.G1), tf.Run(10, 3, 3, False, tf.G2), crowd(10, 6, 4, tf.G1)])
 
     def test_the_feed_wins_also_when_it_is_free(self):
         # A crowd jam never overrides a value of the official feed, not even "free".
-        merged = publisher.merge_crowd([tf.Run(10, 0, 4, False, tf.G5)], [crowd(10, 2, 4, tf.G0)])
+        merged = traffic_runs.merge_crowd([tf.Run(10, 0, 4, False, tf.G5)], [crowd(10, 2, 4, tf.G0)])
         self.assertEqual(merged, [tf.Run(10, 0, 4, False, tf.G5), crowd(10, 4, 2, tf.G0)])
 
     def test_a_closure_of_the_feed_stays(self):
-        merged = publisher.merge_crowd([tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)], [crowd(10, 0, 3, tf.G2)])
+        merged = traffic_runs.merge_crowd([tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)], [crowd(10, 0, 3, tf.G2)])
         closed = tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)
         self.assertEqual(merged, [crowd(10, 0, 1, tf.G2), closed, crowd(10, 2, 1, tf.G2)])
 
     def test_directions_are_independent(self):
-        merged = publisher.merge_crowd([tf.Run(10, 0, 2, False, tf.G3)], [crowd(10, 0, 2, tf.G1, True)])
+        merged = traffic_runs.merge_crowd([tf.Run(10, 0, 2, False, tf.G3)], [crowd(10, 0, 2, tf.G1, True)])
         self.assertEqual(merged, [tf.Run(10, 0, 2, False, tf.G3), crowd(10, 0, 2, tf.G1, True)])
 
     def test_overlapping_feed_runs_keep_their_meaning_and_no_longer_overlap(self):
         # In the file a segment in two runs has the value of the later one.
         feed = [tf.Run(10, 0, 4, False, tf.G5), tf.Run(10, 2, 4, False, tf.G2), tf.Run(10, 6, 1, False, tf.G2)]
-        merged = publisher.merge_crowd(feed, [crowd(10, 0, 9, tf.G1)])
+        merged = traffic_runs.merge_crowd(feed, [crowd(10, 0, 9, tf.G1)])
         self.assertEqual(
             merged, [tf.Run(10, 0, 2, False, tf.G5), tf.Run(10, 2, 5, False, tf.G2), crowd(10, 7, 2, tf.G1)]
         )
 
     def test_consecutive_equal_segments_are_joined(self):
-        merged = publisher.merge_crowd([], [crowd(10, 0, 2, tf.G1), crowd(10, 2, 3, tf.G1), crowd(10, 5, 1, tf.G2)])
+        merged = traffic_runs.merge_crowd([], [crowd(10, 0, 2, tf.G1), crowd(10, 2, 3, tf.G1), crowd(10, 5, 1, tf.G2)])
         self.assertEqual(merged, [crowd(10, 0, 5, tf.G1), crowd(10, 5, 1, tf.G2)])
         # Not a crowd run with a feed run of the same group.
-        merged = publisher.merge_crowd([tf.Run(10, 0, 2, False, tf.G1)], [crowd(10, 2, 2, tf.G1)])
+        merged = traffic_runs.merge_crowd([tf.Run(10, 0, 2, False, tf.G1)], [crowd(10, 2, 2, tf.G1)])
         self.assertEqual(merged, [tf.Run(10, 0, 2, False, tf.G1), crowd(10, 2, 2, tf.G1)])
 
     def test_crowd_runs_that_are_not_jams_are_ignored(self):
         # A crowd run never closes a road, and "free" is not published.
         runs = [crowd(10, 0, 2, tf.G4), crowd(11, 0, 2, tf.G5), crowd(12, 0, 2, tf.TEMP_BLOCK), crowd(13, 0, 1, tf.G3)]
-        self.assertEqual(publisher.merge_crowd([], runs), [crowd(13, 0, 1, tf.G3)])
+        self.assertEqual(traffic_runs.merge_crowd([], runs), [crowd(13, 0, 1, tf.G3)])
 
     def test_crowd_run_beyond_the_feature_is_dropped(self):
         too_long = crowd(10, tf.MAX_SEGMENTS_IN_FEATURE - 1, 2, tf.G1)
         last = crowd(11, tf.MAX_SEGMENTS_IN_FEATURE - 1, 1, tf.G1)
-        self.assertEqual(publisher.merge_crowd([], [too_long, last]), [last])
+        self.assertEqual(traffic_runs.merge_crowd([], [too_long, last]), [last])
 
     def test_no_segment_in_two_runs_and_the_file_round_trips(self):
         feed = [tf.Run(10, 3, 3, False, tf.G2), tf.Run(10, 4, 4, False, tf.G0), tf.Run(12, 0, 1, True, tf.TEMP_BLOCK)]
         runs = [crowd(10, 0, 10, tf.G1), crowd(10, 8, 4, tf.G3), crowd(12, 0, 5, tf.G2, True), crowd(13, 1, 1, tf.G0)]
-        merged = publisher.merge_crowd(feed, runs)
+        merged = traffic_runs.merge_crowd(feed, runs)
         seen = set()
         for r in merged:
             for segment in range(r.first, r.first + r.count):
@@ -147,7 +148,7 @@ class MergeCrowdTest(unittest.TestCase):
         # encode() sorts by (fid, reverse, first), and in the file the later run counts: G2 on 2..3, not G5.
         feed = [tf.Run(10, 2, 4, False, tf.G2), tf.Run(10, 0, 4, False, tf.G5)]
         alone = segment_values(tf.decode(tf.encode(feed)))
-        merged = publisher.merge_crowd(feed, [crowd(20, 0, 2, tf.G1)])
+        merged = traffic_runs.merge_crowd(feed, [crowd(20, 0, 2, tf.G1)])
         with_crowd = segment_values(tf.decode(tf.encode(merged)))
         self.assertEqual({k: v for k, v in with_crowd.items() if k[0] == 10}, alone)
         self.assertEqual(alone[(10, False, 2)], tf.G2)
@@ -155,7 +156,7 @@ class MergeCrowdTest(unittest.TestCase):
     def test_merge_is_deterministic(self):
         feed = [tf.Run(10, 3, 3, False, tf.G2)]
         runs = [crowd(11, 0, 2, tf.G1), crowd(10, 0, 10, tf.G1)]
-        self.assertEqual(publisher.merge_crowd(feed, runs), publisher.merge_crowd(feed, list(reversed(runs))))
+        self.assertEqual(traffic_runs.merge_crowd(feed, runs), traffic_runs.merge_crowd(feed, list(reversed(runs))))
 
 
 class WriteFilesCrowdTest(unittest.TestCase):
@@ -172,22 +173,22 @@ class WriteFilesCrowdTest(unittest.TestCase):
     def test_crowd_runs_are_left_out_rather_than_exceed_the_limit_of_the_app(self):
         feed = [tf.Run(10, 0, 3, False, tf.G2)]
         with mock.patch.object(tf, "MAX_SEGMENTS", 4):
-            runs, problem = publisher.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
+            runs, problem = traffic_runs.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
             self.assertEqual(runs, feed)
             self.assertIn("4 segments", problem)
             one = crowd(11, 0, 1, tf.G1)
-            self.assertEqual(publisher.runs_with_crowd(feed, [one]), (feed + [one], None))
+            self.assertEqual(traffic_runs.runs_with_crowd(feed, [one]), (feed + [one], None))
             # Crowd runs that are not used do not count.
-            self.assertEqual(publisher.runs_with_crowd(feed, [crowd(11, 0, 1, tf.G1), crowd(12, 0, 9, tf.G5)])[1], None)
+            self.assertEqual(traffic_runs.runs_with_crowd(feed, [crowd(11, 0, 1, tf.G1), crowd(12, 0, 9, tf.G5)])[1], None)
         # Without crowd runs the runs of the feed are as they were.
-        self.assertEqual(publisher.runs_with_crowd(feed, []), (feed, None))
+        self.assertEqual(traffic_runs.runs_with_crowd(feed, []), (feed, None))
 
     def test_the_bound_comes_before_the_work(self):
         # 100 runs of a whole feature each: refused without expanding a single segment.
         runs = [crowd(i, 0, tf.MAX_SEGMENTS_IN_FEATURE, tf.G1) for i in range(100)]
         started = time.monotonic()
-        with mock.patch.object(publisher, "merge_crowd", side_effect=AssertionError("merged")):
-            result, problem = publisher.runs_with_crowd([tf.Run(1, 0, 1, False, tf.G2)], runs)
+        with mock.patch.object(traffic_runs, "merge_crowd", side_effect=AssertionError("merged")):
+            result, problem = traffic_runs.runs_with_crowd([tf.Run(1, 0, 1, False, tf.G2)], runs)
         self.assertEqual(result, [tf.Run(1, 0, 1, False, tf.G2)])
         self.assertIsNotNone(problem)
         self.assertLess(time.monotonic() - started, 0.5)
@@ -197,15 +198,15 @@ class WriteFilesCrowdTest(unittest.TestCase):
         runs = [crowd(i, 0, tf.MAX_SEGMENTS_IN_FEATURE, tf.G1) for i in range(29)]
         runs += [crowd(99, i % 1000, 1 + i % 7, tf.G2) for i in range(20000)]
         started = time.monotonic()
-        result, problem = publisher.runs_with_crowd([tf.Run(5, 100, 10, False, tf.G3)], runs)
+        result, problem = traffic_runs.runs_with_crowd([tf.Run(5, 100, 10, False, tf.G3)], runs)
         self.assertIsNone(problem)
         self.assertLess(time.monotonic() - started, 2.0)
         self.assertIn(tf.Run(5, 100, 10, False, tf.G3), result)
 
     def test_a_crowd_that_breaks_the_merge_leaves_the_feed_alone(self):
         feed = [tf.Run(10, 0, 3, False, tf.G2)]
-        with mock.patch.object(publisher, "merge_crowd", side_effect=TypeError("bug")):
-            runs, problem = publisher.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
+        with mock.patch.object(traffic_runs, "merge_crowd", side_effect=TypeError("bug")):
+            runs, problem = traffic_runs.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
         self.assertEqual(runs, feed)
         self.assertIn("TypeError", problem)
 
@@ -216,7 +217,7 @@ def closing(fid, index, direction=0, closes=True):
 class WithClosuresTest(unittest.TestCase):
     def test_a_closure_is_one_segment_that_wins_over_feed_and_crowd(self):
         runs = [tf.Run(10, 0, 10, False, tf.G2), tf.Run(10, 0, 10, True, tf.G5), crowd(11, 3, 2, tf.G1)]
-        got = publisher.with_closures(runs, [closing(10, 4), closing(11, 4), closing(12, 0, 1),
+        got = traffic_runs.with_closures(runs, [closing(10, 4), closing(11, 4), closing(12, 0, 1),
                                              closing(10, 7, closes=False)])
         self.assertEqual(sorted(got), sorted([
             tf.Run(10, 0, 4, False, tf.G2), tf.Run(10, 4, 1, False, tf.TEMP_BLOCK), tf.Run(10, 5, 5, False, tf.G2),
@@ -230,11 +231,11 @@ class WithClosuresTest(unittest.TestCase):
 
     def test_without_closures_the_runs_are_as_they_were(self):
         runs = [tf.Run(10, 0, 10, False, tf.G2)]
-        self.assertIs(publisher.with_closures(runs, []), runs)
-        self.assertIs(publisher.with_closures(runs, [closing(10, 1, closes=False)]), runs)
+        self.assertIs(traffic_runs.with_closures(runs, []), runs)
+        self.assertIs(traffic_runs.with_closures(runs, [closing(10, 1, closes=False)]), runs)
 
     def test_the_same_closure_twice_is_one_run(self):
-        self.assertEqual(publisher.with_closures([], [closing(5, 1), closing(5, 1)]), [tf.Run(5, 1, 1, False,
+        self.assertEqual(traffic_runs.with_closures([], [closing(5, 1), closing(5, 1)]), [tf.Run(5, 1, 1, False,
                                                                                               tf.TEMP_BLOCK)])
 
 
@@ -255,8 +256,8 @@ INCIDENT_ROADS = incident_roads.parse(incident_roads.build([matcher.Road(
 class IncidentFilesTest(unittest.TestCase):
     def files(self, read, roads=None, keys=((261110, "R"), (261110, "Empty")), now=T_INC, held=None):
         roads = {(261110, "R"): INCIDENT_ROADS} if roads is None else roads
-        return publisher.incident_files(read, lambda ks, t: ({k: roads[k] for k in ks if k in roads}, None), list(keys),
-                                        now, held)
+        return incidents.publish(read, lambda ks, t: ({k: roads[k] for k in ks if k in roads}, None), list(keys),
+                                 now, held)
 
     def test_entries_and_dated_files_per_region(self):
         # Placed; a point 300 m from the road; nowhere, 3 km from every road.
@@ -266,12 +267,12 @@ class IncidentFilesTest(unittest.TestCase):
         entries, data = got.files[(261110, "R")]
         self.assertEqual([e.segment for e in entries], [(10, 1, 0), None])
         made, decoded = inf.decode(data)
-        self.assertEqual((made, [(e.segment, e.closes) for e in decoded]), (publisher.file_timestamp(T_INC),
+        self.assertEqual((made, [(e.segment, e.closes) for e in decoded]), (traffic_runs.file_timestamp(T_INC),
                                                                             [((10, 1, 0), True), (None, False)]))
-        self.assertEqual(got.files[(261110, "Empty")], ([], inf.encode([], publisher.file_timestamp(T_INC))))
+        self.assertEqual(got.files[(261110, "Empty")], ([], inf.encode([], traffic_runs.file_timestamp(T_INC))))
 
     def test_any_failure_gives_dated_files_without_incidents(self):
-        empty = inf.encode([], publisher.file_timestamp(T_INC))
+        empty = inf.encode([], traffic_runs.file_timestamp(T_INC))
 
         def raises(e):
             def read():
@@ -287,11 +288,11 @@ class IncidentFilesTest(unittest.TestCase):
             (lambda: (T_INC, [feed_incident(reported=-5)]), None, "ValueError"),
             (lambda: (T_INC, [feed_incident()]), "raise", "RuntimeError"),
         ):
-            with self.subTest(error), self.assertLogs(publisher.log, "WARNING"):
+            with self.subTest(error), self.assertLogs(incidents.log, "WARNING"):
                 if roads_of == "raise":
                     def broken(keys, now):
                         raise RuntimeError("bug")
-                    got = publisher.incident_files(read, broken, [(261110, "R")], T_INC)
+                    got = incidents.publish(read, broken, [(261110, "R")], T_INC)
                 else:
                     got = self.files(read)
                 self.assertEqual((got.count, got.error, got.placed, got.closing), (None, error, 0, 0))
@@ -300,23 +301,23 @@ class IncidentFilesTest(unittest.TestCase):
                     self.assertEqual((entries, data), ([], empty))
 
     def test_a_problem_with_the_roads_is_told(self):
-        got = publisher.incident_files(lambda: (T_INC, [feed_incident()]),
-                                       lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, "MissingIncidentRoads"),
-                                       [(261110, "R"), (261110, "Other")], T_INC)
+        got = incidents.publish(lambda: (T_INC, [feed_incident()]),
+                                lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, "MissingIncidentRoads"),
+                                [(261110, "R"), (261110, "Other")], T_INC)
         self.assertEqual((got.count, got.placed, got.error), (1, 1, "MissingIncidentRoads"))
 
     def test_a_failure_anywhere_is_caught_and_logged_by_its_type_only(self):
         for target in ("for_regions", "check_feed_time"):
-            with self.subTest(target), mock.patch.object(publisher.incidents, target,
+            with self.subTest(target), mock.patch.object(incidents, target,
                                                          side_effect=KeyError("text of the feed")):
                 with self.assertLogs("traffic_server", "WARNING") as logged:
                     got = self.files(lambda: (T_INC, [feed_incident()]))
                 self.assertEqual((got.count, got.error), (None, "KeyError"))
                 self.assertNotIn("text of the feed", "\n".join(logged.output))
-                self.assertEqual(got.files[(261110, "R")], ([], inf.encode([], publisher.file_timestamp(T_INC))))
+                self.assertEqual(got.files[(261110, "R")], ([], inf.encode([], traffic_runs.file_timestamp(T_INC))))
 
     def test_a_missed_read_is_held_over_while_the_feed_is_300_s_old_at_most(self):
-        held = publisher.HeldFeed()
+        held = incidents.HeldFeed()
         feed = [feed_incident("a"), feed_incident("b", north_m=300)]
         good = self.files(lambda: (T_INC - 30, feed), held=held)
 
@@ -328,7 +329,7 @@ class IncidentFilesTest(unittest.TestCase):
 
         for read, now, error in ((down, T_INC + 60, "OSError"), (not_xml, T_INC + 120, "ValueError"),
                                  (down, T_INC - 30 + 300, "OSError")):
-            with self.subTest(now), self.assertLogs(publisher.log, "WARNING"):
+            with self.subTest(now), self.assertLogs(incidents.log, "WARNING"):
                 got = self.files(read, held=held, now=now)
                 self.assertEqual((got.count, got.error, got.placed, got.closing, got.held_s),
                                  (2, error, 1, 1, now - (T_INC - 30)))
@@ -336,35 +337,35 @@ class IncidentFilesTest(unittest.TestCase):
                     self.assertEqual(got.files[key][0], good.files[key][0])
                     made, entries = inf.decode(got.files[key][1])
                     self.assertEqual((made, entries),
-                                     (publisher.file_timestamp(now), inf.decode(good.files[key][1])[1]))
-        empty = ([], inf.encode([], publisher.file_timestamp(T_INC - 30 + 301)))
-        with self.assertLogs(publisher.log, "WARNING"):
+                                     (traffic_runs.file_timestamp(now), inf.decode(good.files[key][1])[1]))
+        empty = ([], inf.encode([], traffic_runs.file_timestamp(T_INC - 30 + 301)))
+        with self.assertLogs(incidents.log, "WARNING"):
             got = self.files(down, held=held, now=T_INC - 30 + 301)
         self.assertEqual((got.count, got.error, got.held_s, got.files[(261110, "R")]), (None, "OSError", None, empty))
         # A problem with the roads as well: both are told.
-        with self.assertLogs(publisher.log, "WARNING"):
-            got = publisher.incident_files(
+        with self.assertLogs(incidents.log, "WARNING"):
+            got = incidents.publish(
                 down, lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, "MissingIncidentRoads"),
                 [(261110, "R"), (261110, "Other")], T_INC, held)
         self.assertEqual((got.count, got.error, got.held_s), (2, "OSError; MissingIncidentRoads", 30))
         # Without a feed read before, as in a new instance: nothing.
-        with self.assertLogs(publisher.log, "WARNING"):
-            got = self.files(down, held=publisher.HeldFeed())
+        with self.assertLogs(incidents.log, "WARNING"):
+            got = self.files(down, held=incidents.HeldFeed())
         self.assertEqual((got.count, got.error, got.held_s), (None, "OSError", None))
         # A feed that is read but too old fails, and is not made up for.
-        held = publisher.HeldFeed()
+        held = incidents.HeldFeed()
         self.files(lambda: (T_INC - 30, feed), held=held)
-        with self.assertLogs(publisher.log, "WARNING"):
+        with self.assertLogs(incidents.log, "WARNING"):
             got = self.files(lambda: (T_INC - 901, feed), held=held)
         self.assertEqual((got.count, got.error, got.held_s), (None, "StaleFeed", None))
         # Nor a failure after the read.
-        with mock.patch.object(publisher.incidents, "for_regions", side_effect=KeyError("bug")), \
-                self.assertLogs(publisher.log, "WARNING"):
+        with mock.patch.object(incidents, "for_regions", side_effect=KeyError("bug")), \
+                self.assertLogs(incidents.log, "WARNING"):
             got = self.files(down, held=held)
         self.assertEqual((got.count, got.error, got.held_s), (None, "KeyError", None))
         # Without a HeldFeed, nothing is held.
         self.files(lambda: (T_INC - 30, feed))
-        with self.assertLogs(publisher.log, "WARNING"):
+        with self.assertLogs(incidents.log, "WARNING"):
             self.assertIsNone(self.files(down).count)
 
     def test_a_feed_with_more_than_1000_incidents_publishes_1000(self):
@@ -378,8 +379,8 @@ class IncidentFilesTest(unittest.TestCase):
 class WriteFilesIncidentsTest(unittest.TestCase):
     def test_incidents_files_beside_the_traffic_files_and_closures_in_them(self):
         regions = {(261110, "R"): {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}}
-        got = publisher.incident_files(lambda: (T_INC, [feed_incident()]),
-                                       lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
+        got = incidents.publish(lambda: (T_INC, [feed_incident()]),
+                                lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
         with tempfile.TemporaryDirectory() as out:
             self.assertEqual(publisher.write_files(regions, {"S1": 20.0}, out, T_INC, None, got.files), (1, 0))
             with open(os.path.join(out, "261110", "R.traffic"), "rb") as f:
@@ -391,12 +392,12 @@ class WriteFilesIncidentsTest(unittest.TestCase):
 
     def test_closures_that_fail_leave_the_traffic_as_without(self):
         regions = {(261110, "R"): {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}}
-        got = publisher.incident_files(lambda: (T_INC, [feed_incident()]),
-                                       lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
+        got = incidents.publish(lambda: (T_INC, [feed_incident()]),
+                                lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
         with tempfile.TemporaryDirectory() as without, tempfile.TemporaryDirectory() as out:
             publisher.write_files(regions, {"S1": 20.0}, without, T_INC)
-            with mock.patch.object(publisher, "with_closures", side_effect=RuntimeError("bug")), \
-                    self.assertLogs(publisher.log, "WARNING") as logged:
+            with mock.patch.object(traffic_runs, "with_closures", side_effect=RuntimeError("bug")), \
+                    self.assertLogs(traffic_runs.log, "WARNING") as logged:
                 self.assertEqual(publisher.write_files(regions, {"S1": 20.0}, out, T_INC, None, got.files), (1, 0))
             self.assertIn("RuntimeError", logged.output[0])
             with open(os.path.join(without, "261110", "R.traffic"), "rb") as a, \
@@ -415,7 +416,7 @@ class WriteFilesIncidentsTest(unittest.TestCase):
 
 class PublisherTest(unittest.TestCase):
     def test_runs(self):
-        runs = publisher.build_runs(MATCHING, {"S1": 20.0, "S3": 50.0, "S9": 1.0})
+        runs = traffic_runs.build_runs(MATCHING, {"S1": 20.0, "S3": 50.0, "S9": 1.0})
         self.assertEqual(
             sorted(runs),
             [
@@ -427,7 +428,7 @@ class PublisherTest(unittest.TestCase):
     def test_publish_writes_a_file_per_region(self):
         with tempfile.TemporaryDirectory() as out:
             regions = {(261110, "US_Minnesota_Minneapolis"): MATCHING, (261110, "US_Minnesota_North"): {}}
-            publisher.publish(regions, {"S2": 59.0}, out)
+            publisher.write_files(regions, {"S2": 59.0}, out)[0]
             path = os.path.join(out, "261110", "US_Minnesota_Minneapolis.traffic")
             with open(path, "rb") as f:
                 self.assertEqual(tf.decode(f.read()), [tf.Run(10, 2, 4, False, tf.G5)])
@@ -442,18 +443,18 @@ class PublisherTest(unittest.TestCase):
     def test_unchanged_file_is_not_rewritten(self):
         with tempfile.TemporaryDirectory() as out:
             regions = {(261110, "R"): MATCHING}
-            self.assertEqual(publisher.publish(regions, {"S2": 59.0}, out), 1)
+            self.assertEqual(publisher.write_files(regions, {"S2": 59.0}, out)[0], 1)
             path = os.path.join(out, "261110", "R.traffic")
             os.utime(path, (1, 1))
-            self.assertEqual(publisher.publish(regions, {"S2": 58.0}, out), 0)
+            self.assertEqual(publisher.write_files(regions, {"S2": 58.0}, out)[0], 0)
             self.assertEqual(os.stat(path).st_mtime, 1)
-            self.assertEqual(publisher.publish(regions, {"S2": 20.0}, out), 1)
+            self.assertEqual(publisher.write_files(regions, {"S2": 20.0}, out)[0], 1)
 
     def test_file_says_when_it_was_made(self):
         # In steps of REFRESH_S, so that traffic that does not change is the same file for a while.
-        self.assertEqual(publisher.REFRESH_S, 300)
-        self.assertEqual(publisher.file_timestamp(1795806270.9), 1795806000)
-        self.assertEqual(publisher.file_timestamp(1795806300), 1795806300)
+        self.assertEqual(traffic_runs.REFRESH_S, 300)
+        self.assertEqual(traffic_runs.file_timestamp(1795806270.9), 1795806000)
+        self.assertEqual(traffic_runs.file_timestamp(1795806300), 1795806300)
         with tempfile.TemporaryDirectory() as out:
             regions = {(261110, "R"): MATCHING}
             path = os.path.join(out, "261110", "R.traffic")
@@ -493,7 +494,7 @@ class PublisherTest(unittest.TestCase):
             unencodable = {"S1": matcher.Station(60.0, [(10, 0, 0, False)])}
             regions = {(100, "A"): MATCHING, (200, "B"): unencodable, (200, "C"): MATCHING, (300, "D"): MATCHING}
             with self.assertLogs("traffic_server", "ERROR") as logs:
-                self.assertEqual(publisher.publish(regions, {"S1": 20.0}, out), 2)
+                self.assertEqual(publisher.write_files(regions, {"S1": 20.0}, out)[0], 2)
             self.assertEqual(len(logs.records), 2)
             self.assertEqual(sorted(os.listdir(os.path.join(out, "200"))), ["C.traffic"])
             self.assertEqual(os.listdir(os.path.join(out, "300")), ["D.traffic"])
@@ -692,7 +693,7 @@ class LoopTest(unittest.TestCase):
                 with open(os.path.join(self.out, "261110", "R.traffic"), "rb") as f:
                     self.assertEqual(f.read(), without)
                 for region in ("R", "Empty"):
-                    self.assertEqual(self.incidents_file(region), (publisher.file_timestamp(self.wall), []))
+                    self.assertEqual(self.incidents_file(region), (traffic_runs.file_timestamp(self.wall), []))
                 self.assertTrue(os.path.exists(os.path.join(self.out, ".heartbeat")))
 
     def test_a_missed_read_of_the_incidents_is_held_over_for_5_minutes(self):
@@ -710,7 +711,7 @@ class LoopTest(unittest.TestCase):
         self.assertEqual([e.closes for e in before], [True])
         down.append(True)
         self.cycle((self.T0 + 30, {"S1": 20.0}))
-        self.assertEqual(self.incidents_file(), (publisher.file_timestamp(self.wall), before))
+        self.assertEqual(self.incidents_file(), (traffic_runs.file_timestamp(self.wall), before))
         self.assertIn(tf.TEMP_BLOCK, self.published())
         # Down for 6 minutes: nothing.
         while self.wall - feed_time <= incidents.HOLD_S:

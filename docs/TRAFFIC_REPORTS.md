@@ -269,9 +269,9 @@ objects (its IAM policy, read 2026-11-28): the project's owners and editors (`le
 default service account, which has the project role Editor. A soft-deleted version is read by
 restoring it, which needs more than reading; which of these roles may restore was not checked.
 
-The publisher reads it (`cloud.crowd_runs`): a state larger than 1 MiB, older than 5 minutes or more
+The publisher reads it (`crowd.usable_runs`): a state larger than 1 MiB, older than 5 minutes or more
 than a minute ahead of its clock is not used, so a stopped report server takes its jams with it five
-minutes after its last state, plus up to one publishing cycle. `publisher.merge_crowd` puts the jams into the
+minutes after its last state, plus up to one publishing cycle. `runs.merge_crowd` puts the jams into the
 traffic files with the crowd flag (see [TRAFFIC.md](TRAFFIC.md#the-file-regiontraffic)), only on
 segments the official feed says nothing about: where the feed has a value, it stands.
 
