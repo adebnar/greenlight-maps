@@ -40,9 +40,10 @@ public:
   static uint8_t const kLatestValuesVersion;
   // No map has more road segments than this; anything above it is not traffic keys.
   static size_t constexpr kMaxKeysCount = size_t{1} << 25;
-  // Traffic values for more road segments than this are not accepted: every segment with
-  // traffic takes memory in the coloring, and real traffic covers a small share of the roads.
-  static size_t constexpr kMaxSegmentsCount = size_t{1} << 20;
+  // Traffic values for more road segments than this are not accepted: every segment with traffic takes memory in the
+  // coloring (96 bytes, see ColoringMemorySize()). Real traffic covers a small share of the roads (Minneapolis: 22,678
+  // segments); all of its traffic roads in both directions are 218,589.
+  static size_t constexpr kMaxSegmentsCount = size_t{1} << 18;
   // Traffic made longer ago than this is not shown: the server has stopped making it.
   // A server renews the timestamp of traffic that does not change every few minutes.
   static uint64_t constexpr kMaxDataAgeSec = 15 * 60;

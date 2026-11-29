@@ -476,6 +476,10 @@ UNIT_TEST(TrafficInfo_MalformedRunsThrow)
 // A small file must not be able to make the app allocate gigabytes.
 UNIT_TEST(TrafficInfo_TooManyValuesThrow)
 {
+  // Every traffic road (trunk, primary, secondary) of US_Minnesota_Minneapolis 261110, in each direction it can be
+  // driven, is 218,589 segments.
+  TEST_EQUAL(TrafficInfo::kMaxSegmentsCount, size_t{1} << 18, ());
+
   // Each run covers all 32768 segments a feature can have.
   std::vector<uint8_t> raw = {TrafficInfo::kLatestValuesVersion, 0, 40};
   for (int i = 0; i < 40; ++i)
@@ -487,15 +491,24 @@ UNIT_TEST(TrafficInfo_TooManyValuesThrow)
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated(raw), out, timestamp); }), ());
 
   // Exactly as many segments as are accepted, and one more.
-  TEST_EQUAL(32 * 32768, TrafficInfo::kMaxSegmentsCount, ());
-  std::vector<uint8_t> full = {TrafficInfo::kLatestValuesVersion, 0, 32};
-  for (int i = 0; i < 32; ++i)
+  TEST_EQUAL(8 * 32768, TrafficInfo::kMaxSegmentsCount, ());
+  std::vector<uint8_t> full = {TrafficInfo::kLatestValuesVersion, 0, 8};
+  for (int i = 0; i < 8; ++i)
     full.insert(full.end(), {1, 0, 0xFF, 0xFF, 0x01, 0x02});
   TrafficInfo::DeserializeTrafficValues(Deflated(full), out, timestamp);
   TEST_EQUAL(out.size(), TrafficInfo::kMaxSegmentsCount, ());
-  full[2] = 33;
+  full[2] = 9;
   full.insert(full.end(), {1, 0, 0, 0x02});
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues(Deflated(full), out, timestamp); }), ());
+
+  // One segment of each of as many features as are accepted: runs of length 1, the largest file of the limit.
+  std::vector<uint8_t> single = {TrafficInfo::kLatestValuesVersion, 0, 0x80, 0x80, 0x10};
+  for (size_t i = 0; i < TrafficInfo::kMaxSegmentsCount; ++i)
+    single.insert(single.end(), {1, 0, 0, 0x02});
+  auto const compressed = Deflated(single);
+  TEST_LESS(compressed.size(), kMaxRegionFileSize, ());
+  TrafficInfo::DeserializeTrafficValues(compressed, out, timestamp);
+  TEST_EQUAL(out.size(), TrafficInfo::kMaxSegmentsCount, ());
 
   // A lot of zeros compress to almost nothing, and are not traffic either.
   std::vector<uint8_t> bomb(64 << 20, 0);

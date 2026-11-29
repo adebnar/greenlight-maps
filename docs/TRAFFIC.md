@@ -124,7 +124,8 @@ drawn again and does not rebuild a route. The time 0 means "not dated": such a f
 `traffic_tool` writes it. A time ahead of the clock is accepted.
 
 The file comes from the network, so the decoder rejects anything that is not a complete file of this
-version, and a file with traffic for more than 2^20 segments.
+version, and a file with traffic for more than 2^18 segments (every traffic road of Minneapolis in
+both directions is 218,589).
 
 The app cannot tell whether a file was made for its build of the map: feature ids of another build
 would colour the wrong roads. The server must publish a file only under the map version it was made for.

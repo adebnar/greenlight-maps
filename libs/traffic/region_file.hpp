@@ -69,7 +69,7 @@ RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_vi
 
 // The largest body of an answer about a region file that is read: a larger one ends the request as if the server had
 // not answered, before it is all in memory. Real files are a few KB (Minneapolis, 4,324 runs: about 5 KB, and at most
-// 52 KB even uncompressed); the decoders inflate to at most 12.6 MB (traffic) and 329 KB (incidents).
+// 52 KB even uncompressed); the decoders inflate to at most 3.1 MB (traffic) and 329 KB (incidents).
 inline size_t constexpr kMaxRegionFileSize = 2 * 1024 * 1024;
 
 // RequestRegionFile() of the file at |url|, of a map of |mwmVersion|.
