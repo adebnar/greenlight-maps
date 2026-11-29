@@ -15,7 +15,7 @@
 namespace traffic
 {
 // The incidents of a region come in a file of their own, <map version>/<Region>.incidents, next to
-// its traffic file. See docs/superpowers/specs/2026-11-29-traffic-project-2b-incidents.md ("The file").
+// its traffic file. See docs/TRAFFIC.md ("The file: <Region>.incidents").
 enum class IncidentKind : uint8_t
 {
   Crash = 0,
