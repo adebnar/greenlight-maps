@@ -4,6 +4,7 @@
   python3 -m traffic_server publish --match match --out www [--once] [--samples stat_sample.xml.gz]
   python3 -m traffic_server serve   --public-bucket B --private-bucket P   (on Google Cloud, without a server)
   python3 -m traffic_server rematch --private-bucket P --token-command "..." --work W --traffic-tool T   (once a day)
+  python3 -m traffic_server reports --private-bucket P [--trust-forwarded]   (the crowd reports, behind a proxy)
 
 See docs/TRAFFIC_SERVER.md.
 """
@@ -18,13 +19,14 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import zlib
 from typing import Callable, Optional, Tuple
 
-from traffic_server import cloud, gcs, matcher, mndot, publisher, rematch, service, storage
+from traffic_server import cloud, crowd, gcs, matcher, mndot, publisher, rematch, report_server, service, storage
 
 # Says what the client is; nothing about who runs it.
 USER_AGENT = "traffic-server/1"
@@ -264,6 +266,32 @@ def cmd_rematch(args) -> int:
     return 0 if rematch.ok(results) else 1
 
 
+def cmd_reports(args) -> int:
+    if bool(args.private_bucket) == bool(args.state_dir):
+        print("reports needs --private-bucket (or TRAFFIC_PRIVATE_BUCKET) or --state-dir, not both", file=sys.stderr)
+        return 2
+    if args.k < 1:
+        print("--k must be at least 1", file=sys.stderr)
+        return 2
+    if args.state_dir:
+        store: storage.Store = storage.DirStore(args.state_dir)
+    else:
+        store = storage.GcsStore(gcs.Client(), args.private_bucket)
+    roads = report_server.Roads(store, time.time)
+    aggregator = crowd.Aggregator(roads, args.k)
+    server = report_server.make_server(args.host, args.port, aggregator, time.time, args.trust_forwarded, roads)
+    stop = threading.Event()
+
+    def on_signal(signum, frame) -> None:
+        # Not stop.set() here: the main thread may be inside stop.wait(), holding the lock that set() takes.
+        threading.Thread(target=stop.set).start()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    report_server.run(server, aggregator, store, time.time, stop)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="traffic_server", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -306,6 +334,15 @@ def main() -> int:
     r.add_argument("--config", default=mndot.BASE_URL + mndot.CONFIG_FILE, help="metro_config.xml(.gz), a file or a URL")
     r.add_argument("--min-share", type=float, default=rematch.MIN_SHARE, help="a matching with fewer stations than this share of the one before is not uploaded")
     r.set_defaults(func=cmd_rematch)
+
+    c = sub.add_parser("reports", help="an HTTP server that takes the speed reports of the phones and writes the crowd jams")
+    c.add_argument("--private-bucket", default=os.environ.get("TRAFFIC_PRIVATE_BUCKET"), help="bucket with roads/, gets crowd/; or TRAFFIC_PRIVATE_BUCKET")
+    c.add_argument("--state-dir", help="a directory instead of the bucket, for a run on a desk")
+    c.add_argument("--host", default="127.0.0.1", help="address to listen on; the proxy in front is on this machine")
+    c.add_argument("--port", type=int, default=8081)
+    c.add_argument("--trust-forwarded", action="store_true", help="the sender is the last entry of X-Forwarded-For of a loopback peer")
+    c.add_argument("--k", type=int, default=crowd.K_SENDERS, help="senders that must agree on a jam")
+    c.set_defaults(func=cmd_reports)
 
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

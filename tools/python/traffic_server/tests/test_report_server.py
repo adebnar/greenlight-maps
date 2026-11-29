@@ -1,0 +1,387 @@
+import argparse
+import contextlib
+import http.client
+import io
+import json
+import socket
+import threading
+import time
+import unittest
+from unittest import mock
+
+from traffic_server import __main__ as main
+from traffic_server import crowd, report_server, roads_index, storage
+
+R = "US_Minnesota_Minneapolis"
+V = 261110
+T0 = 1795881600
+FID = 48213
+INDEX = json.dumps({"version": 1, "roads": [[FID, 20, 1, 1]]}).encode()
+REPORT = json.dumps({"r": R, "v": V, "f": FID, "a": 4, "b": 9, "d": 0, "g": 1, "t": T0}).encode()
+SENDERS = ["203.0.113.7", "198.51.100.23", "2001:db8::42"]
+
+
+def clock():
+    return T0
+
+
+class CountingStore(storage.MemoryStore):
+    def __init__(self):
+        super().__init__()
+        self.reads = []
+
+    def read(self, name):
+        self.reads.append(name)
+        return super().read(name)
+
+
+class FailingStore(storage.MemoryStore):
+    def read(self, name):
+        raise OSError("HTTP 503")
+
+    def write(self, name, data, content_type, cache_control):
+        raise OSError("HTTP 503")
+
+
+class ServerTest(unittest.TestCase):
+    trust_forwarded = False
+
+    def setUp(self):
+        self.store = storage.MemoryStore()
+        self.store.write(roads_index.name(V, R), INDEX, "application/json", "no-store")
+        self.roads = report_server.Roads(self.store, clock)
+        self.aggregator = crowd.Aggregator(self.roads, k=3, random_bytes=lambda n: b"\0" * n)
+        self.server = report_server.make_server(
+            "127.0.0.1", 0, self.aggregator, clock, self.trust_forwarded, self.roads)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        self.thread.start()
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+    def request(self, method, path, body=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        try:
+            connection.request(method, path, body=body, headers=headers or {})
+            response = connection.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+        finally:
+            connection.close()
+
+    def raw(self, data: bytes) -> bytes:
+        with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=10) as s:
+            s.sendall(data)
+            s.shutdown(socket.SHUT_WR)
+            answer = b""
+            while True:
+                try:
+                    block = s.recv(4096)
+                except ConnectionResetError:  # the server closed with data of ours unread
+                    return answer
+                if not block:
+                    return answer
+                answer += block
+
+    def jams(self):
+        store = storage.MemoryStore()
+        report_server.write_state(self.aggregator, store, T0, self.server.lock)
+        return json.loads(store.objects[report_server.STATE_NAME])["regions"]
+
+
+class ReportTest(ServerTest):
+    def test_valid_report(self):
+        status, headers, body = self.request("POST", "/report", REPORT)
+        self.assertEqual((status, body), (204, b""))
+        self.assertEqual(headers["Server"], "traffic-reports")
+
+    def test_unused_report_is_204(self):
+        unknown = json.dumps({"r": "Nowhere", "v": V, "f": 1, "a": 0, "b": 0, "d": 0, "g": 1, "t": T0}).encode()
+        self.assertEqual(self.request("POST", "/report", unknown)[::2], (204, b""))
+
+    def test_malformed(self):
+        for body in [b"", b"{", b"[]", REPORT[:-1], REPORT.replace(b'"g": 1', b'"g": 9')]:
+            status, headers, answer = self.request("POST", "/report", body)
+            self.assertEqual((status, answer, headers["Content-Length"]), (400, b"", "0"), body)
+
+    def test_too_large(self):
+        body = REPORT + b" " * (crowd.MAX_BODY + 1 - len(REPORT))
+        self.assertEqual(len(body), 513)
+        self.assertEqual(self.request("POST", "/report", body)[::2], (400, b""))
+
+    def test_largest(self):
+        body = REPORT + b" " * (crowd.MAX_BODY - len(REPORT))
+        self.assertEqual(self.request("POST", "/report", body)[::2], (204, b""))
+
+    def test_content_length_required_and_plain(self):
+        start = b"POST /report HTTP/1.1\r\nHost: x\r\n"
+        for headers in [b"", b"Content-Length: +5\r\n", b"Content-Length: -1\r\n", b"Content-Length: 1e2\r\n",
+                        b"Content-Length: 5\r\nContent-Length: 5\r\n", b"Content-Length: \xd9\xa1\r\n",
+                        b"Transfer-Encoding: chunked\r\n", b"Content-Length: 99999999999999999999\r\n"]:
+            answer = self.raw(start + headers + b"\r\n" + REPORT)
+            self.assertTrue(answer.startswith(b"HTTP/1.0 400 "), (headers, answer))
+            self.assertIn(b"\r\nContent-Length: 0\r\n", answer)
+            self.assertTrue(answer.endswith(b"\r\n\r\n"), answer)
+
+    def test_exact_body_is_read(self):
+        start = b"POST /report HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(REPORT)
+        answer = self.raw(start + REPORT + b"junk")
+        self.assertTrue(answer.startswith(b"HTTP/1.0 204 "), answer)
+
+    def test_other_paths_and_methods(self):
+        self.assertIn(self.request("GET", "/report")[0], (404, 405))
+        self.assertEqual(self.request("POST", "/", REPORT)[0], 404)
+        self.assertEqual(self.request("POST", "/report/x", REPORT)[0], 404)
+        self.assertEqual(self.request("PUT", "/report", REPORT)[0], 405)
+        self.assertIn(self.request("BREW", "/report", REPORT)[0], (404, 405))
+        for method, path in [("GET", "/report"), ("GET", "/x"), ("BREW", "/report")]:
+            status, headers, body = self.request(method, path)
+            self.assertEqual((body, headers["Content-Length"], headers["Server"]), (b"", "0", "traffic-reports"))
+
+    def test_bad_request_line(self):
+        answer = self.raw(b"GARBAGE\r\n\r\n")
+        self.assertTrue(answer.startswith(b"HTTP/1.0 400 "), answer)
+        self.assertTrue(answer.endswith(b"\r\n\r\n"), answer)
+
+    def test_healthz(self):
+        status, headers, body = self.request("GET", "/healthz")
+        self.assertEqual((status, body, headers["Content-Length"]), (200, b"", "0"))
+
+    def test_without_trust_one_sender(self):
+        for sender in SENDERS:
+            self.assertEqual(self.request("POST", "/report", REPORT, {"X-Forwarded-For": sender})[0], 204)
+        self.assertEqual(self.jams(), {})
+
+    def test_nothing_is_written_by_a_request(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertNoLogs(level="DEBUG"):
+            self.request("POST", "/report", REPORT, {"X-Forwarded-For": SENDERS[0]})
+            self.request("POST", "/report", b"{")
+            self.request("GET", "/nope?who=" + SENDERS[0])
+            self.request("BREW", "/report")
+            self.raw(b"GARBAGE\r\n\r\n")
+            self.raw(b"GET /" + b"x" * 70000 + b" HTTP/1.1\r\n\r\n")
+            self.raw(b"POST /report HTTP/1.1\r\nContent-Length: 400\r\n\r\n{")  # ends early
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+    def test_handle_error_says_nothing_of_the_peer(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertLogs("traffic_server", "WARNING") as logs:
+            try:
+                raise ConnectionResetError("reset")
+            except ConnectionResetError:
+                self.server.handle_error(None, ("203.0.113.7", 54321))
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("203.0.113.7", "\n".join(logs.output))
+        self.assertNotIn("54321", "\n".join(logs.output))
+        self.assertTrue(all(r.exc_info is None for r in logs.records))
+
+    def test_aggregator_failure_is_500(self):
+        with mock.patch.object(self.aggregator, "add", side_effect=RuntimeError("bug 203.0.113.7")):
+            with self.assertLogs("traffic_server", "ERROR") as logs:
+                status, _, body = self.request("POST", "/report", REPORT)
+        self.assertEqual((status, body), (500, b""))
+        self.assertNotIn("203.0.113.7", "\n".join(logs.output))
+
+    def test_index_is_read_without_the_lock(self):
+        held = []
+        read = self.store.read
+
+        def checked(name):
+            held.append(self.server.lock.locked())
+            return read(name)
+
+        with mock.patch.object(self.store, "read", side_effect=checked):
+            self.assertEqual(self.request("POST", "/report", REPORT)[0], 204)
+        self.assertEqual(held, [False])
+
+    def test_rate_limit(self):
+        statuses = [self.request("POST", "/report", REPORT)[0] for _ in range(crowd.RATE_LIMIT + 1)]
+        self.assertEqual(statuses, [204] * crowd.RATE_LIMIT + [429])
+
+
+class TrustedTest(ServerTest):
+    trust_forwarded = True
+
+    def test_three_forwarded_senders_make_a_jam(self):
+        for sender in SENDERS:
+            headers = {"X-Forwarded-For": "10.0.0.1, " + sender}
+            self.assertEqual(self.request("POST", "/report", REPORT, headers)[0], 204)
+        self.assertEqual(self.jams(), {f"{V}/{R}": [[FID, 4, 6, 0, 1]]})
+
+    def test_without_header_the_peer(self):
+        for _ in range(3):
+            self.request("POST", "/report", REPORT)
+        self.request("POST", "/report", REPORT, {"X-Forwarded-For": " "})
+        self.assertEqual(self.jams(), {})
+
+
+class SenderAddressTest(unittest.TestCase):
+    def test_trusted_loopback(self):
+        f = report_server.sender_address
+        self.assertEqual(f("127.0.0.1", ["1.1.1.1, 203.0.113.7 "], True), "203.0.113.7")
+        self.assertEqual(f("127.8.9.1", ["9.9.9.9", "1.1.1.1,203.0.113.7"], True), "203.0.113.7")
+        self.assertEqual(f("::1", ["2001:db8::42"], True), "2001:db8::42")
+        self.assertEqual(f("127.0.0.1", [], True), "127.0.0.1")
+        self.assertEqual(f("127.0.0.1", [""], True), "127.0.0.1")
+        self.assertEqual(f("127.0.0.1", ["1.1.1.1, "], True), "127.0.0.1")
+
+    def test_ignored(self):
+        f = report_server.sender_address
+        self.assertEqual(f("198.51.100.1", ["203.0.113.7"], True), "198.51.100.1")
+        self.assertEqual(f("::ffff:127.0.0.1", ["203.0.113.7"], True), "::ffff:127.0.0.1")
+        self.assertEqual(f("10.0.0.1", ["203.0.113.7"], True), "10.0.0.1")
+        self.assertEqual(f("127.0.0.1", ["203.0.113.7"], False), "127.0.0.1")
+        self.assertEqual(f("not an address", ["203.0.113.7"], True), "not an address")
+
+
+class TimeoutTest(unittest.TestCase):
+    def test_silent_client_is_dropped(self):
+        aggregator = crowd.Aggregator(lambda v, r: None)
+        with mock.patch.object(report_server, "REQUEST_TIMEOUT_S", 0.2):
+            server = report_server.make_server("127.0.0.1", 0, aggregator, clock, False)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=5) as s:
+                s.sendall(b"POST /report HTTP/1.1\r\n")
+                started = time.monotonic()
+                self.assertEqual(s.recv(100), b"")  # closed by the server, without an answer
+                self.assertLess(time.monotonic() - started, 4)
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+
+class RoadsTest(unittest.TestCase):
+    def setUp(self):
+        self.now = T0
+        self.store = CountingStore()
+        self.store.write(roads_index.name(V, R), INDEX, "application/json", "no-store")
+        self.roads = report_server.Roads(self.store, lambda: self.now)
+
+    def test_read_once(self):
+        first = self.roads(V, R)
+        self.assertEqual(first.get(FID), (20, True, True))
+        self.now += 10 * report_server.INDEX_RETRY_S
+        self.assertIs(self.roads(V, R), first)
+        self.assertEqual(self.store.reads, [roads_index.name(V, R)])
+
+    def test_missing_is_remembered(self):
+        self.assertIsNone(self.roads(V, "Nowhere"))
+        self.now += report_server.INDEX_RETRY_S - 1
+        self.assertIsNone(self.roads(V, "Nowhere"))
+        self.assertEqual(len(self.store.reads), 1)
+        self.store.objects[roads_index.name(V, "Nowhere")] = INDEX
+        self.now += 1
+        self.assertIsNotNone(self.roads(V, "Nowhere"))
+        self.assertEqual(len(self.store.reads), 2)
+
+    def test_malformed_and_unreadable_are_none(self):
+        self.store.objects[roads_index.name(V, "Bad")] = b"{"
+        with self.assertLogs("traffic_server", "WARNING"):
+            self.assertIsNone(self.roads(V, "Bad"))
+        self.assertIsNone(self.roads(V, "Bad"))
+        self.assertEqual(len(self.store.reads), 1)
+        roads = report_server.Roads(FailingStore(), lambda: self.now)
+        with self.assertLogs("traffic_server", "WARNING"):
+            self.assertIsNone(roads(V, R))
+
+    def test_at_most_max_entries(self):
+        with mock.patch.object(report_server, "MAX_INDEX_ENTRIES", 5):
+            for i in range(10):
+                self.assertIsNone(self.roads(V, f"X{i}"))
+            self.assertEqual(len(self.store.reads), 5)
+            # Full: even a real one is not asked for.
+            self.assertIsNone(self.roads(V, R))
+            self.assertEqual(len(self.store.reads), 5)
+            # The ones that were asked for are still answered without a request.
+            self.assertIsNone(self.roads(V, "X0"))
+            self.assertEqual(len(self.store.reads), 5)
+            # Once the "none" answers are old, they make room.
+            self.now += report_server.INDEX_RETRY_S
+            self.assertIsNotNone(self.roads(V, R))
+            self.assertEqual(len(self.store.reads), 6)
+
+    def test_default_limits(self):
+        self.assertEqual((report_server.INDEX_RETRY_S, report_server.MAX_INDEX_ENTRIES), (600, 1000))
+        for i in range(1100):
+            self.roads(V, f"X{i}")
+        self.assertEqual(len(self.store.reads), 1000)
+
+
+class StateTest(unittest.TestCase):
+    def test_write_state(self):
+        aggregator = crowd.Aggregator(lambda v, r: None)
+        store = storage.MemoryStore()
+        report_server.write_state(aggregator, store, T0, threading.Lock())
+        self.assertEqual(store.objects[report_server.STATE_NAME], b'{"version":1,"made":%d,"regions":{}}' % T0)
+        self.assertEqual(store.metadata[report_server.STATE_NAME], ("application/json", "no-store"))
+        self.assertEqual((report_server.STATE_NAME, report_server.STATE_INTERVAL_S), ("crowd/state.json", 60))
+
+    def test_failed_write_does_not_raise(self):
+        aggregator = crowd.Aggregator(lambda v, r: None)
+        with self.assertLogs("traffic_server", "WARNING") as logs:
+            report_server.write_state(aggregator, FailingStore(), T0, threading.Lock())
+        self.assertIn("HTTP 503", logs.output[0])
+
+    def run_server(self, store, stop_after_writes):
+        aggregator = crowd.Aggregator(lambda v, r: None)
+        server = report_server.make_server("127.0.0.1", 0, aggregator, clock, False)
+        stop = threading.Event()
+        writes = []
+        real = report_server.write_state
+
+        def counted(*args):
+            real(*args)
+            writes.append(1)
+            if len(writes) >= stop_after_writes:
+                stop.set()
+
+        with mock.patch.object(report_server, "STATE_INTERVAL_S", 0.01), \
+                mock.patch.object(report_server, "write_state", side_effect=counted):
+            thread = threading.Thread(target=report_server.run, args=(server, aggregator, store, clock, stop))
+            thread.start()
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        return server
+
+    def test_run_writes_and_stops(self):
+        store = storage.MemoryStore()
+        server = self.run_server(store, 3)
+        self.assertGreaterEqual(store.writes.count(report_server.STATE_NAME), 3)
+        self.assertEqual(server.socket.fileno(), -1)  # closed
+
+    def test_run_goes_on_after_failed_writes(self):
+        with self.assertLogs("traffic_server", "WARNING"):
+            self.run_server(FailingStore(), 3)
+
+    def test_nothing_written_on_stop(self):
+        aggregator = crowd.Aggregator(lambda v, r: None)
+        server = report_server.make_server("127.0.0.1", 0, aggregator, clock, False)
+        store = storage.MemoryStore()
+        stop = threading.Event()
+        stop.set()
+        report_server.run(server, aggregator, store, clock, stop)
+        self.assertEqual(store.writes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class CommandTest(unittest.TestCase):
+    def args(self, **changes):
+        values = dict(private_bucket=None, state_dir=None, host="127.0.0.1", port=0, trust_forwarded=False, k=3)
+        values.update(changes)
+        return argparse.Namespace(**values)
+
+    def test_needs_one_store(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(main.cmd_reports(self.args()), 2)
+            self.assertEqual(main.cmd_reports(self.args(private_bucket="b", state_dir="/tmp/x")), 2)
+            self.assertEqual(main.cmd_reports(self.args(state_dir="/tmp/x", k=0)), 2)
