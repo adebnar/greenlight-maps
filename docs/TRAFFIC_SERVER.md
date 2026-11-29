@@ -14,7 +14,7 @@ main highways of Minnesota, every 30 seconds.
 | --- | --- | --- | --- | --- |
 | Export the roads | once per map file | `traffic_tool --dump_roads` (C++) | `<Region>.mwm` | `<Region>.roads.tsv` |
 | Match the feed to the roads | once per map file, and when the feed's configuration changes | `traffic_server match` (Python) | roads, `metro_config.xml.gz` | `<version>/<Region>.match.json` |
-| Publish | every 30 seconds | `traffic_server publish` (Python) | matching, `stat_sample.xml.gz` | `<version>/<Region>.traffic` |
+| Publish | every 30 seconds | `traffic_server publish` (Python) | matching, `stat_sample.xml.gz`, `incident.xml.gz` | `<version>/<Region>.traffic`, `<version>/<Region>.incidents` |
 
 The road export has one line per road: feature id, one-way (0/1), class, link (0/1), ref and the
 points. The class is `motorway` for `highway=motorway` and `motorway_link`, `trunk` for the other
@@ -37,9 +37,10 @@ python3 -m traffic_server match --roads work/US_Minnesota_Minneapolis.roads.tsv 
 python3 -m traffic_server publish --match work/match --out www
 ```
 
-`publish` handles every `<version>/<Region>.match.json` it finds, so one process serves several
-regions and several map versions. Tests: `python3 -m unittest discover -s traffic_server/tests -t .`
-in `tools/python`.
+`match` also writes `<Region>.incident_roads.json.gz` beside the match file: the roads incidents are
+placed on (see [Incidents](#incidents)). `publish` handles every `<version>/<Region>.match.json` it
+finds, so one process serves several regions and several map versions. Tests:
+`python3 -m unittest discover -s traffic_server/tests -t .` in `tools/python`.
 
 ## Matching
 
@@ -150,7 +151,7 @@ minute by Cloud Scheduler, and writes to Cloud Storage; the app downloads straig
 | Piece | Setting |
 | --- | --- |
 | Public bucket | `<version>/<Region>.traffic`; everybody may read objects (`roles/storage.legacyObjectReader`, which cannot list), the service may write |
-| Private bucket | `match/<version>/<Region>.match.json`, uploaded by hand per map file, and `state/samples.json`, the service's memory between calls |
+| Private bucket | `match/<version>/<Region>.match.json`, uploaded by hand per map file, `roads/<version>/<Region>.incident_roads.json.gz` (written by `rematch`), and `state/samples.json`, the service's memory between calls |
 | Cloud Run service | image of `deploy/gcp/Dockerfile`; no unauthenticated calls, one instance at most, one request at a time; `TRAFFIC_PUBLIC_BUCKET`, `TRAFFIC_PRIVATE_BUCKET`; its own service account with `roles/storage.objectUser` on both buckets |
 | Cloud Scheduler job | `* * * * *`, `POST` to the service with an OIDC token of a service account that has `roles/run.invoker` on it |
 
@@ -201,6 +202,9 @@ python3 -m traffic_server rematch --private-bucket <private> \
   `traffic::IsReportableRoad`), `segments` the number of segments of the feature and the last two
   0 or 1. `roads_index.RoadIndex.parse` reads it. It is written also if the matching is refused.
   Failing to write it fails the region.
+- It also writes the roads incidents are placed on to `roads/<version>/<Region>.incident_roads.json.gz`
+  if the bucket has none or a different one, also if the matching is refused (see [Incidents](#incidents)).
+  Failing to write it fails the region.
 - After the regions it writes `roads/manifest.json`, the list of every index under `roads/`:
   `{"version": 1, "regions": [[<map version>, "<Region>"], ...]}`, sorted, whenever it differs from
   the one in the bucket, also when a region failed (`rematch.update_manifest`). The report server
@@ -248,6 +252,53 @@ curl -X POST -H "Authorization: Bearer $(g auth print-access-token)" -H "Content
 curl -X POST -H "Authorization: Bearer $(g auth print-access-token)" -H "Content-Type: application/json" \
   --data-binary @policy.json https://monitoring.googleapis.com/v3/projects/greenlight-maps-traffic/alertPolicies
 ```
+
+## Incidents
+
+Both publishers (`publish` and `serve`) also read MnDOT's active incidents,
+`https://data.dot.state.mn.us/iris_xml/incident.xml.gz` (`--incidents`, a file or a URL; `--no-incidents`
+for none), every cycle, and write `<version>/<Region>.incidents` beside every `.traffic` file, dated
+like it and with the same cache headers. The format is in
+`docs/superpowers/specs/2026-11-29-traffic-project-2b-incidents.md` ("The file"); `incidents_format.py`
+writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared are published.
+
+- **Placing** (`incidents.place`): the incident goes on the nearest segment of a motorway or trunk road
+  of the map file, links included, within 40 m (point to segment, in a local metric projection) whose
+  direction of travel is within 60° of the feed's `dir` (`NB` 0°, `EB` 90°, `SB` 180°, `WB` 270°). A
+  segment's direction 0 is the order of the feature's points; a one-way road has only direction 0, a
+  two-way road gives the direction that agrees. If a second road is within 5 m of the nearest
+  distance, it is a tie and the incident is not placed (a frontage road, the ramp where it leaves the
+  main road). A road whose nearest point is an end of it lying on the other road (within 1 m) is the
+  next feature of the same road, not a tie.
+- **Regions**: an incident belongs to the region of the map version whose roads place it (the nearest,
+  if several do). One that no region places is published as a point, without a segment, in every
+  region whose roads' bounding box contains it. A region with more than 1,000 keeps the 1,000 most
+  recently reported, with a warning.
+- **Closure** (`incidents.closes`): a placed incident with `lane_code` `Mainline` whose every travel
+  lane (shoulders not counted) is blocked closes its segment: the traffic file gets a one-segment
+  `TempBlock` run there, which wins over the feed's and the crowd's value (`publisher.with_closures`).
+  Nothing else of an incident changes the traffic.
+- **Failures**: the incidents are optional and never change the traffic files otherwise. Whatever fails
+  (the feed cannot be read or parsed, its time is more than 15 minutes old or more than two minutes
+  ahead, the roads, the placing, the encoding) gives dated incidents files without incidents and no
+  closures, and the cycle goes on (`publisher.incident_files`, the one place that catches it). An
+  incidents file that cannot be written is logged and is not a failed file: `ok` and the heartbeat
+  are as without incidents. The log line of `serve` has `incidents` (the number published, `null`
+  after a failure), `incidents_error` (the exception's type only), `incidents_placed` and
+  `incidents_closing`. When `publish` stops, the incidents files are emptied with the traffic files.
+- **Roads** (`incident_roads.py`): `rematch` writes `roads/<version>/<Region>.incident_roads.json.gz`,
+  gzip of `{"version": 1, "roads": [[fid, oneway, link, ref, [lat, lon, ...]], ...]}` with the motorway
+  and trunk roads (links included), ordered by feature id, the coordinates in integers of 1e-5 degrees.
+  For map version 261110: Minneapolis 474,331 bytes (11,505 roads), North 183,029 (2,692), Rochester
+  245,384 (4,398), Saint Cloud 208,040 (3,271). Parsed, the four take 11.3 MiB (Minneapolis 4.1 MiB,
+  23 MiB at the peak of parsing it), against the 256 MiB of the Cloud Run service. The publisher reads
+  each object again every ten minutes, like the match files, and parses it only when its bytes
+  changed; one that cannot be read keeps the roads it had and is read again at the next cycle.
+
+On 2026-11-29 (two cycles of `publish` against the live feeds) the feed had 8 incidents: 5 placed,
+3 not (a `WB` on US 10 where the road runs north-north-west, 74° off; one with no motorway or trunk
+road within 80 m; one at the MN 62 / MN 100 interchange, a tie between the ramp and MN 62), none
+closing.
 
 ## Crowd reports
 
@@ -399,7 +450,7 @@ $0.005 an hour (about $3.65 a month) and the state's writes about $0.22 a month:
 
 ## Not there yet
 
-- Closures and incidents (`incident.xml.gz` has crashes and lane blockages as points).
+- Incidents of other kinds than the four, planned roadwork, message signs and cameras.
 - Stretches whose detectors report no speed stay without traffic; neighbours are not used to fill them.
 - The matching has been checked by eye on the map, not against a reference.
 - MnDOT publishes the data without a licence text; its general disclaimer applies. Ask MnDOT before
