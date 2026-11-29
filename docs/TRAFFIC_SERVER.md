@@ -275,8 +275,20 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
 - **Route**: the roads whose ref has the number of the incident's `road` come first, by the rule of the
   station matching (`matcher.route_number` and `matcher.ref_numbers`, with its aliases: `I-94` and
   `I 94;US 52`, `T.H.100` and `MN 100`, `U.S.10` and `US 10`, `I-394` and `US 12`). If one of them is a
-  candidate, only they are; otherwise the plain rule places the incident for its icon, and it can never
-  close the road.
+  candidate, only they are; otherwise the plain rule still finds the nearest road, but only to choose
+  the region: the incident is published as a point (below).
+- **Main line only** (`incidents.on_main_line`): an incident is published on its segment, with its
+  lanes, only if all three hold: it was placed on a road of its route, its `lane_code` is `Mainline`,
+  and that road is not a link. Every other incident is a point: no segment, no lanes, never closing.
+  The app draws an incident's icon at the feed's point and uses the segment only for the navigation
+  line and the closure, so a ramp incident, or one of a road beside the motorway (Wayzata Blvd beside
+  I-394), is an icon on the map and nothing more; a driver on the main line is not told of lanes that
+  are not his. The file has no lane code, so for a `lane_code` other than `Mainline` the detail says
+  it, in words where IRIS's code is common (`us.mn.state.dot.tms.LaneCode`, as `incident.xml` writes
+  it: `Exit` and `Wrong Way` "Exit ramp", `Merge`, `Queue` and `Passage` "Entrance ramp", `CD Lane`
+  "Collector road", `Shoulder`, `Auxiliary` "Auxiliary lane", `HOV` "HOV lane", `HOT` "Express lane",
+  `Bypass` "Ramp meter bypass", `Omnibus` "Bus lane", `Reversible` "Reversible lane", `Parking`
+  "Parking lane"), cleaned as it is otherwise: "Exit ramp: Debris", or "Exit ramp" without a detail.
 - **Ties**: if a second candidate is within 5 m of the nearest distance, the incident is not placed (a
   frontage road with the same number, the ramp where it leaves the main road). A road whose nearest
   point is an end of it lying on the other road (within 1 m) is the next feature of the same road, not
@@ -288,16 +300,28 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   2,000 m; farther from every road it is published nowhere. Of a feed of more than 5,000 incidents the
   5,000 most recently reported are placed, and a region with more than 1,000 keeps the 1,000 most
   recently reported, both with a warning.
-- **Closure** (`incidents.closes`): a placed incident with `lane_code` `Mainline` whose every travel
-  lane (shoulders not counted) is blocked, on a road of its route that is not a link and whose
-  direction is within 60° of `dir`, closes its segment. So US 10 "WB" at 344° is shown on its road but
-  never closes it, nor does an incident of one road that lies on another. The traffic file gets a
-  one-segment `TempBlock` run there, which wins over the feed's and the crowd's value
-  (`publisher.with_closures`). Nothing else of an incident changes the traffic.
+- **Closure** (`incidents.closes`): an incident on its segment (the three rules above) whose every
+  travel lane (shoulders not counted) is blocked and whose road's direction is within 60° of `dir`
+  closes that segment. So US 10 "WB" at 344° is shown on its road but never closes it, nor does an
+  incident of one road that lies on another. Nor does one with a second road of its route that is not
+  a link and runs the same way within 40 m (a collector or express carriageway beside the main line,
+  15 m away): which of the two is blocked is not certain enough, so it is published with its segment
+  and lanes but closes nothing. The traffic file gets a one-segment `TempBlock` run there, which wins
+  over the feed's and the crowd's value (`publisher.with_closures`). Nothing else of an incident
+  changes the traffic. A closure is that one segment, between two points of the feature: tens to a
+  few hundred metres, whatever the length of the real closure, which the feed does not give. It makes a
+  route leave the road at the last exit before the segment, but a route that joins the road after the
+  segment is not kept off it, even inside a longer real closure.
 - **Failures**: the incidents are optional and never change the traffic files otherwise. Whatever fails
   (the feed cannot be read or parsed within 5 s, its time is more than 15 minutes old or more than two
   minutes ahead, the placing, the encoding) gives dated incidents files without incidents and no
-  closures, and the cycle goes on (`publisher.incident_files`, the one place that catches it). The feed
+  closures, and the cycle goes on (`publisher.incident_files`, the one place that catches it). Except
+  one missed read: both publishers keep the last feed they read in memory (`publisher.HeldFeed`, in
+  `Publisher` and `cloud.Memory`), and when the feed cannot be read or parsed they use that one, while
+  its own time is 300 s old at most by the cycle's clock (`incidents.HOLD_S`). So one failed read
+  neither drops every incident for a minute nor opens a closed road and closes it again, which would
+  rebuild every route through it twice. After the 300 s it fails as above; a feed that is read but is
+  itself more than 15 minutes old fails at once, and a new instance has nothing to hold. The feed
   is read with a socket timeout of 2 s and a deadline of 5 s from the start of the request, checked
   before every read of the socket, each of which waits at most the time left: once the headers are
   in, a server that is silent or sends a byte at a time costs the cycle about 5 s at most
@@ -308,7 +332,9 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   the type of an exception, without a traceback: the text could carry the feed's. The log line of
   `serve` has `incidents` (the number published, `null` after a failure), `incidents_error` (the
   exception's type, or `MissingIncidentRoads` or the type of what is wrong with a region's roads
-  object), `incidents_placed` and `incidents_closing`. When `publish` stops, the incidents files are
+  object), `incidents_placed`, `incidents_closing` and `incidents_held_s` (the age of the feed used in
+  place of one that could not be read, `null` when it was read; `incidents_error` then still has the
+  type of the failure). When `publish` stops, the incidents files are
   emptied with the traffic files.
 - **Roads** (`incident_roads.py`): `rematch` writes `roads/<version>/<Region>.incident_roads.json.gz`,
   gzip of `{"version": 1, "roads": [[fid, oneway, link, ref, [lat, lon, ...]], ...]}` with the motorway

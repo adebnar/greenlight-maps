@@ -146,6 +146,8 @@ incidents (varuint, at most 1,000), then per incident:
 | Detail, road, heading, cross street | four strings: length byte (0–64) and UTF-8 bytes |
 
 An incident without a segment is only a point: it is shown on the map and not used in routing. The
+server gives a segment only to an incident on the main line of its own road; one on a ramp or on a
+road beside it is a point, with the ramp named in its detail ("Exit ramp: Debris"). The
 time of the file is checked as that of the traffic file (older than 15 minutes is no incidents), and
 an unreachable server keeps the last incidents for six minutes. The decoder rejects anything that is
 not a complete file of this version within these limits; the texts come from the feed and are shown

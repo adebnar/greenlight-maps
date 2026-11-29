@@ -83,3 +83,34 @@ is no incidents; unreachable keeps the last ones for six minutes.
 On desktop with the live server, incidents of the Twin Cities show as icons and a tap names them;
 on the Android emulator, a simulated drive over a published test incident shows the line and loses
 it after passing; a test incident with all lanes blocked makes the route go around.
+
+## As built
+
+Added on 2026-11-29 after the final review. The sections above are the design as it was asked for;
+where the code differs, this is what it does. The detail is in `docs/TRAFFIC_SERVER.md` ("Incidents").
+
+- Placing: the nearest segment within 40 m whose direction of travel is within 80° of `dir`, not 60°:
+  `dir` is the nominal direction of the route, not a compass heading (US 10 "WB" runs at 344°). A
+  closure needs 60°.
+- Route match: the roads whose ref has the number of the incident's road (by the station matching's
+  rule, with its aliases, `I-394` and `US 12`) come first; if one is a candidate, only they are. Two
+  candidates within 5 m of the nearest distance are a tie, and the incident is not placed.
+- Main line only: an incident has a segment and lanes in the file only if it was placed on a road of
+  its route, its `lane_code` is `Mainline`, and that road is not a link. Every other incident is a
+  point, with no segment and no lanes, and never closes; a lane code other than `Mainline` is named
+  in its detail ("Exit ramp: Debris"). This is the converse of "is not used in navigation" above: a
+  ramp incident, or one of a road beside the motorway, is an icon only.
+- One region: an incident is in one region of a map version at most, not in every region whose box
+  contains it. A placed one goes to the region that places it (the nearest, then the name); a point
+  to the region with the nearest motorway or trunk road within 2,000 m, else nowhere.
+- Closure, besides the above: not when a second road of the route that is not a link runs the same
+  way within 40 m (a parallel carriageway with the same number). A closure is one segment between two
+  points of the feature, tens to a few hundred metres, whatever the length of the real closure.
+- Hold-over, in place of "not old ones": when the feed cannot be read or parsed, the publisher uses
+  the last feed it read while that feed's own time is at most 5 minutes old by its clock, and says so
+  in its log line (`incidents_held_s`, `incidents_error`). After that, and for a feed that is read
+  but is itself more than 15 minutes old, files without incidents and no closures.
+- In the app, the place page gives the time of the report relative to now ("Reported 25 min ago"),
+  not as a clock time, by the phone's clock.
+- One symbol for every kind (the red route-warning pin, `warning-unpaved_road`); the place page names
+  the kind.
