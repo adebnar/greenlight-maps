@@ -10,8 +10,10 @@ from traffic_server.traffic_format import G0, G1, G2, G3, G4, G5, Run
 R = "US_Minnesota_Minneapolis"
 V = 261110
 T0 = 1795881600  # 16:00 UTC
-TRUNK, MOTORWAY, ONEWAY = 1, 2, 3
-INDEX = RoadIndex({TRUNK: (20, False, False), MOTORWAY: (20, True, True), ONEWAY: (20, True, False)})
+TRUNK, MOTORWAY, ONEWAY, LONG = 1, 2, 3, 4
+INDEX = RoadIndex(
+    {TRUNK: (20, False, False), MOTORWAY: (20, True, True), ONEWAY: (20, True, False), LONG: (32768, True, True)}
+)
 EXAMPLE = b'{"r": "US_Minnesota_Minneapolis", "v": 261110, "f": 48213, "a": 4, "b": 9, "d": 0, "g": 1, "t": 1795881600}'
 
 
@@ -221,6 +223,60 @@ class AggregatorTest(unittest.TestCase):
             self.assertEqual(runs(self.agg, T0), [])
             self.agg.add("a", report(first=0, last=9, group=G0), T0 + 1)  # replacing is not new evidence
             self.assertEqual(len(self.agg._evidence), 10)
+
+    def test_flood_does_not_starve_others(self):
+        for sender in range(7):
+            self.assertEqual(self.agg.add(f"f{sender}", report(fid=LONG, first=0, last=32767, group=G5), T0), 204)
+        self.assertEqual(len(self.agg._evidence), 0)
+        for sender in range(7):
+            for i in range(59):
+                self.agg.add(f"f{sender}", report(fid=LONG, first=i * 512, last=i * 512 + 511, group=G5), T0)
+        self.assertEqual(len(self.agg._evidence), 7 * crowd.MAX_SENDER_EVIDENCE)
+        self.send("abc")
+        self.assertEqual(runs(self.agg, T0), [[MOTORWAY, 0, 5, 0, G1]])
+
+    def test_long_report_unused(self):
+        self.send("abc", fid=LONG, first=0, last=crowd.MAX_REPORT_SEGMENTS)
+        self.assertEqual(len(self.agg._evidence), 0)
+        self.send("abc", fid=LONG, first=0, last=crowd.MAX_REPORT_SEGMENTS - 1)
+        self.assertEqual(runs(self.agg, T0), [[LONG, 0, crowd.MAX_REPORT_SEGMENTS, 0, G1]])
+
+    def test_sender_cap(self):
+        with mock.patch.object(crowd, "MAX_SENDER_EVIDENCE", 10):
+            self.agg.add("a", report(first=0, last=9, group=G5), T0)
+            self.agg.add("a", report(first=10, last=12, group=G1), T0)  # at the cap: dropped
+            self.agg.add("b", report(first=0, last=12, group=G1), T0)
+            self.agg.add("c", report(first=0, last=12, group=G5), T0)
+            self.assertEqual(runs(self.agg, T0), [])
+            self.agg.add("a", report(first=0, last=9, group=G1), T0 + 1)  # refreshing is allowed
+            self.assertEqual(runs(self.agg, T0 + 1), [[MOTORWAY, 0, 10, 0, G1]])
+            self.assertEqual(sorted(self.agg._sender_evidence.values()), [10, 10, 10])
+
+    def test_sender_counters_do_not_leak(self):
+        self.send("abc")
+        self.agg.add("d", report(), T0 + 600)
+        self.agg.state(T0 + 901)
+        self.assertEqual(list(self.agg._sender_evidence.values()), [5])
+        self.agg.add("e", report(time=T0 + 900), T0 + 1000)  # head expiry in add
+        self.assertEqual(list(self.agg._sender_evidence.values()), [5, 5])
+        self.agg.state(T0 + 2000)
+        self.assertEqual(self.agg._sender_evidence, {})
+        self.send("abc", now=T0 + 2000, time=T0 + 2000)
+        self.agg.state(calendar.timegm((2026, 11, 29, 9, 0, 0)))
+        self.assertEqual(self.agg._sender_evidence, {})
+
+    def test_clock_going_back_expires_rate_windows(self):
+        for _ in range(61):
+            self.agg.add("a", report(fid=99), T0 + 1000)
+        self.assertEqual(self.agg.add("a", report(fid=99), T0 + 1000), 429)
+        self.assertEqual(self.agg.add("a", report(), T0), 204)
+        with mock.patch.object(crowd, "MAX_SENDERS", 3):
+            agg = crowd.Aggregator(roads, random_bytes=zeros)
+            for sender in "xyz":
+                agg.add(sender, report(fid=99), T0 + 1000)
+            for sender in "abc":  # x, y and z are purged, though in order of window start they block the head
+                self.assertEqual(agg.add(sender, report(), T0), 204)
+            self.assertEqual(runs(agg, T0), [[MOTORWAY, 0, 5, 0, G1]])
 
 
 class ParseStateTest(unittest.TestCase):
