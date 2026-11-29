@@ -1,7 +1,8 @@
 import json
 import unittest
+from unittest import mock
 
-from traffic_server import cloud, matcher, storage
+from traffic_server import cloud, matcher, report_server, storage
 from traffic_server import traffic_format as tf
 
 # Ten seconds into a step of the timestamp of the files: the minutes that follow are in the same step.
@@ -96,6 +97,8 @@ class RunOnceTest(CloudTestCase):
                 "failed": 0,
                 "state_saved": True,
                 "errors": [],
+                "crowd_age": None,
+                "crowd_runs": 0,
             },
         )
         json.dumps(summary)
@@ -340,6 +343,124 @@ class RunOnceTest(CloudTestCase):
         self.assertEqual(self.public.writes, [])
 
 
+def crowd_state(made, regions) -> bytes:
+    """What the report server writes: {"<version>/<Region>": [[fid, first, count, reverse, group], ...]}."""
+    return json.dumps({"version": 1, "made": made, "regions": regions}).encode()
+
+
+CROWD_A = {"261110/A": [[30, 0, 3, 0, tf.G1]]}
+CROWD_RUN_A = tf.Run(30, 0, 3, False, tf.G1, True)
+
+
+class CrowdTest(CloudTestCase):
+    def put_crowd(self, made, regions=CROWD_A):
+        self.private.objects[report_server.STATE_NAME] = crowd_state(made, regions)
+
+    def test_constants(self):
+        self.assertEqual((cloud.CROWD_MAX_AGE_S, cloud.CROWD_MAX_FUTURE_S), (300, 60))
+        self.assertEqual(cloud.CROWD_STATE_NAME, "crowd/state.json")
+
+    def test_fresh_state_adds_its_runs_to_its_region_only(self):
+        self.put_crowd(T0 + 5)
+        summary = self.run_once(T0 + 20, (T0, SPEEDS))
+        self.assertEqual(self.published(A), JAM_A + [CROWD_RUN_A])
+        self.assertEqual(self.published(B), FREE_B)
+        self.assertEqual((summary["ok"], summary["crowd_age"], summary["crowd_runs"]), (True, 15, 1))
+        self.assertIn(report_server.STATE_NAME, self.private.reads)
+
+    def test_crowd_never_overrides_the_feed(self):
+        self.put_crowd(T0 + 5, {"261110/A": [[10, 0, 4, 0, tf.G0]], "261110/B": [[20, 0, 1, 0, tf.G0]]})
+        summary = self.run_once(T0 + 20, (T0, SPEEDS))
+        self.assertEqual(self.published(A), JAM_A + [tf.Run(10, 2, 2, False, tf.G0, True)])
+        self.assertEqual(self.published(B), FREE_B)
+        self.assertEqual(summary["crowd_runs"], 1)
+
+    def test_unusable_state_changes_nothing(self):
+        self.run_once(T0 + 20, (T0, SPEEDS))
+        cases = {
+            "301 s old": crowd_state(T0 + 80 - 301, CROWD_A),
+            "61 s ahead": crowd_state(T0 + 80 + 61, CROWD_A),
+            "malformed": b'{"version": 1, "made": ',
+            "not a state": crowd_state(T0 + 80, {"261110/A": [[30, 0, 0, 0, tf.G1]]}),
+            "unknown region": crowd_state(T0 + 80, {"261110/Z": [[30, 0, 3, 0, tf.G1]], "1/A": [[30, 0, 3, 0, tf.G1]]}),
+        }
+        for case, data in cases.items():
+            with self.subTest(case=case):
+                self.private.objects[report_server.STATE_NAME] = data
+                self.public.writes.clear()
+                summary = self.run_once(T0 + 80, (T0 + 60, SPEEDS), cold=True, level="INFO")
+                self.assertEqual(self.public.writes, [])
+                self.assertEqual(self.published(A), JAM_A)
+                self.assertTrue(summary["ok"])
+                self.assertEqual(summary["errors"], [])
+                self.assertEqual(summary["crowd_runs"], 0)
+                if case == "unknown region":
+                    self.assertEqual(summary["crowd_age"], 0)
+                else:
+                    self.assertIsNone(summary["crowd_age"])
+
+    def test_state_at_the_limits_is_used(self):
+        for made in (T0 + 80 - 300, T0 + 80 + 60):
+            with self.subTest(made=made):
+                self.put_crowd(made)
+                summary = self.run_once(T0 + 80, (T0 + 60, SPEEDS), cold=True)
+                self.assertEqual(self.published(A), JAM_A + [CROWD_RUN_A])
+                self.assertEqual(summary["crowd_age"], T0 + 80 - made)
+
+    def test_unreadable_state_is_a_warning_and_no_crowd(self):
+        self.put_crowd(T0 + 5)
+        self.private.fail_reads.add(report_server.STATE_NAME)
+        with self.assertLogs("traffic_server.cloud", "WARNING") as logs:
+            summary = cloud.run_once(self.public, self.private, lambda: (T0, SPEEDS), T0 + 20, memory=self.memory)
+        self.assertTrue(any(report_server.STATE_NAME in m for m in logs.output), logs.output)
+        self.assertEqual(self.published(A), JAM_A)
+        self.assertEqual(
+            (summary["ok"], summary["crowd_age"], summary["crowd_runs"], summary["errors"]), (True, None, 0, [])
+        )
+
+    def test_state_that_disappears_takes_its_runs_along(self):
+        self.put_crowd(T0 + 5)
+        self.run_once(T0 + 20, (T0, SPEEDS))
+        self.assertEqual(self.published(A), JAM_A + [CROWD_RUN_A])
+        del self.private.objects[report_server.STATE_NAME]
+        self.public.writes.clear()
+        summary = self.run_once(T0 + 80, (T0 + 60, SPEEDS), cold=True)
+        self.assertEqual(self.public.writes, [A])
+        self.assertEqual(self.published(A), JAM_A)
+        self.assertEqual((summary["crowd_age"], summary["crowd_runs"]), (None, 0))
+
+    def test_unchanged_feed_and_crowd_write_nothing_within_a_step(self):
+        self.put_crowd(T0 + 5)
+        self.run_once(T0 + 20, (T0, SPEEDS))
+        self.public.writes.clear()
+        for minute in range(1, 5):
+            # The report server writes its state every minute, with a new time and the same jams.
+            self.put_crowd(T0 + 5 + 60 * minute)
+            summary = self.run_once(T0 + 20 + 60 * minute, (T0 + 60 * minute, SPEEDS), cold=True)
+            self.assertEqual((summary["changed"], summary["crowd_runs"]), (0, 1))
+        self.assertEqual(self.public.writes, [])
+
+    def test_crowd_runs_are_published_when_the_feed_is_stale(self):
+        self.run_once(T0 + 20, (T0, SPEEDS))
+        self.put_crowd(T0 + 400)
+        summary = self.run_once(T0 + 410, error=OSError("HTTP 503"), cold=True, level="WARNING")
+        self.assertTrue(summary["stale"])
+        self.assertEqual(self.published(A), [CROWD_RUN_A])
+        self.assertEqual(self.published(B), [])
+        self.assertEqual(summary["crowd_runs"], 1)
+
+    def test_crowd_that_would_exceed_the_limit_of_the_app_is_left_out(self):
+        self.put_crowd(T0 + 5)
+        with mock.patch.object(tf, "MAX_SEGMENTS", 4):
+            summary = self.run_once(T0 + 20, (T0, SPEEDS), level="WARNING")
+        self.assertEqual(self.published(A), JAM_A)
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["crowd_runs"], 0)
+        self.assertEqual(len(summary["errors"]), 1)
+        self.assertIn(A, summary["errors"][0])
+        self.assertIn("crowd", summary["errors"][0])
+
+
 class RegionsTest(CloudTestCase):
     def test_regions_are_read_once_in_ten_minutes(self):
         self.run_once(T0, (T0, SPEEDS))
@@ -348,7 +469,8 @@ class RegionsTest(CloudTestCase):
         self.private.reads.clear()
         summary = self.run_once(T0 + 599, (T0 + 590, SPEEDS))
         self.assertEqual(self.private.lists, 1)
-        self.assertEqual(self.private.reads, [cloud.STATE_NAME])
+        # The state of the samples and the crowd state, every cycle; no match file.
+        self.assertEqual(self.private.reads, [cloud.STATE_NAME, cloud.CROWD_STATE_NAME])
         self.assertEqual(summary["regions"], 2)
 
         # A new match file needs no new deployment.

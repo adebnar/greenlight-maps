@@ -1,7 +1,7 @@
 """Traffic server: turns an open traffic feed into the static files the app downloads.
 
   python3 -m traffic_server match   --roads R.roads.tsv --out match/261110/R.match.json [--config metro_config.xml.gz]
-  python3 -m traffic_server publish --match match --out www [--once] [--samples stat_sample.xml.gz]
+  python3 -m traffic_server publish --match match --out www [--once] [--samples stat_sample.xml.gz] [--crowd-state F]
   python3 -m traffic_server serve   --public-bucket B --private-bucket P   (on Google Cloud, without a server)
   python3 -m traffic_server rematch --private-bucket P --token-command "..." --work W --traffic-tool T   (once a day)
   python3 -m traffic_server reports --private-bucket P [--trust-forwarded]   (the crowd reports, behind a proxy)
@@ -117,8 +117,33 @@ def cmd_match(args) -> int:
     return 0
 
 
-def _publish_once(regions: publisher.Regions, read: Callable[[], Optional[publisher.Sample]], out_dir: str) -> int:
-    """Publishes one sample as it is, whatever its age. Without a sample the files stay as they are."""
+def crowd_reader(path: Optional[str]) -> Callable[[float], publisher.CrowdRuns]:
+    """The crowd runs of the state in |path| at a time, read anew every time; none without a usable state."""
+
+    def read(now: float) -> publisher.CrowdRuns:
+        if not path:
+            return {}
+        try:
+            with open(path, "rb") as f:
+                data: Optional[bytes] = f.read()
+        except FileNotFoundError:
+            data = None
+        except OSError as e:
+            log.warning("Cannot read %s: %s", path, e)
+            data = None
+        return cloud.crowd_runs(data, now)[1]
+
+    return read
+
+
+def _publish_once(
+    regions: publisher.Regions,
+    read: Callable[[], Optional[publisher.Sample]],
+    out_dir: str,
+    crowd_runs: Callable[[float], publisher.CrowdRuns],
+) -> int:
+    """Publishes one sample as it is, whatever its age. Without a sample the files stay as they are.
+    The crowd state is used only when it is recent, as in every cycle."""
     try:
         sample = read()
     except (OSError, ValueError) as e:
@@ -129,7 +154,8 @@ def _publish_once(regions: publisher.Regions, read: Callable[[], Optional[publis
         return 1
     timestamp, speeds = sample
     log.info("Sample of %sZ: %d stations with a speed", time.strftime("%H:%M:%S", time.gmtime(timestamp)), len(speeds))
-    changed, failed = publisher.write_files(regions, speeds, out_dir)
+    now = time.time()
+    changed, failed = publisher.write_files(regions, speeds, out_dir, now, crowd_runs(now))
     log.info("%d of %d files changed", changed, len(regions))
     return 1 if failed else 0
 
@@ -151,13 +177,14 @@ def cmd_publish(args) -> int:
 
     publisher.remove_leftovers(args.out)
     read = sample_reader(args.samples)
+    crowd_runs = crowd_reader(args.crowd_state)
     if args.once:
-        return _publish_once(regions, read, args.out)
+        return _publish_once(regions, read, args.out, crowd_runs)
 
     # As exceptions in the loop, so that it leaves "no traffic" behind. See Publisher.run().
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    publisher.Publisher(regions, args.out, read, args.window, args.max_age).run(args.interval)
+    publisher.Publisher(regions, args.out, read, args.window, args.max_age, crowd=crowd_runs).run(args.interval)
     return 0
 
 
@@ -310,6 +337,9 @@ def main() -> int:
     p.add_argument("--window", type=int, default=90, help="seconds of samples the published speed is the median of")
     p.add_argument("--max-age", type=int, default=300, help="seconds after which the last sample is no longer published")
     p.add_argument("--once", action="store_true", help="publish one sample and exit")
+    p.add_argument(
+        "--crowd-state", help="state.json of the report server (reports --state-dir D writes D/crowd/state.json)"
+    )
     p.set_defaults(func=cmd_publish)
 
     s = sub.add_parser("serve", help="an HTTP server that writes the traffic files to a bucket, once per POST /")

@@ -86,6 +86,25 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/")[0], 200)
         self.assertEqual(self.calls, 4)
 
+    def test_log_line_tells_of_the_crowd(self):
+        with_crowd = json.loads(service._log_line({**SUMMARY, "regions": 2, "crowd_age": 15, "crowd_runs": 12}))
+        self.assertEqual(
+            with_crowd["message"], "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed, 12 crowd stretches"
+        )
+        self.assertEqual((with_crowd["ok"], with_crowd["severity"], with_crowd["crowd_runs"]), (True, "INFO", 12))
+        without = json.loads(service._log_line({**SUMMARY, "regions": 2, "crowd_age": None, "crowd_runs": 0}))
+        self.assertEqual(
+            without["message"], "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed, no crowd state"
+        )
+        self.assertTrue(without["ok"])
+        quiet = json.loads(service._log_line({**SUMMARY, "regions": 2, "crowd_age": 40, "crowd_runs": 0}))
+        self.assertEqual(quiet["message"], "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed")
+        # A summary of before, without the crowd, reads as it did.
+        self.assertEqual(
+            json.loads(service._log_line({**SUMMARY, "regions": 2}))["message"],
+            "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed",
+        )
+
     def test_get_is_a_health_check(self):
         status, content_type, body = self.request("GET", "/")
         self.assertEqual((status, body), (200, b"ok\n"))

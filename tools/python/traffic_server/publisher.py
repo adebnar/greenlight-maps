@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 Regions = Dict[Tuple[int, str], Dict[str, matcher.Station]]
 # The time stamp of the feed and the speed in mph by station.
 Sample = Tuple[int, Dict[str, float]]
+# (map version, region name) -> the jams the crowd reported there, crowd runs of crowd.parse_state().
+CrowdRuns = Dict[Tuple[int, str], List[tf.Run]]
 
 
 def speed_group(speed_mph: float, limit_mph: float) -> Optional[int]:
@@ -86,6 +88,53 @@ def build_runs(matching: Dict[str, matcher.Station], speeds: Dict[str, float]) -
     return runs
 
 
+def merge_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> List[tf.Run]:
+    """The runs of the feed with the jams of the crowd where the feed has no value.
+
+    Per segment and direction the value of the feed wins, whatever it is; among runs of the feed that share a
+    segment the later one counts, as in the file. A crowd run that is no jam (G4 and above: a crowd never closes a
+    road, and "free" is not published) or that reaches beyond MAX_SEGMENTS_IN_FEATURE is dropped; among crowd runs
+    that share a segment the later one counts too. The result is ordered by feature, direction and segment, has no
+    segment in two runs, and joins consecutive equal segments. Raises ValueError for a run of the feed that
+    tf.encode() would refuse for its segments.
+    """
+    values: Dict[Tuple[int, bool, int], Tuple[int, bool]] = {}
+    for r in feed:
+        if r.count < 1 or r.first < 0 or r.first + r.count > tf.MAX_SEGMENTS_IN_FEATURE:
+            # As tf.encode() would: a broken matching is not left out without a word.
+            raise ValueError(f"Segments out of range: {r}")
+        for segment in range(r.first, r.first + r.count):
+            values[(r.fid, r.reverse, segment)] = (r.group, False)
+    from_feed = set(values)
+    for r in crowd_runs:
+        if r.group >= tf.G4 or r.first < 0 or r.count < 1 or r.first + r.count > tf.MAX_SEGMENTS_IN_FEATURE:
+            continue
+        for segment in range(r.first, r.first + r.count):
+            key = (r.fid, r.reverse, segment)
+            if key not in from_feed:
+                values[key] = (r.group, True)
+    merged: List[tf.Run] = []
+    for (fid, reverse, segment), (group, crowd) in sorted(values.items()):
+        last = merged[-1] if merged else None
+        if (last is not None and (last.fid, last.reverse, last.group, last.crowd) == (fid, reverse, group, crowd)
+                and last.first + last.count == segment):
+            merged[-1] = last._replace(count=last.count + 1)
+        else:
+            merged.append(tf.Run(fid, segment, 1, reverse, group, crowd))
+    return merged
+
+
+def runs_with_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> Tuple[List[tf.Run], bool]:
+    """The runs of a file, and whether the crowd runs were left out: the feed's traffic is never dropped to make
+    room for the crowd's within MAX_SEGMENTS. Without crowd runs the runs of the feed are as they were."""
+    if not crowd_runs:
+        return feed, False
+    merged = merge_crowd(feed, crowd_runs)
+    if sum(r.count for r in merged) > tf.MAX_SEGMENTS:
+        return feed, True
+    return merged, False
+
+
 def load_regions(match_dir: str) -> Regions:
     """Reads <match_dir>/<map version>/<Region>.match.json."""
     regions: Regions = {}
@@ -132,8 +181,15 @@ def _write_file(path: str, data: bytes, out_dir: str) -> bool:
     return True
 
 
-def write_files(regions: Regions, speeds: Dict[str, float], out_dir: str, now: Optional[float] = None) -> Tuple[int, int]:
-    """Writes <out_dir>/<map version>/<Region>.traffic. Returns the numbers of files that changed and that failed.
+def write_files(
+    regions: Regions,
+    speeds: Dict[str, float],
+    out_dir: str,
+    now: Optional[float] = None,
+    crowd: Optional[CrowdRuns] = None,
+) -> Tuple[int, int]:
+    """Writes <out_dir>/<map version>/<Region>.traffic, with the jams of |crowd| merged in (see merge_crowd()).
+    Returns the numbers of files that changed and that failed.
 
     A file is replaced in one step, so a web server never sends half of it, and a file that
     did not change is left alone, so the web server keeps answering "not modified". The files say
@@ -144,7 +200,11 @@ def write_files(regions: Regions, speeds: Dict[str, float], out_dir: str, now: O
     for (version, region), matching in regions.items():
         # A region that cannot be written must not keep the others from being written.
         try:
-            data = tf.encode(build_runs(matching, speeds), timestamp)
+            runs, left_out = runs_with_crowd(build_runs(matching, speeds), (crowd or {}).get((version, region), []))
+            if left_out:
+                log.warning("%d/%s: crowd runs left out, the file would have more than %d segments", version, region,
+                            tf.MAX_SEGMENTS)
+            data = tf.encode(runs, timestamp)
             version_dir = os.path.join(out_dir, str(version))
             os.makedirs(version_dir, exist_ok=True)
             changed += _write_file(os.path.join(version_dir, region + TRAFFIC_SUFFIX), data, out_dir)
@@ -198,14 +258,17 @@ class Publisher:
         max_age_s: int,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        crowd: Optional[Callable[[float], CrowdRuns]] = None,
     ):
-        """|read| returns a sample, or None if the feed has nothing new, or raises."""
+        """|read| returns a sample, or None if the feed has nothing new, or raises. |crowd| returns the crowd runs
+        to merge in at the time it is given, every cycle; nothing of the crowd without it."""
         self._regions = regions
         self._out_dir = out_dir
         self._read = read
         self._max_age_s = max_age_s
         self._clock = clock
         self._monotonic = monotonic
+        self._crowd = crowd
         self._smoother = Smoother(window_s)
         # Until the first sample, the start stands for it: a feed that never answers is stale too.
         self._news_at = monotonic()
@@ -263,7 +326,15 @@ class Publisher:
             log.exception("No new sample")
 
         speeds = self._speeds()
-        changed, failed = write_files(self._regions, speeds, self._out_dir, self._clock())
+        now = self._clock()
+        crowd: CrowdRuns = {}
+        if self._crowd is not None:
+            try:
+                crowd = self._crowd(now)
+            except Exception:
+                # The traffic of the feed is published all the same.
+                log.exception("No crowd runs")
+        changed, failed = write_files(self._regions, speeds, self._out_dir, now, crowd)
         log.info("%d stations with a speed, %d of %d files changed", len(speeds), changed, len(self._regions))
         if not failed:
             _touch(os.path.join(self._out_dir, HEARTBEAT_FILE))

@@ -38,6 +38,11 @@ def _log_line(summary: dict) -> str:
             summary.get("failed"),
             ", no traffic (feed stopped)" if summary.get("stale") else "",
         )
+        if summary.get("crowd_runs"):
+            message += f", {summary['crowd_runs']} crowd stretches"
+        # Only in a summary that knows of the crowd.
+        if "crowd_age" in summary and summary["crowd_age"] is None:
+            message += ", no crowd state"
         if summary.get("errors"):
             message += "; " + "; ".join(str(e) for e in summary["errors"])
     return json.dumps({"severity": "INFO" if summary.get("ok") else "ERROR", "message": message, **summary})

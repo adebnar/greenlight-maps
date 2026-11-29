@@ -53,6 +53,113 @@ MATCHING = {
 }
 
 
+def crowd(fid, first, count, group, reverse=False):
+    return tf.Run(fid, first, count, reverse, group, True)
+
+
+class MergeCrowdTest(unittest.TestCase):
+    def test_crowd_only(self):
+        runs = [crowd(7, 0, 3, tf.G1), crowd(5, 2, 2, tf.G2, True)]
+        self.assertEqual(publisher.merge_crowd([], runs), [crowd(5, 2, 2, tf.G2, True), crowd(7, 0, 3, tf.G1)])
+
+    def test_feed_only(self):
+        feed = [tf.Run(9, 0, 2, False, tf.G5), tf.Run(3, 4, 1, True, tf.G2)]
+        self.assertEqual(publisher.merge_crowd(feed, []), sorted(feed))
+
+    def test_the_feed_wins_segment_by_segment(self):
+        merged = publisher.merge_crowd([tf.Run(10, 3, 3, False, tf.G2)], [crowd(10, 0, 10, tf.G1)])
+        self.assertEqual(merged, [crowd(10, 0, 3, tf.G1), tf.Run(10, 3, 3, False, tf.G2), crowd(10, 6, 4, tf.G1)])
+
+    def test_the_feed_wins_also_when_it_is_free(self):
+        # A crowd jam never overrides a value of the official feed, not even "free".
+        merged = publisher.merge_crowd([tf.Run(10, 0, 4, False, tf.G5)], [crowd(10, 2, 4, tf.G0)])
+        self.assertEqual(merged, [tf.Run(10, 0, 4, False, tf.G5), crowd(10, 4, 2, tf.G0)])
+
+    def test_a_closure_of_the_feed_stays(self):
+        merged = publisher.merge_crowd([tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)], [crowd(10, 0, 3, tf.G2)])
+        closed = tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)
+        self.assertEqual(merged, [crowd(10, 0, 1, tf.G2), closed, crowd(10, 2, 1, tf.G2)])
+
+    def test_directions_are_independent(self):
+        merged = publisher.merge_crowd([tf.Run(10, 0, 2, False, tf.G3)], [crowd(10, 0, 2, tf.G1, True)])
+        self.assertEqual(merged, [tf.Run(10, 0, 2, False, tf.G3), crowd(10, 0, 2, tf.G1, True)])
+
+    def test_overlapping_feed_runs_keep_their_meaning_and_no_longer_overlap(self):
+        # In the file a segment in two runs has the value of the later one.
+        feed = [tf.Run(10, 0, 4, False, tf.G5), tf.Run(10, 2, 4, False, tf.G2), tf.Run(10, 6, 1, False, tf.G2)]
+        merged = publisher.merge_crowd(feed, [crowd(10, 0, 9, tf.G1)])
+        self.assertEqual(
+            merged, [tf.Run(10, 0, 2, False, tf.G5), tf.Run(10, 2, 5, False, tf.G2), crowd(10, 7, 2, tf.G1)]
+        )
+
+    def test_consecutive_equal_segments_are_joined(self):
+        merged = publisher.merge_crowd([], [crowd(10, 0, 2, tf.G1), crowd(10, 2, 3, tf.G1), crowd(10, 5, 1, tf.G2)])
+        self.assertEqual(merged, [crowd(10, 0, 5, tf.G1), crowd(10, 5, 1, tf.G2)])
+        # Not a crowd run with a feed run of the same group.
+        merged = publisher.merge_crowd([tf.Run(10, 0, 2, False, tf.G1)], [crowd(10, 2, 2, tf.G1)])
+        self.assertEqual(merged, [tf.Run(10, 0, 2, False, tf.G1), crowd(10, 2, 2, tf.G1)])
+
+    def test_crowd_runs_that_are_not_jams_are_ignored(self):
+        # A crowd run never closes a road, and "free" is not published.
+        runs = [crowd(10, 0, 2, tf.G4), crowd(11, 0, 2, tf.G5), crowd(12, 0, 2, tf.TEMP_BLOCK), crowd(13, 0, 1, tf.G3)]
+        self.assertEqual(publisher.merge_crowd([], runs), [crowd(13, 0, 1, tf.G3)])
+
+    def test_crowd_run_beyond_the_feature_is_dropped(self):
+        too_long = crowd(10, tf.MAX_SEGMENTS_IN_FEATURE - 1, 2, tf.G1)
+        last = crowd(11, tf.MAX_SEGMENTS_IN_FEATURE - 1, 1, tf.G1)
+        self.assertEqual(publisher.merge_crowd([], [too_long, last]), [last])
+
+    def test_no_segment_in_two_runs_and_the_file_round_trips(self):
+        feed = [tf.Run(10, 3, 3, False, tf.G2), tf.Run(10, 4, 4, False, tf.G0), tf.Run(12, 0, 1, True, tf.TEMP_BLOCK)]
+        runs = [crowd(10, 0, 10, tf.G1), crowd(10, 8, 4, tf.G3), crowd(12, 0, 5, tf.G2, True), crowd(13, 1, 1, tf.G0)]
+        merged = publisher.merge_crowd(feed, runs)
+        seen = set()
+        for r in merged:
+            for segment in range(r.first, r.first + r.count):
+                self.assertNotIn((r.fid, r.reverse, segment), seen)
+                seen.add((r.fid, r.reverse, segment))
+        self.assertEqual(tf.decode(tf.encode(merged, 1795806000)), merged)
+        self.assertEqual(
+            merged,
+            [
+                crowd(10, 0, 3, tf.G1),
+                tf.Run(10, 3, 1, False, tf.G2),
+                tf.Run(10, 4, 4, False, tf.G0),
+                crowd(10, 8, 4, tf.G3),
+                tf.Run(12, 0, 1, True, tf.TEMP_BLOCK),
+                crowd(12, 1, 4, tf.G2, True),
+                crowd(13, 1, 1, tf.G0),
+            ],
+        )
+
+    def test_merge_is_deterministic(self):
+        feed = [tf.Run(10, 3, 3, False, tf.G2)]
+        runs = [crowd(11, 0, 2, tf.G1), crowd(10, 0, 10, tf.G1)]
+        self.assertEqual(publisher.merge_crowd(feed, runs), publisher.merge_crowd(feed, list(reversed(runs))))
+
+
+class WriteFilesCrowdTest(unittest.TestCase):
+    def test_crowd_runs_go_to_their_region(self):
+        with tempfile.TemporaryDirectory() as out:
+            regions = {(261110, "R"): MATCHING, (261110, "Other"): {}}
+            jams = {(261110, "R"): [crowd(30, 0, 2, tf.G1)], (261110, "Unknown"): [crowd(31, 0, 1, tf.G1)]}
+            self.assertEqual(publisher.write_files(regions, {"S2": 59.0}, out, 1795806010, jams), (2, 0))
+            with open(os.path.join(out, "261110", "R.traffic"), "rb") as f:
+                self.assertEqual(tf.decode(f.read()), [tf.Run(10, 2, 4, False, tf.G5), crowd(30, 0, 2, tf.G1)])
+            with open(os.path.join(out, "261110", "Other.traffic"), "rb") as f:
+                self.assertEqual(tf.decode(f.read()), [])
+
+    def test_crowd_runs_are_left_out_rather_than_exceed_the_limit_of_the_app(self):
+        feed = [tf.Run(10, 0, 3, False, tf.G2)]
+        with mock.patch.object(tf, "MAX_SEGMENTS", 4):
+            runs, left_out = publisher.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
+            self.assertEqual((runs, left_out), (feed, True))
+            runs, left_out = publisher.runs_with_crowd(feed, [crowd(11, 0, 1, tf.G1)])
+            self.assertEqual((runs, left_out), (feed + [crowd(11, 0, 1, tf.G1)], False))
+        # Without crowd runs the runs of the feed are as they were.
+        self.assertEqual(publisher.runs_with_crowd(feed, []), (feed, False))
+
+
 class PublisherTest(unittest.TestCase):
     def test_runs(self):
         runs = publisher.build_runs(MATCHING, {"S1": 20.0, "S3": 50.0, "S9": 1.0})
@@ -277,6 +384,27 @@ class LoopTest(unittest.TestCase):
         self.wall -= 2 * 86400
         self.cycle(None)
         self.assertEqual(self.published(), [tf.G3])
+
+    def test_crowd_runs_are_merged_every_cycle(self):
+        jams = {(261110, "Empty"): [crowd(30, 0, 2, tf.G1)]}
+        self.pub = publisher.Publisher(
+            self.regions, self.out, self.read, window_s=90, max_age_s=300, clock=lambda: self.wall,
+            monotonic=lambda: self.mono, crowd=lambda now: jams if now == self.wall else {},
+        )
+        self.cycle((self.T0, {"S2": 20.0}))
+        self.assertEqual(self.published("Empty"), [tf.G1])
+        self.assertEqual(self.published(), [tf.G3])
+        jams = {}
+        self.cycle(None)
+        self.assertEqual(self.published("Empty"), [])
+        # Also when the feed has stopped.
+        jams = {(261110, "R"): [crowd(30, 0, 2, tf.G2)]}
+        self.cycle(*[None] * 11)
+        self.assertEqual(self.published(), [tf.G2])
+        # Not in the "no traffic" of the end.
+        with self.assertLogs("traffic_server", "INFO"):
+            self.pub.clear()
+        self.assertEqual(self.published(), [])
 
     def test_heartbeat(self):
         path = os.path.join(self.out, ".heartbeat")

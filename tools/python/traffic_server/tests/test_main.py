@@ -2,6 +2,7 @@ import argparse
 import gzip
 import http.client
 import io
+import json
 import os
 import signal
 import socket
@@ -120,8 +121,11 @@ class SampleReaderTest(unittest.TestCase):
         self.assertEqual([c[0] for c in read.call_args_list], [(URL, None), (URL, None), (URL, '"good"')])
 
 
-def publish_args(match, out, samples, once=True, interval=30):
-    return argparse.Namespace(match=match, out=out, samples=samples, interval=interval, window=90, max_age=300, once=once)
+def publish_args(match, out, samples, once=True, interval=30, crowd_state=None):
+    return argparse.Namespace(
+        match=match, out=out, samples=samples, interval=interval, window=90, max_age=300, once=once,
+        crowd_state=crowd_state,
+    )
 
 
 class PublishCommandTest(unittest.TestCase):
@@ -174,6 +178,35 @@ class PublishCommandTest(unittest.TestCase):
         with open(os.path.join(self.out, "261110"), "w"):
             pass
         self.assertEqual(self.once(), 1)
+
+    def test_crowd_state(self):
+        crowd_state = os.path.join(os.path.dirname(self.out), "state.json")
+        crowd_run = tf.Run(30, 0, 2, False, tf.G1, True)
+
+        def once():
+            with self.assertLogs("traffic_server", "INFO"):
+                return main.cmd_publish(publish_args(self.match, self.out, self.samples, crowd_state=crowd_state))
+
+        # Missing: no crowd runs, and not a failure.
+        self.assertEqual(once(), 0)
+        self.assertEqual(self.published(), JAM)
+        for made, expected in ((time.time() - 10, JAM + [crowd_run]), (time.time() - 400, JAM)):
+            with self.subTest(age=int(time.time() - made)):
+                with open(crowd_state, "w") as f:
+                    json.dump({"version": 1, "made": int(made), "regions": {"261110/R": [[30, 0, 2, 0, tf.G1]]}}, f)
+                self.assertEqual(once(), 0)
+                self.assertEqual(self.published(), expected)
+
+    def test_crowd_state_is_read_every_cycle(self):
+        crowd_state = os.path.join(os.path.dirname(self.out), "state.json")
+        read = main.crowd_reader(crowd_state)
+        now = time.time()
+        self.assertEqual(read(now), {})
+        with open(crowd_state, "w") as f:
+            json.dump({"version": 1, "made": int(now), "regions": {"261110/R": [[30, 0, 2, 0, tf.G1]]}}, f)
+        self.assertEqual(read(now), {(261110, "R"): [tf.Run(30, 0, 2, False, tf.G1, True)]})
+        os.unlink(crowd_state)
+        self.assertEqual(read(now), {})
 
     def test_leftover_temporary_files_are_removed_at_start(self):
         os.makedirs(self.out)
