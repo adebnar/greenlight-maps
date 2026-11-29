@@ -208,6 +208,15 @@ class MatcherTest(unittest.TestCase):
         self.assertEqual(roads[0], matcher.Road(60, True, "trunk", False, "I 35", [(44.5, -93.2), (44.6, -93.2)]))
         self.assertEqual((roads[1].oneway, roads[1].link, roads[1].ref, len(roads[1].points)), (False, True, "", 3))
 
+    def test_motorway_matches_as_trunk_did(self):
+        trunk = self.match([road(10, line(44.90, 44.94, -93.25, 8), cls="trunk")])
+        self.assertTrue(any(st.runs for st in trunk.values()))
+        self.assertEqual(self.match([road(10, line(44.90, 44.94, -93.25, 8), cls="motorway")]), trunk)
+
+    def test_load_motorway(self):
+        roads = matcher.load_roads(io.StringIO("60\t1\tmotorway\t0\tI 35\t44.5,-93.2;44.6,-93.2\n"))
+        self.assertEqual(roads[0].cls, "motorway")
+
     def test_json_round_trip(self):
         m = self.match([road(10, line(44.90, 44.94, -93.25, 8))])
         self.assertEqual(matcher.from_json(matcher.to_json(m)), m)

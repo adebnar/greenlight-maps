@@ -10,6 +10,7 @@
 
 #include "routing_common/car_model.hpp"
 
+#include "indexer/classificator.hpp"
 #include "indexer/classificator_loader.hpp"
 #include "indexer/feature.hpp"
 #include "indexer/feature_processor.hpp"
@@ -96,6 +97,14 @@ void ExtractSegments(std::string const & mwmPath, std::vector<TrafficInfo::RoadS
   });
 }
 
+// Whether the road is a motorway (or its link) rather than another road of the trunk class.
+bool IsMotorway(feature::TypesHolder const & types)
+{
+  auto const & c = classif();
+  return types.Has(c.GetTypeByPath({"highway", "motorway"})) ||
+         types.Has(c.GetTypeByPath({"highway", "motorway_link"}));
+}
+
 // Writes the roads that traffic feeds report on. Returns false if the file cannot be written.
 bool DumpRoads(std::string const & mwmPath, std::string const & path)
 {
@@ -112,7 +121,7 @@ bool DumpRoads(std::string const & mwmPath, std::string const & path)
     char const * cls = nullptr;
     switch (ftypes::GetHighwayClass(types))
     {
-    case ftypes::HighwayClass::Trunk: cls = "trunk"; break;
+    case ftypes::HighwayClass::Trunk: cls = IsMotorway(types) ? "motorway" : "trunk"; break;
     case ftypes::HighwayClass::Primary: cls = "primary"; break;
     case ftypes::HighwayClass::Secondary: cls = "secondary"; break;
     default:

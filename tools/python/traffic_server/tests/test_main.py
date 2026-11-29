@@ -389,7 +389,8 @@ class RematchCommandTest(unittest.TestCase):
         code, text = self.run_command(regions=["R"])
         self.assertEqual(code, 0)
         self.assertEqual(self.urls, [])
-        self.assertEqual(len(self.store.writes), 1)
+        # The match file and the index of the first run.
+        self.assertEqual(len(self.store.writes), 2)
         self.assertIn("unchanged", text)
 
     def test_map_version_can_be_given(self):

@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from traffic_server import matcher, mndot, rematch, storage
+from traffic_server import matcher, mndot, rematch, roads_index, storage
 
 # One eastbound corridor along a road of four points, with a station on every node.
 NODES = [(45.0, -93.30), (45.0, -93.29), (45.0, -93.28), (45.0, -93.27)]
@@ -23,6 +23,10 @@ def roads():
 
 def name(version, region):
     return f"match/{version}/{region}.match.json"
+
+
+def index_name(version, region):
+    return roads_index.name(version, region)
 
 
 def with_roads(store, version, region):
@@ -75,14 +79,54 @@ class RematchTest(unittest.TestCase):
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         self.assertEqual(results[0].action, rematch.UNCHANGED)
-        self.assertEqual(store.writes, [name(261201, "R")])
+        self.assertEqual(store.writes, [name(261201, "R"), index_name(261201, "R")])
+
+    def test_new_version_uploads_the_index(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(store.writes, [name(261201, "R"), index_name(261201, "R")])
+        self.assertEqual(store.objects[index_name(261201, "R")], roads_index.build(roads()))
+        self.assertEqual(store.metadata[index_name(261201, "R")], ("application/json", "no-store"))
+
+    def test_second_run_writes_neither(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(len(store.writes), 2)
+
+    def test_changed_index_is_uploaded_alone(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        store.objects[index_name(261201, "R")] = b"old"
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(results[0].action, rematch.UNCHANGED)
+        self.assertEqual(store.writes[2:], [index_name(261201, "R")])
+
+    def test_failed_index_write_is_a_failure(self):
+        class Broken(storage.MemoryStore):
+            def write(self, name, *args):
+                if name.startswith("roads/"):
+                    raise OSError("denied")
+                super().write(name, *args)
+
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(), Broken())
+        self.assertEqual(results[0].action, rematch.FAILED)
+        self.assertIn("denied", results[0].detail)
+
+    def test_refused_matching_writes_no_index(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        store.objects.pop(index_name(261201, "R"))
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        self.assertEqual(results[0].action, rematch.REFUSED)
+        self.assertNotIn(index_name(261201, "R"), store.objects)
 
     def test_changed_configuration_is_uploaded(self):
         store = storage.MemoryStore()
         rematch.rematch(261201, ["R"], corridors(("S1", "S2", "S3")), Calls(), store)
         results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         self.assertEqual(results[0].action, rematch.UPLOADED)
-        self.assertEqual(len(store.writes), 2)
+        self.assertEqual(store.writes.count(name(261201, "R")), 2)
 
     def test_collapse_against_the_same_version_is_refused(self):
         store = storage.MemoryStore()
@@ -136,7 +180,7 @@ class RematchTest(unittest.TestCase):
         results = rematch.rematch(261201, ["Bad", "Good"], corridors(), Roads(), store)
         self.assertEqual([r.action for r in results], [rematch.FAILED, rematch.UPLOADED])
         self.assertIn("no such map", results[0].detail)
-        self.assertEqual(store.writes, [name(261201, "Good")])
+        self.assertEqual(store.writes, [name(261201, "Good"), index_name(261201, "Good")])
 
     def test_failed_upload_is_a_failure(self):
         class Broken(storage.MemoryStore):
@@ -216,7 +260,15 @@ class RoadsOfTest(unittest.TestCase):
     def test_map_file_is_not_kept(self):
         self.roads_of()(261201, "R")
         left = [f for _, _, files in os.walk(self.work) for f in files]
-        self.assertEqual(left, ["R.roads.tsv"])
+        self.assertEqual(left, ["R.roads2.tsv"])
+
+    def test_roads_exported_before_motorways_were_told_apart_are_not_read(self):
+        os.makedirs(os.path.join(self.work, "261201"))
+        old = os.path.join(self.work, "261201", "R.roads.tsv")
+        with open(old, "w", encoding="utf-8") as f:
+            f.write("8\t1\ttrunk\t0\tI 35\t45.0,-93.30;45.0,-93.29\n")
+        self.assertEqual([r.fid for r in self.roads_of()(261201, "R")], [7])
+        self.assertEqual(len(self.exports), 1)
 
     def test_failed_export_leaves_nothing_to_read_next_time(self):
         def export(mwm, out):

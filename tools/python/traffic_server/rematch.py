@@ -14,7 +14,7 @@ import os
 import urllib.parse
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from traffic_server import cloud, matcher, mndot, publisher
+from traffic_server import cloud, matcher, mndot, publisher, roads_index
 from traffic_server.storage import Store
 
 UPLOADED = "uploaded"
@@ -30,7 +30,8 @@ MIN_SHARE = 0.8
 MATCH_CONTENT_TYPE = "application/json"
 MATCH_CACHE_CONTROL = "no-store"
 MWM_SUFFIX = ".mwm"
-ROADS_SUFFIX = ".roads.tsv"
+# Not ".roads.tsv": those exports do not tell motorways from trunk roads and must not be read.
+ROADS_SUFFIX = ".roads2.tsv"
 _MAX_ERROR_TEXT = 200
 
 RoadsOf = Callable[[int, str], List[matcher.Road]]
@@ -127,18 +128,25 @@ def rematch(
         try:
             if names is None:
                 names = _names(store)
-            matching = matcher.match(corridors, roads_of(version, region), matcher.Params())
+            region_roads = roads_of(version, region)
+            matching = matcher.match(corridors, region_roads, matcher.Params())
             stations = with_roads(matching)
             data = matcher.to_json(matching).encode("utf-8")
             current, reference = _reference(store, names, version, region)
             if data == current:
-                results.append(Result(region, UNCHANGED, stations, ""))
+                result = Result(region, UNCHANGED, stations, "")
             elif reference is not None and stations < min_share * reference:
-                results.append(Result(region, REFUSED, stations, f"{stations} stations with roads, {reference} before"))
+                result = Result(region, REFUSED, stations, f"{stations} stations with roads, {reference} before")
             else:
                 store.write(_name(version, region), data, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
                 detail = f"{reference} stations with roads before" if reference is not None else "new"
-                results.append(Result(region, UPLOADED, stations, detail))
+                result = Result(region, UPLOADED, stations, detail)
+            if result.action != REFUSED:
+                index_name = roads_index.name(version, region)
+                index = roads_index.build(region_roads)
+                if store.read(index_name) != index:
+                    store.write(index_name, index, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
+            results.append(result)
         except (OSError, ValueError) as e:
             results.append(Result(region, FAILED, stations, f"{type(e).__name__}: {e}"[:_MAX_ERROR_TEXT]))
     return results
@@ -157,7 +165,7 @@ def roads_source(
     download: Callable[[str, str], None],
     export: Callable[[str, str], None],
 ) -> RoadsOf:
-    """The roads of <maps_url>/<version>/<Region>.mwm, kept as <work_dir>/<version>/<Region>.roads.tsv.
+    """The roads of <maps_url>/<version>/<Region>.mwm, kept as <work_dir>/<version>/<Region>.roads2.tsv.
 
     |download(url, path)| fetches a map file and |export(mwm path, roads path)| is traffic_tool --dump_roads.
     """

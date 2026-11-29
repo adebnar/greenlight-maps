@@ -16,6 +16,12 @@ main highways of Minnesota, every 30 seconds.
 | Match the feed to the roads | once per map file, and when the feed's configuration changes | `traffic_server match` (Python) | roads, `metro_config.xml.gz` | `<version>/<Region>.match.json` |
 | Publish | every 30 seconds | `traffic_server publish` (Python) | matching, `stat_sample.xml.gz` | `<version>/<Region>.traffic` |
 
+The road export has one line per road: feature id, one-way (0/1), class, link (0/1), ref and the
+points. The class is `motorway` for `highway=motorway` and `motorway_link`, `trunk` for the other
+roads of the trunk class, then `primary` and `secondary`; the matcher treats `motorway` as it treats
+`trunk`. (Exports kept as `.roads.tsv` do not tell the two apart. `rematch` keeps its exports as
+`.roads2.tsv` and so never reads them.)
+
 Only the first step reads map files, so only it needs the C++ code. The Python part uses the standard
 library only and lives in `tools/python/traffic_server`.
 
@@ -184,6 +190,12 @@ python3 -m traffic_server rematch --private-bucket <private> \
   bucket (`--regions` overrides them).
 - For a map version it has not seen, it downloads each map file, exports its roads with
   `traffic_tool` and keeps only the roads, in `--work`.
+- It also writes the index of the roads a phone may report on to `roads/<version>/<Region>.reportable.json`
+  if the bucket has none or a different one: `{"version": 1, "roads": [[fid, segments, oneway, motorway], ...]}`
+  ordered by feature id, with the roads of class `motorway` or `trunk` that are not links (the rule of
+  `traffic::IsReportableRoad`), `segments` the number of segments of the feature and the last two
+  0 or 1. `roads_index.RoadIndex.parse` reads it. A region whose matching was refused gets no new index.
+  Failing to write it fails the region.
 - Every run matches against the configuration of the feed of that day and uploads a match file only
   if it differs from the one in the bucket. The service reads new match files within ten minutes.
 - A matching with less than 80 % of the stations of the one before (of the same map version, or of
