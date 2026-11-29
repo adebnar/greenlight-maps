@@ -345,7 +345,7 @@ while [ $# -gt 0 ]; do
 done
 [ -f "$mwm" ] || { echo "no map file" >&2; exit 1; }
 if grep -q broken "$mwm"; then echo "cannot read the map" >&2; exit 1; fi
-printf '%s' '7\t1\ttrunk\t0\tI 94\t45.0,-93.30;45.0,-93.29;45.0,-93.28;45.0,-93.27\n' > "$out"
+printf '%s' '7\t1\ttrunk\t0\tI 94\t45.0,-93.30;45.0,-93.29;45.0,-93.28;45.0,-93.27\n8\t1\tmotorway\t0\tI 35\t46.0,-94.30;46.0,-94.29\n' > "$out"
 """
 
 

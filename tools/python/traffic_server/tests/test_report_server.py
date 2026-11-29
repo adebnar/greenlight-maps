@@ -156,6 +156,9 @@ class ReportTest(ServerTest):
         self.assertTrue(answer.startswith(b"HTTP/1.0 400 "), answer)
         self.assertTrue(answer.endswith(b"\r\n\r\n"), answer)
 
+    def test_queue_for_bursts(self):
+        self.assertEqual(report_server.ReportServer.request_queue_size, 128)
+
     def test_healthz(self):
         status, headers, body = self.request("GET", "/healthz")
         self.assertEqual((status, body, headers["Content-Length"]), (200, b"", "0"))

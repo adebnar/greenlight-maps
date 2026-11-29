@@ -17,8 +17,19 @@ def corridors(stations=("S1", "S2", "S3", "S4")):
     return [mndot.Corridor("I-94", "EB", nodes)]
 
 
+# Far from the corridor: a motorway, as every export of a region with motorways has one.
+ELSEWHERE = [(46.0, -94.30), (46.0, -94.29)]
+
+
 def roads():
-    return [matcher.Road(7, True, "trunk", False, "I 94", list(NODES))]
+    return [matcher.Road(7, True, "trunk", False, "I 94", list(NODES)),
+            matcher.Road(8, True, "motorway", False, "I 35", list(ELSEWHERE))]
+
+
+def roads_elsewhere():
+    """Both classes, none near the corridor: nothing matches."""
+    return [matcher.Road(9, True, "trunk", False, "MN 7", list(ELSEWHERE)),
+            matcher.Road(8, True, "motorway", False, "I 35", list(ELSEWHERE))]
 
 
 def name(version, region):
@@ -117,9 +128,20 @@ class RematchTest(unittest.TestCase):
         store = storage.MemoryStore()
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         store.objects.pop(index_name(261201, "R"))
-        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=roads_elsewhere()), store)
         self.assertEqual(results[0].action, rematch.REFUSED)
-        self.assertEqual(store.objects[index_name(261201, "R")], roads_index.build([]))
+        self.assertEqual(store.objects[index_name(261201, "R")], roads_index.build(roads_elsewhere()))
+
+    def test_export_without_motorways_or_trunk_roads_is_refused(self):
+        trunk, motorway = roads()
+        link = matcher.Road(8, True, "motorway", True, "", list(ELSEWHERE))
+        for exported in ([trunk], [motorway], [trunk, link], []):
+            with self.subTest(exported=exported):
+                store = storage.MemoryStore()
+                results = rematch.rematch(261201, ["R"], corridors(), Calls(result=exported), store)
+                self.assertEqual(results[0].action, rematch.FAILED)
+                self.assertIn("motorway and trunk", results[0].detail)
+                self.assertEqual(store.writes, [])
 
     def test_changed_configuration_is_uploaded(self):
         store = storage.MemoryStore()
@@ -133,14 +155,14 @@ class RematchTest(unittest.TestCase):
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         before = store.objects[name(261201, "R")]
         # A map file whose roads are elsewhere: nothing matches.
-        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=roads_elsewhere()), store)
         self.assertEqual(results[0].action, rematch.REFUSED)
         self.assertEqual(store.objects[name(261201, "R")], before)
 
     def test_collapse_against_the_version_before_is_refused(self):
         store = storage.MemoryStore()
         rematch.rematch(261110, ["R"], corridors(), Calls(), store)
-        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=roads_elsewhere()), store)
         self.assertEqual(results[0].action, rematch.REFUSED)
         self.assertNotIn(name(261201, "R"), store.objects)
 
@@ -148,13 +170,13 @@ class RematchTest(unittest.TestCase):
         store = storage.MemoryStore()
         store.objects[name(261001, "R")] = matcher.to_json({}).encode()
         rematch.rematch(261110, ["R"], corridors(), Calls(), store)
-        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=roads_elsewhere()), store)
         self.assertEqual(results[0].action, rematch.REFUSED)
 
     def test_a_later_version_is_not_a_reference(self):
         store = storage.MemoryStore()
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
-        results = rematch.rematch(261110, ["R"], corridors(), Calls(result=[]), store)
+        results = rematch.rematch(261110, ["R"], corridors(), Calls(result=roads_elsewhere()), store)
         self.assertEqual(results[0].action, rematch.UPLOADED)
 
     def test_small_loss_is_accepted(self):
@@ -194,7 +216,8 @@ class RematchTest(unittest.TestCase):
         store = storage.MemoryStore()
         self.assertTrue(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(), store)))
         self.assertTrue(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(), store)))
-        self.assertFalse(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)))
+        elsewhere = Calls(result=roads_elsewhere())
+        self.assertFalse(rematch.ok(rematch.rematch(261201, ["R"], corridors(), elsewhere, store)))
         self.assertFalse(rematch.ok(rematch.rematch(261201, ["R"], corridors(), Calls(error=OSError("x")), store)))
         self.assertFalse(rematch.ok([]))
 

@@ -29,8 +29,10 @@ The files here:
 The unit's hardening: `UMask=0077`, `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
 `PrivateTmp`, `PrivateDevices`, `ProtectProc=invisible`, `SystemCallFilter=@system-service`,
 `MemoryDenyWriteExecute`, `CapabilityBoundingSet=` (none), `RestrictAddressFamilies`, the
-`Protect*`/`Restrict*` kernel options and `MemoryMax=256M`. With all of them the server starts,
-serves and writes the state (checked on the VM).
+`Protect*`/`Restrict*` kernel options, `MemoryMax=256M` and `LimitCORE=0` (a core file would hold
+the salt and the hashes). With all of them the server starts, serves and writes the state (checked
+on the VM). The VM has no swap (`free -m`: `Swap: 0`, checked 2026-11-28), so the server's memory
+does not reach the disk that way either.
 
 Caddy's admin API is off, so nothing on the machine can reconfigure it. The packaged unit's
 `ExecReload` (`caddy reload`) goes through that API and so fails: `startup.sh` restarts Caddy

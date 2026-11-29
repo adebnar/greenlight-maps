@@ -175,6 +175,8 @@ def sender_address(peer: str, forwarded: List[str], trust_forwarded: bool) -> st
 
 class ReportServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    # The stdlib's 5 refuses connections in a burst, and the phone does not retry.
+    request_queue_size = 128
 
     def __init__(self, address: Tuple[str, int], handler: type):
         if ":" in address[0]:

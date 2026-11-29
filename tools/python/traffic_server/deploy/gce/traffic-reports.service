@@ -41,6 +41,9 @@ LockPersonality=yes
 SystemCallArchitectures=native
 CapabilityBoundingSet=
 MemoryMax=256M
+# A core file would hold the salt and the hashes. (ProtectSystem=strict leaves nowhere to write one anyway, and the
+# VM has no swap, so the memory does not reach the disk that way either.)
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

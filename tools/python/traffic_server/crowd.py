@@ -27,6 +27,8 @@ MAX_PAST_S = 420  # the phone rounds t down to 300 s and sends within a minute: 
 MAX_FUTURE_S = 300
 RATE_LIMIT = 60
 RATE_WINDOW_S = 300
+# 09:00 UTC is the middle of the night in the Americas. Elsewhere it is not: in Europe all crowd jams would vanish
+# at 10:00 or 11:00 local time, so regions outside the Americas need another hour (or a salt per region).
 SALT_HOUR_UTC = 9
 MAX_BODY = 512
 MAX_REGION_LENGTH = 64
@@ -43,6 +45,7 @@ _KEYS = frozenset("rvfabdgt")
 _REGION = re.compile(r"[A-Za-z0-9 _-]{1,%d}" % MAX_REGION_LENGTH)
 _MAX_FID = (1 << 32) - 1
 _MAX_MADE = 1 << 40  # seconds; far beyond any clock, and small enough for any arithmetic
+_MAX_ERROR_TEXT = 200
 _TOTALS = ("taken", "used", "limited", "unknown", "unused")
 
 
@@ -244,7 +247,15 @@ class Aggregator:
 
 def parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_format.Run]]]:
     """The time and the crowd runs of a state; ValueError on anything else, also on more segments than
-    traffic_format.MAX_SEGMENTS in all."""
+    traffic_format.MAX_SEGMENTS in all. The text of the error is at most _MAX_ERROR_TEXT characters: it goes to
+    the publisher's log, and a state can have a megabyte in one row."""
+    try:
+        return _parse_state(data)
+    except ValueError as e:
+        raise ValueError(str(e)[:_MAX_ERROR_TEXT]) from None
+
+
+def _parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_format.Run]]]:
     try:
         doc = json.loads(data)
     except (ValueError, RecursionError) as e:

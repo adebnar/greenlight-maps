@@ -452,6 +452,20 @@ class ParseStateTest(unittest.TestCase):
                     crowd.parse_state(body)
         self.assertEqual(crowd.parse_state(state(made=1 << 40))[0], 1 << 40)
 
+    def test_error_texts_are_short(self):
+        long_row = [1, 0, 2, 0, "x" * 100_000]
+        long_name = "9" * 100_000 + "/R"
+        for doc in [{"version": 1, "made": T0, "regions": {f"{V}/{R}": [long_row]}},
+                    {"version": 1, "made": T0, "regions": {f"{V}/{R}": [["y" * 100_000]]}},
+                    {"version": 1, "made": T0, "regions": {f"{V}/{R}": "z" * 100_000}},
+                    {"version": 1, "made": T0, "regions": {long_name: []}}]:
+            with self.assertRaises(ValueError) as raised:
+                crowd.parse_state(json.dumps(doc).encode())
+            self.assertLessEqual(len(str(raised.exception)), 200)
+        with self.assertRaises(ValueError) as raised:
+            crowd.parse_state(b"{" + b" " * 100_000 + b"x")
+        self.assertLessEqual(len(str(raised.exception)), 200)
+
     def test_g4_and_g5_are_allowed(self):
         doc = {"version": 1, "made": 0, "regions": {f"{V}/{R}": [[1, 0, 1, 0, G4], [1, 1, 1, 0, G5]]}}
         self.assertEqual(len(crowd.parse_state(json.dumps(doc).encode())[1][(V, R)]), 2)

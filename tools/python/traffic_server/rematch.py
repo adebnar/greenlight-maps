@@ -33,6 +33,8 @@ MWM_SUFFIX = ".mwm"
 # Not ".roads.tsv": those exports do not tell motorways from trunk roads and must not be read.
 ROADS_SUFFIX = ".roads2.tsv"
 _MAX_ERROR_TEXT = 200
+# Classes every road export must have, not as links.
+CHECKED_CLASSES = ("motorway", "trunk")
 
 RoadsOf = Callable[[int, str], List[matcher.Road]]
 
@@ -109,6 +111,18 @@ def _reference(store: Store, names: List[Tuple[int, str]], version: int, region:
         return current, None
 
 
+def _check_classes(roads: List[matcher.Road], version: int, region: str) -> None:
+    """ValueError unless the export has a motorway and a trunk road that are not links. Every region served so far
+    has both (the four of Minnesota: hundreds of each), and the server's rule depends on telling them apart: an
+    export that writes "motorway" for a trunk road turns waits at red lights into jams, one that writes "trunk" for
+    every road leaves no motorway. A region that really lacks one of the two would need an exception here."""
+    classes = {road.cls for road in roads if not road.link}
+    missing = [cls for cls in CHECKED_CLASSES if cls not in classes]
+    if missing:
+        raise ValueError(f"The roads of {region} of {version} have no {' and no '.join(missing)}: an export that "
+                         "does not tell motorway and trunk roads apart?")
+
+
 def rematch(
     version: int,
     regions: List[str],
@@ -129,6 +143,7 @@ def rematch(
             if names is None:
                 names = _names(store)
             region_roads = roads_of(version, region)
+            _check_classes(region_roads, version, region)
             matching = matcher.match(corridors, region_roads, matcher.Params())
             stations = with_roads(matching)
             data = matcher.to_json(matching).encode("utf-8")

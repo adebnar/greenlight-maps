@@ -190,6 +190,11 @@ python3 -m traffic_server rematch --private-bucket <private> \
   bucket (`--regions` overrides them).
 - For a map version it has not seen, it downloads each map file, exports its roads with
   `traffic_tool` and keeps only the roads, in `--work`.
+- An export without a `motorway` and a `trunk` road that are not links fails the region, and
+  nothing is uploaded for it: the report server's rule on trunk roads depends on the two being told
+  apart, and `DumpRoads` has no C++ test. Every region served so far has hundreds of each (the four
+  of Minnesota, map version 261110); a region that really lacks one would need an exception in
+  `rematch._check_classes`.
 - It also writes the index of the roads a phone may report on to `roads/<version>/<Region>.reportable.json`
   if the bucket has none or a different one: `{"version": 1, "roads": [[fid, segments, oneway, motorway], ...]}`
   ordered by feature id, with the roads of class `motorway` or `trunk` that are not links (the rule of
