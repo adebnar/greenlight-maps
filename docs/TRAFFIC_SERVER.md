@@ -194,7 +194,7 @@ python3 -m traffic_server rematch --private-bucket <private> \
   if the bucket has none or a different one: `{"version": 1, "roads": [[fid, segments, oneway, motorway], ...]}`
   ordered by feature id, with the roads of class `motorway` or `trunk` that are not links (the rule of
   `traffic::IsReportableRoad`), `segments` the number of segments of the feature and the last two
-  0 or 1. `roads_index.RoadIndex.parse` reads it. A region whose matching was refused gets no new index.
+  0 or 1. `roads_index.RoadIndex.parse` reads it. It is written also if the matching is refused.
   Failing to write it fails the region.
 - Every run matches against the configuration of the feed of that day and uploads a match file only
   if it differs from the one in the bucket. The service reads new match files within ten minutes.

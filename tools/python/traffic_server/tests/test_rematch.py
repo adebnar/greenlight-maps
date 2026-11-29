@@ -113,13 +113,13 @@ class RematchTest(unittest.TestCase):
         self.assertEqual(results[0].action, rematch.FAILED)
         self.assertIn("denied", results[0].detail)
 
-    def test_refused_matching_writes_no_index(self):
+    def test_refused_matching_still_writes_the_index(self):
         store = storage.MemoryStore()
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         store.objects.pop(index_name(261201, "R"))
         results = rematch.rematch(261201, ["R"], corridors(), Calls(result=[]), store)
         self.assertEqual(results[0].action, rematch.REFUSED)
-        self.assertNotIn(index_name(261201, "R"), store.objects)
+        self.assertEqual(store.objects[index_name(261201, "R")], roads_index.build([]))
 
     def test_changed_configuration_is_uploaded(self):
         store = storage.MemoryStore()

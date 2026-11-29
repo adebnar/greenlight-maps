@@ -141,11 +141,11 @@ def rematch(
                 store.write(_name(version, region), data, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
                 detail = f"{reference} stations with roads before" if reference is not None else "new"
                 result = Result(region, UPLOADED, stations, detail)
-            if result.action != REFUSED:
-                index_name = roads_index.name(version, region)
-                index = roads_index.build(region_roads)
-                if store.read(index_name) != index:
-                    store.write(index_name, index, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
+            # The index does not depend on the matching: the server needs it also if the matching is refused.
+            index_name = roads_index.name(version, region)
+            index = roads_index.build(region_roads)
+            if store.read(index_name) != index:
+                store.write(index_name, index, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
             results.append(result)
         except (OSError, ValueError) as e:
             results.append(Result(region, FAILED, stations, f"{type(e).__name__}: {e}"[:_MAX_ERROR_TEXT]))
