@@ -6,7 +6,10 @@ Traffic is a map layer and an input to car routing. It is off by default.
 
 Nothing that the app adds about the user: no position, no route, no account and no device or
 install identifier. While the traffic layer is on, the app downloads one small static file for each map
-region on the screen and around the current position, the same way it downloads maps.
+region on the screen and around the current position, the same way it downloads maps, and right
+after it a second one with the incidents of that region (crashes, stalled vehicles, roadwork,
+hazards) from the same server under the same rules. The incidents add nothing the server did not
+already see: the same regions, at the same times.
 
 What a traffic server can still see is what any web server sees: the IP address and the user agent
 of the request, which region files were asked for (so, roughly, where the map is being looked at
@@ -41,13 +44,19 @@ and how to build without it.
 3. The result colours the roads and the route line (drape) and changes the cost of road segments in
    car routing (`libs/routing/edge_estimator.cpp` through `routing::TrafficStash`). A change of the
    traffic on an active route rebuilds the route.
+4. After the traffic of a region, `TrafficManager` asks for its incidents (`libs/traffic/incidents.cpp`)
+   and hands them to `Framework`, which shows each as a mark on the map (`libs/map/traffic_incident_mark.cpp`,
+   the red warning pin of the route warnings for every kind, no art of its own). A tap opens a place page:
+   the kind as the title, the road, direction and cross street as the subtitle, and below them the detail
+   of the feed, the lanes ("Right lane blocked", "2 of 3 lanes blocked") and how long ago it was reported.
+   Turning the layer off removes the marks.
 
 When the server has no files for a region or sends something unreadable, the region has no traffic:
 what was shown before is removed from the map and from routing. When the server cannot be reached,
 the last known traffic stays for six minutes and is removed then. A traffic file says when it was
 made, and traffic made more than 15 minutes ago is not used either: a server can go on answering
 long after whatever made its files has stopped. Nothing is shown to the user in any of these cases
-and the request is repeated with the next update.
+and the request is repeated with the next update. The incidents file follows the same rules.
 
 ## Speed groups
 
@@ -70,6 +79,7 @@ A traffic server is a static file server. For the base URL `https://example.com/
 
 ```
 https://example.com/traffic/<map version>/<Region>.traffic
+https://example.com/traffic/<map version>/<Region>.incidents
 ```
 
 `<map version>` and `<Region>` are those of the map file, for example `261110/US_Minnesota_Minneapolis`.
@@ -79,7 +89,9 @@ If the server has no traffic for a map version any more, it may answer 404 with 
 version it supports as the body, and the app reports that the maps need an update. Any other 404
 means "no traffic for this region".
 
-The app sends `If-None-Match` with the `ETag` of the previous `.traffic` response.
+The app sends `If-None-Match` with the `ETag` of the previous response for the same file. It asks
+for the `.incidents` file of a region only after the server answered for its `.traffic` file; a 404 for
+the incidents means "no incidents", not an old map.
 
 ### The file: `<Region>.traffic`
 
@@ -116,6 +128,28 @@ would colour the wrong roads. The server must publish a file only under the map 
 Earlier versions: 2 was the same without the time; 0 and 1 had one value for every road segment of
 the map and needed a second file, `<Region>.traffic.keys`, with the list of all segments, about
 400 KB per region. The app reads none of them and no longer requests the second file.
+
+### The file: `<Region>.incidents`
+
+The incidents that are active now, cleared ones are left out. Layout, zlib-compressed: a version byte
+(1), the time the file was made (varuint, seconds since 1970 UTC; 0 = not dated), the number of
+incidents (varuint, at most 1,000), then per incident:
+
+| Field | Encoding |
+| --- | --- |
+| Kind | one byte: 0 crash, 1 stall, 2 roadwork, 3 hazard |
+| Flags | one byte: bit 0 has a segment, bit 1 direction reverse, bit 2 closes the road, bits 3–7 zero |
+| Latitude, longitude | two varuints: (degrees + 90) × 10^5 and (degrees + 180) × 10^5, rounded |
+| Feature id, segment index | two varuints; present only with bit 0 |
+| Reported | varuint, seconds since 1970 UTC |
+| Lanes | length byte (0–16) and that many bytes: per travel lane from the left in the direction of travel, 0 open, 1 partly blocked, 2 blocked |
+| Detail, road, heading, cross street | four strings: length byte (0–64) and UTF-8 bytes |
+
+An incident without a segment is only a point: it is shown on the map and not used in routing. The
+time of the file is checked as that of the traffic file (older than 15 minutes is no incidents), and
+an unreachable server keeps the last incidents for six minutes. The decoder rejects anything that is
+not a complete file of this version within these limits; the texts come from the feed and are shown
+as they are, without control or direction characters.
 
 ### Measured sizes
 
@@ -165,3 +199,17 @@ Then point the app at the server with the [debug commands](DEBUG_COMMANDS.md#tra
 ```
 
 On desktop the layer is also in the layers menu; on Android it is in the map layers sheet.
+
+An incidents file next to it comes from the reference encoder of the server, for example a crash with
+the right lane of three blocked, reported ten minutes ago:
+
+```bash
+cd tools/python && PYTHONDONTWRITEBYTECODE=1 python3 -c "
+import time
+from traffic_server import incidents_format as f
+e = [f.Entry(0, 44.9706, -93.279, None, False, int(time.time()) - 600, (0, 0, 2), '', 'I-94', 'WB', 'Hennepin Ave')]
+open('/tmp/traffic/261110/US_Minnesota_Minneapolis.incidents', 'wb').write(f.encode(e, int(time.time())))"
+```
+
+The file is dated, so it counts for 15 minutes; `traffic_tool` writes undated traffic files, which do
+not get old.
