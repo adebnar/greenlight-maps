@@ -6,7 +6,8 @@ import unittest
 import zlib
 from unittest import mock
 
-from traffic_server import matcher, publisher
+from traffic_server import incident_roads, matcher, mndot, publisher
+from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
 
@@ -207,6 +208,125 @@ class WriteFilesCrowdTest(unittest.TestCase):
             runs, problem = publisher.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
         self.assertEqual(runs, feed)
         self.assertIn("TypeError", problem)
+
+def closing(fid, index, direction=0, closes=True):
+    return inf.Entry(0, 45.0, -93.0, (fid, index, direction), closes, 1000, (2, 2), "", "", "", "")
+
+
+class WithClosuresTest(unittest.TestCase):
+    def test_a_closure_is_one_segment_that_wins_over_feed_and_crowd(self):
+        runs = [tf.Run(10, 0, 10, False, tf.G2), tf.Run(10, 0, 10, True, tf.G5), crowd(11, 3, 2, tf.G1)]
+        got = publisher.with_closures(runs, [closing(10, 4), closing(11, 4), closing(12, 0, 1),
+                                             closing(10, 7, closes=False)])
+        self.assertEqual(sorted(got), sorted([
+            tf.Run(10, 0, 4, False, tf.G2), tf.Run(10, 4, 1, False, tf.TEMP_BLOCK), tf.Run(10, 5, 5, False, tf.G2),
+            tf.Run(10, 0, 10, True, tf.G5),
+            tf.Run(11, 3, 1, False, tf.G1, True), tf.Run(11, 4, 1, False, tf.TEMP_BLOCK),
+            tf.Run(12, 0, 1, True, tf.TEMP_BLOCK),
+        ]))
+        values = segment_values(tf.decode(tf.encode(got)))
+        self.assertEqual(values[(10, False, 4)], tf.TEMP_BLOCK)
+        self.assertEqual(values[(10, False, 3)], tf.G2)
+
+    def test_without_closures_the_runs_are_as_they_were(self):
+        runs = [tf.Run(10, 0, 10, False, tf.G2)]
+        self.assertIs(publisher.with_closures(runs, []), runs)
+        self.assertIs(publisher.with_closures(runs, [closing(10, 1, closes=False)]), runs)
+
+    def test_the_same_closure_twice_is_one_run(self):
+        self.assertEqual(publisher.with_closures([], [closing(5, 1), closing(5, 1)]), [tf.Run(5, 1, 1, False,
+                                                                                              tf.TEMP_BLOCK)])
+
+
+T_INC = 1795806010
+
+
+def feed_incident(name="i1", lanes=(2, 2), lane_code="Mainline", north_m=2.0, reported=T_INC - 600):
+    # On the second segment of INCIDENT_ROADS.
+    return mndot.Incident(name, 0, reported, "", lane_code, "I-94", "EB", "", 45.0 + north_m / 111320.0, -93.295,
+                          lanes, True)
+
+
+# An eastbound motorway along 45 N from -93.31 to -93.29, feature 10, two segments.
+INCIDENT_ROADS = incident_roads.parse(incident_roads.build([matcher.Road(
+    10, True, "motorway", False, "I 94", [(45.0, -93.31), (45.0, -93.30), (45.0, -93.29)])]))
+
+
+class IncidentFilesTest(unittest.TestCase):
+    def files(self, read, roads=None, keys=((261110, "R"), (261110, "Empty")), now=T_INC):
+        roads = {(261110, "R"): INCIDENT_ROADS} if roads is None else roads
+        return publisher.incident_files(read, lambda ks, t: {k: roads[k] for k in ks if k in roads}, list(keys), now)
+
+    def test_entries_and_dated_files_per_region(self):
+        got = self.files(lambda: (T_INC - 30, [feed_incident("a"), feed_incident("b", lanes=(2, 0), north_m=300)]))
+        self.assertEqual((got.count, got.error, got.placed, got.closing), (1, None, 1, 1))
+        entries, data = got.files[(261110, "R")]
+        self.assertEqual([e.segment for e in entries], [(10, 1, 0)])
+        made, decoded = inf.decode(data)
+        self.assertEqual((made, [(e.segment, e.closes) for e in decoded]), (publisher.file_timestamp(T_INC),
+                                                                            [((10, 1, 0), True)]))
+        self.assertEqual(got.files[(261110, "Empty")], ([], inf.encode([], publisher.file_timestamp(T_INC))))
+
+    def test_any_failure_gives_dated_files_without_incidents(self):
+        empty = inf.encode([], publisher.file_timestamp(T_INC))
+
+        def raises(e):
+            def read():
+                raise e
+            return read
+
+        for read, roads_of, error in (
+            (raises(OSError("down")), None, "OSError"),
+            (raises(ValueError("not XML")), None, "ValueError"),
+            (raises(KeyError("bug")), None, "KeyError"),
+            (lambda: (T_INC - 901, [feed_incident()]), None, "StaleFeed"),
+            (lambda: (T_INC + 121, [feed_incident()]), None, "StaleFeed"),
+            (lambda: (T_INC, [feed_incident(reported=-5)]), None, "ValueError"),
+            (lambda: (T_INC, [feed_incident()]), "raise", "RuntimeError"),
+        ):
+            with self.subTest(error), self.assertLogs(publisher.log, "WARNING"):
+                if roads_of == "raise":
+                    def broken(keys, now):
+                        raise RuntimeError("bug")
+                    got = publisher.incident_files(read, broken, [(261110, "R")], T_INC)
+                else:
+                    got = self.files(read)
+                self.assertEqual((got.count, got.error, got.placed, got.closing), (None, error, 0, 0))
+                self.assertEqual(set(got.files), {(261110, "R")} | ({(261110, "Empty")} if roads_of is None else set()))
+                for entries, data in got.files.values():
+                    self.assertEqual((entries, data), ([], empty))
+
+    def test_a_feed_with_more_than_1000_incidents_publishes_1000(self):
+        feed = [feed_incident(f"n{i:05d}", reported=T_INC - i) for i in range(1200)]
+        with self.assertLogs("traffic_server", "WARNING"):
+            got = self.files(lambda: (T_INC, feed))
+        entries, data = got.files[(261110, "R")]
+        self.assertEqual((got.error, len(entries), len(inf.decode(data)[1])), (None, 1000, 1000))
+
+
+class WriteFilesIncidentsTest(unittest.TestCase):
+    def test_incidents_files_beside_the_traffic_files_and_closures_in_them(self):
+        regions = {(261110, "R"): {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}}
+        got = publisher.incident_files(lambda: (T_INC, [feed_incident()]),
+                                       lambda ks, t: {(261110, "R"): INCIDENT_ROADS}, list(regions), T_INC)
+        with tempfile.TemporaryDirectory() as out:
+            self.assertEqual(publisher.write_files(regions, {"S1": 20.0}, out, T_INC, None, got.files), (1, 0))
+            with open(os.path.join(out, "261110", "R.traffic"), "rb") as f:
+                self.assertEqual(tf.decode(f.read()), [tf.Run(10, 0, 1, False, tf.G3),
+                                                       tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)])
+            with open(os.path.join(out, "261110", "R.incidents"), "rb") as f:
+                self.assertEqual(f.read(), got.files[(261110, "R")][1])
+            self.assertEqual(sorted(os.listdir(os.path.join(out, "261110"))), ["R.incidents", "R.traffic"])
+
+    def test_an_incidents_file_that_cannot_be_written_is_not_a_failure(self):
+        regions = {(261110, "R"): {}}
+        files = {(261110, "R"): ([], inf.encode([], 0))}
+        with tempfile.TemporaryDirectory() as out:
+            os.makedirs(os.path.join(out, "261110", "R.incidents", "in the way"))
+            with self.assertLogs(publisher.log, "WARNING"):
+                self.assertEqual(publisher.write_files(regions, {}, out, T_INC, None, files), (1, 0))
+            self.assertTrue(os.path.exists(os.path.join(out, "261110", "R.traffic")))
+
 
 class PublisherTest(unittest.TestCase):
     def test_runs(self):
@@ -452,6 +572,62 @@ class LoopTest(unittest.TestCase):
         # Not in the "no traffic" of the end.
         with self.assertLogs("traffic_server", "INFO"):
             self.pub.clear()
+        self.assertEqual(self.published(), [])
+
+    def incident_publisher(self, read_incidents):
+        return publisher.Publisher(
+            self.regions, self.out, self.read, window_s=90, max_age_s=300, clock=lambda: self.wall,
+            monotonic=lambda: self.mono, read_incidents=read_incidents,
+            incident_roads=lambda keys, now: {(261110, "R"): INCIDENT_ROADS},
+        )
+
+    def incidents_file(self, region="R"):
+        with open(os.path.join(self.out, "261110", region + ".incidents"), "rb") as f:
+            return inf.decode(f.read())
+
+    def test_incidents_feed_down_leaves_the_traffic_alone(self):
+        self.cycle((self.T0, {"S1": 20.0, "S2": 59.0}))
+        with open(os.path.join(self.out, "261110", "R.traffic"), "rb") as f:
+            without = f.read()
+        self.assertFalse(os.path.exists(os.path.join(self.out, "261110", "R.incidents")))
+
+        def down():
+            raise OSError("incidents down")
+
+        for read_incidents in (down, lambda: (self.T0 - 3600, [feed_incident(reported=self.T0 - 4000)])):
+            with self.subTest(read_incidents):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                self.out = tmp.name
+                self.feed = []
+                self.pub = self.incident_publisher(read_incidents)
+                self.wall -= 30
+                self.mono -= 30
+                self.cycle((self.T0, {"S1": 20.0, "S2": 59.0}))
+                with open(os.path.join(self.out, "261110", "R.traffic"), "rb") as f:
+                    self.assertEqual(f.read(), without)
+                for region in ("R", "Empty"):
+                    self.assertEqual(self.incidents_file(region), (publisher.file_timestamp(self.wall), []))
+                self.assertTrue(os.path.exists(os.path.join(self.out, ".heartbeat")))
+
+    def test_incidents_every_cycle_and_none_at_the_end(self):
+        incidents = [feed_incident()]
+        self.pub = self.incident_publisher(lambda: (int(self.wall), list(incidents)))
+        self.cycle((self.T0, {"S1": 20.0}))
+        self.assertEqual([e.segment for e in self.incidents_file()[1]], [(10, 1, 0)])
+        self.assertEqual(self.incidents_file("Empty")[1], [])
+        with open(os.path.join(self.out, "261110", "R.traffic"), "rb") as f:
+            self.assertIn(tf.Run(10, 1, 1, False, tf.TEMP_BLOCK), tf.decode(f.read()))
+        # Gone from the feed, gone from the file and the closure with it.
+        incidents = []
+        self.cycle(None)
+        self.assertEqual(self.incidents_file()[1], [])
+        self.assertNotIn(tf.TEMP_BLOCK, self.published())
+        incidents = [feed_incident()]
+        self.cycle(None)
+        with self.assertLogs("traffic_server", "INFO"):
+            self.pub.clear()
+        self.assertEqual(self.incidents_file()[1], [])
         self.assertEqual(self.published(), [])
 
     def test_heartbeat(self):

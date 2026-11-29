@@ -3,7 +3,8 @@ import time
 import unittest
 from unittest import mock
 
-from traffic_server import cloud, matcher, report_server, storage
+from traffic_server import cloud, incident_roads, matcher, mndot, publisher, report_server, storage
+from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
 # Ten seconds into a step of the timestamp of the files: the minutes that follow are in the same step.
@@ -57,7 +58,7 @@ class CloudTestCase(unittest.TestCase):
         put_match(self.private, "261110/B", MATCHING_B)
         self.memory = cloud.Memory()
 
-    def run_once(self, now, sample=None, error=None, cold=False, level="INFO"):
+    def run_once(self, now, sample=None, error=None, cold=False, level="INFO", read_incidents=None):
         """One call of the service. |cold|: by a new instance, which knows only what is in the buckets."""
 
         def read_feed():
@@ -68,7 +69,8 @@ class CloudTestCase(unittest.TestCase):
         if cold:
             self.memory = cloud.Memory()
         with self.assertLogs("traffic_server", level):
-            return cloud.run_once(self.public, self.private, read_feed, now, memory=self.memory)
+            return cloud.run_once(self.public, self.private, read_feed, now, memory=self.memory,
+                                  read_incidents=read_incidents)
 
     def published(self, name):
         return tf.decode(self.public.objects[name])
@@ -636,6 +638,95 @@ class StoreTest(unittest.TestCase):
             calls,
             [("read", "bucket", "n"), ("write", "bucket", "n", b"d", "text/plain", "no-store"), ("list", "bucket", "match/")],
         )
+
+
+
+INC_A, INC_B = "261110/A.incidents", "261110/B.incidents"
+GEOMETRY_A = incident_roads.name(261110, "A")
+
+
+def put_geometry(store):
+    # Feature 10 eastbound along 45 N, two segments; MATCHING_A has its segments 0 and 1.
+    store.objects[GEOMETRY_A] = incident_roads.build([matcher.Road(10, True, "motorway", False, "I 94",
+                                                                   [(45.0, -93.31), (45.0, -93.30), (45.0, -93.29)])])
+
+
+def closing_incident(name="i1", lanes=(2, 2)):
+    return mndot.Incident(name, 0, T0 - 600, "", "Mainline", "I-94", "EB", "", 45.00002, -93.295, lanes, True)
+
+
+class IncidentsTest(CloudTestCase):
+    def setUp(self):
+        super().setUp()
+        put_geometry(self.private)
+
+    def test_incidents_files_and_closures(self):
+        summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=lambda: (T0, [closing_incident()]))
+        self.assertEqual(self.published(A), [tf.Run(10, 0, 1, False, tf.G2), tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)])
+        made, [entry] = inf.decode(self.public.objects[INC_A])
+        self.assertEqual((made, entry.segment, entry.closes), (publisher.file_timestamp(T0 + 20), (10, 1, 0), True))
+        self.assertEqual(inf.decode(self.public.objects[INC_B]), (publisher.file_timestamp(T0 + 20), []))
+        self.assertEqual(self.public.metadata[INC_A], self.public.metadata[A])
+        self.assertEqual((summary["ok"], summary["incidents"], summary["incidents_error"]), (True, 1, None))
+        self.assertEqual((summary["incidents_placed"], summary["incidents_closing"]), (1, 1))
+        # The same incidents again: nothing is written.
+        self.public.writes.clear()
+        self.run_once(T0 + 80, (T0 + 60, SPEEDS), read_incidents=lambda: (T0 + 60, [closing_incident()]))
+        self.assertEqual(self.public.writes, [])
+        # Gone from the feed: gone from both files.
+        self.run_once(T0 + 140, (T0 + 120, SPEEDS), read_incidents=lambda: (T0 + 120, []))
+        self.assertEqual(self.published(A), JAM_A)
+        self.assertEqual(inf.decode(self.public.objects[INC_A])[1], [])
+
+    def test_incidents_feed_down_leaves_the_traffic_as_without(self):
+        self.run_once(T0 + 20, (T0, SPEEDS))
+        traffic = dict(self.public.objects)
+
+        def down():
+            raise OSError("HTTP 503")
+
+        for read_incidents, error in ((down, "OSError"), (lambda: (T0 - 901, [closing_incident()]), "StaleFeed"),
+                                      (lambda: (T0, [closing_incident(lanes=(9,))]), "ValueError")):
+            with self.subTest(error):
+                self.public = Store()
+                self.private.objects.pop(cloud.STATE_NAME, None)
+                summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=read_incidents, cold=True)
+                self.assertEqual({n: self.public.objects[n] for n in (A, B)}, traffic)
+                empty = inf.encode([], publisher.file_timestamp(T0 + 20))
+                self.assertEqual((self.public.objects[INC_A], self.public.objects[INC_B]), (empty, empty))
+                self.assertEqual((summary["ok"], summary["failed"], summary["incidents"], summary["incidents_error"]),
+                                 (True, 0, None, error))
+
+    def test_without_incident_roads_no_incident_is_published(self):
+        del self.private.objects[GEOMETRY_A]
+        summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=lambda: (T0, [closing_incident()]))
+        self.assertEqual(self.published(A), JAM_A)
+        self.assertEqual(inf.decode(self.public.objects[INC_A])[1], [])
+        self.assertEqual((summary["ok"], summary["incidents"], summary["incidents_error"]), (True, 0, None))
+
+    def test_incident_roads_are_read_once_per_interval(self):
+        read = lambda: (T0, [closing_incident()])  # noqa: E731
+        self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=read)
+        self.run_once(T0 + 80, (T0 + 60, SPEEDS), read_incidents=read)
+        self.assertEqual(self.private.reads.count(GEOMETRY_A), 1)
+        self.run_once(T0 + 20 + cloud.REGIONS_TTL_S, (T0 + 120, SPEEDS), read_incidents=read)
+        self.assertEqual(self.private.reads.count(GEOMETRY_A), 2)
+
+    def test_an_incidents_file_that_cannot_be_written_is_not_a_failure(self):
+        self.public.fail_writes.add(INC_A)
+        summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=lambda: (T0, [closing_incident()]),
+                                level="WARNING")
+        self.assertEqual((summary["ok"], summary["failed"], summary["incidents_error"]), (True, 0, "OSError"))
+        self.assertIn(INC_B, self.public.objects)
+        # Not remembered as written: written at the next call.
+        self.public.fail_writes.clear()
+        self.run_once(T0 + 80, (T0 + 60, SPEEDS), read_incidents=lambda: (T0, [closing_incident()]))
+        self.assertIn(INC_A, self.public.objects)
+
+    def test_without_an_incidents_feed_there_are_no_incidents_files(self):
+        summary = self.run_once(T0 + 20, (T0, SPEEDS))
+        self.assertEqual(sorted(self.public.objects), [A, B])
+        self.assertNotIn("incidents", summary)
 
 
 if __name__ == "__main__":

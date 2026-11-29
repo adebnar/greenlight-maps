@@ -6,7 +6,10 @@ Publisher keeps in memory is here an object of the private store:
   private store   match/<map version>/<Region>.match.json   the output of match, uploaded by hand
                   state/samples.json                        the last samples, written by every cycle
                   crowd/state.json                          the crowd jams, written by the report server
+                  roads/<map version>/<Region>.incident_roads.json.gz
+                                                            the roads incidents are placed on, by rematch
   public store    <map version>/<Region>.traffic            what the app downloads
+                  <map version>/<Region>.incidents          the incidents, with an incidents feed
 
 One call at a time: two cycles at once would overwrite each other's state.
 """
@@ -18,7 +21,7 @@ import math
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from traffic_server import crowd, matcher, publisher, report_server
+from traffic_server import crowd, incident_roads, matcher, publisher, report_server
 from traffic_server import traffic_format as tf
 from traffic_server.storage import Store
 
@@ -59,6 +62,8 @@ class Memory:
         self.has_regions = False
         # The last state could not be saved: the one in the store does not know what was written since.
         self.state_lost = False
+        # The roads incidents are placed on, read from the private store the first time they are needed.
+        self.incident_roads: Optional[incident_roads.Cache] = None
 
 
 _MEMORY = Memory()
@@ -256,12 +261,15 @@ def _write_files(
     errors: List[str],
     now: float,
     crowd_jams: Optional[publisher.CrowdRuns] = None,
-) -> Tuple[Dict[str, str], int, int, int]:
-    """Writes the files that are not what |hashes| says, with |crowd_jams| merged in. Returns the hashes of what the
-    store has now, the numbers of files that changed and that failed, and the number of crowd runs in the files.
+    incident_files: Optional[publisher.IncidentFiles] = None,
+) -> Tuple[Dict[str, str], int, int, int, Optional[str]]:
+    """Writes the files that are not what |hashes| says, with |crowd_jams| merged in and the closures and incidents
+    files of |incident_files|. Returns the hashes of what the store has now, the numbers of traffic files that changed
+    and that failed, the number of crowd runs in the files, and the type of the first error of an incidents file.
     """
     written: Dict[str, str] = {}
     changed = failed = merged = 0
+    incidents_error: Optional[str] = None
     # In steps: traffic that does not change is written again once per step, not once per cycle.
     timestamp = publisher.file_timestamp(now)
     for (version, region), matching in regions.items():
@@ -274,6 +282,9 @@ def _write_files(
                 # Not a failure: the file has the feed's traffic.
                 log.warning("%s: %s", name, problem)
                 errors.append(f"{name}: {problem}")
+            incident = None if incident_files is None else incident_files.get((version, region))
+            if incident is not None:
+                runs = publisher.with_closures(runs, incident[0])
             data = tf.encode(runs, timestamp)
             digest = hashlib.sha256(data).hexdigest()
             if hashes.get(name) != digest:
@@ -282,11 +293,23 @@ def _write_files(
                 changed += 1
             written[name] = digest
             merged += sum(r.crowd for r in runs)
+            if incident is not None:
+                incidents_name = f"{version}/{region}{publisher.INCIDENTS_SUFFIX}"
+                try:
+                    incidents_digest = hashlib.sha256(incident[1]).hexdigest()
+                    if hashes.get(incidents_name) != incidents_digest:
+                        store.write(incidents_name, incident[1], TRAFFIC_CONTENT_TYPE, TRAFFIC_CACHE_CONTROL)
+                    written[incidents_name] = incidents_digest
+                except OSError as e:
+                    # Not a failure of the traffic.
+                    log.warning("Cannot publish %s: %s", incidents_name, e)
+                    errors.append(f"{incidents_name}: {_short(e)}")
+                    incidents_error = incidents_error or type(e).__name__
         except Exception as e:
             failed += 1
             errors.append(f"{name}: {_short(e)}")
             log.error("Cannot publish %s: %s", name, e, exc_info=not isinstance(e, (OSError, ValueError)))
-    return written, changed, failed, merged
+    return written, changed, failed, merged, incidents_error
 
 
 def run_once(
@@ -297,14 +320,17 @@ def run_once(
     window_s: int = 90,
     max_age_s: int = 300,
     memory: Optional[Memory] = None,
+    read_incidents: Optional[publisher.IncidentsFeed] = None,
 ) -> dict:
     """One cycle of the publisher: reads the feed, writes the traffic files that changed, saves the state.
 
     |read_feed| returns a sample, or None if the feed has nothing new, or raises. |now| is the time of
     the server, which here is trusted: with no process that lives from one sample to the next there is
     no monotonic clock to go by. The crowd jams of CROWD_STATE_NAME are merged in, also when the feed is
-    stale. Returns a summary for the log; "ok" is false if a file, the state or a match file failed, never
-    for the crowd state. Raises if there are no regions to publish for, because the store cannot be read.
+    stale. With |read_incidents| it writes the incidents files too, see publisher.incident_files(): the roads are
+    those of incident_roads.name() in the private store. Returns a summary for the log; "ok" is false if a traffic
+    file, the state or a match file failed, never for the crowd state or the incidents. Raises if there are no
+    regions to publish for, because the store cannot be read.
     """
     memory = memory or _MEMORY
     regions = _regions(memory, private_store, now)
@@ -340,8 +366,15 @@ def run_once(
     speeds = {} if stale or latest is None else smoother.speeds(latest)
 
     crowd_age, crowd_jams = load_crowd(private_store, now)
+    found: Optional[publisher.Incidents] = None
+    if read_incidents is not None:
+        if memory.incident_roads is None:
+            memory.incident_roads = incident_roads.Cache(
+                lambda key: private_store.read(incident_roads.name(*key)), REGIONS_TTL_S)
+        found = publisher.incident_files(read_incidents, memory.incident_roads.get, regions, now)
     hashes = {} if memory.state_lost else state.hashes
-    state.hashes, changed, failed, merged = _write_files(regions, speeds, public_store, hashes, errors, now, crowd_jams)
+    state.hashes, changed, failed, merged, incidents_error = _write_files(
+        regions, speeds, public_store, hashes, errors, now, crowd_jams, None if found is None else found.files)
     state.samples = smoother.samples
 
     # Last, so that it never says more than was done.
@@ -353,7 +386,7 @@ def run_once(
         errors.append(f"{STATE_NAME}: {_short(e)}")
         log.error("Cannot save %s: %s", STATE_NAME, e, exc_info=not isinstance(e, (OSError, ValueError)))
 
-    return {
+    summary = {
         "ok": ok and not failed and not memory.state_lost,
         "sample_time": latest,
         "accepted": accepted,
@@ -368,3 +401,10 @@ def run_once(
         "crowd_age": crowd_age,
         "crowd_runs": merged,
     }
+    if found is not None:
+        # The number of incidents, None if there were none to be had; the type of what went wrong, if anything did.
+        summary["incidents"] = found.count
+        summary["incidents_error"] = found.error or incidents_error
+        summary["incidents_placed"] = found.placed
+        summary["incidents_closing"] = found.closing
+    return summary

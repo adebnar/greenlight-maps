@@ -6,9 +6,10 @@ import os
 import statistics
 import tempfile
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-from traffic_server import matcher
+from traffic_server import incident_roads, incidents, matcher, mndot
+from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
 # kSpeedGroupThresholdPercentage of libs/traffic/speed_groups.cpp: up to 8 % of the free-flow speed is G0, ...
@@ -16,6 +17,7 @@ _THRESHOLDS = ((8, tf.G0), (16, tf.G1), (33, tf.G2), (58, tf.G3), (83, tf.G4))
 
 MATCH_SUFFIX = ".match.json"
 TRAFFIC_SUFFIX = ".traffic"
+INCIDENTS_SUFFIX = ".incidents"
 # Touched by every cycle that left all files as they should be. The traffic files cannot tell a monitor
 # that the publisher is alive: one that did not change keeps its time.
 HEARTBEAT_FILE = ".heartbeat"
@@ -33,6 +35,74 @@ Regions = Dict[Tuple[int, str], Dict[str, matcher.Station]]
 Sample = Tuple[int, Dict[str, float]]
 # (map version, region name) -> the jams the crowd reported there, crowd runs of crowd.parse_state().
 CrowdRuns = Dict[Tuple[int, str], List[tf.Run]]
+# The time of the incidents feed and its incidents: mndot.parse_incidents() of what was read. Raises if it cannot.
+IncidentsFeed = Callable[[], Tuple[int, List[mndot.Incident]]]
+# The roads incidents are placed on, of the regions asked for at a time: incident_roads.Cache.get.
+IncidentRoadsOf = Callable[[List[Tuple[int, str]], float], Dict[Tuple[int, str], incident_roads.Roads]]
+# (map version, region name) -> the incidents of the region and its file.
+IncidentFiles = Dict[Tuple[int, str], Tuple[List[inf.Entry], bytes]]
+
+
+class Incidents(NamedTuple):
+    files: IncidentFiles
+    # Incidents published, in all regions; None if the feed or anything after it failed.
+    count: Optional[int]
+    # The type of the exception, None without one.
+    error: Optional[str]
+    placed: int
+    closing: int
+
+
+def incident_files(
+    read: IncidentsFeed, roads_of: IncidentRoadsOf, keys: Iterable[Tuple[int, str]], now: float
+) -> Incidents:
+    """The incidents files of the regions |keys| at |now|, dated as the traffic files.
+
+    Incidents are optional, and nothing of them may hurt the traffic: whatever fails (the feed cannot be read or
+    parsed, its time is more than incidents.MAX_FEED_AGE_S old, the roads, the placing, the encoding) gives files
+    without incidents, which say so in the summary. Never raises.
+    """
+    keys = list(keys)
+    timestamp = file_timestamp(now)
+    try:
+        feed_time, feed = read()
+        incidents.check_feed_time(feed_time, now)
+        by_region = incidents.for_regions(feed, roads_of(keys, now), keys)
+        files = {key: (by_region[key], inf.encode(by_region[key], timestamp)) for key in keys}
+        published = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries}
+        placed = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries
+                  if e.segment is not None}
+        closing = sum(e.closes for entries, _ in files.values() for e in entries)
+        return Incidents(files, len(published), None, len(placed), closing)
+    except Exception as e:
+        # The type only: the text may have what the feed sent in it.
+        log.warning("No incidents: %s", type(e).__name__, exc_info=not isinstance(e, (OSError, ValueError)))
+        empty = inf.encode([], timestamp)
+        return Incidents({key: ([], empty) for key in keys}, None, type(e).__name__, 0, 0)
+
+
+def with_closures(runs: List[tf.Run], entries: List[inf.Entry]) -> List[tf.Run]:
+    """|runs| with a one-segment TEMP_BLOCK run for every entry that closes its segment, which wins over the value
+    of the feed and of the crowd there: the runs that had the segment no longer have it."""
+    closed = sorted({(e.segment[0], bool(e.segment[2]), e.segment[1]) for e in entries
+                     if e.closes and e.segment is not None})
+    if not closed:
+        return runs
+    by_road: Dict[Tuple[int, bool], List[int]] = {}
+    for fid, reverse, index in closed:
+        by_road.setdefault((fid, reverse), []).append(index)
+    result = []
+    for r in runs:
+        cut = [i for i in by_road.get((r.fid, r.reverse), ()) if r.first <= i < r.first + r.count]
+        start = r.first
+        for i in cut:
+            if i > start:
+                result.append(r._replace(first=start, count=i - start))
+            start = i + 1
+        if start < r.first + r.count:
+            result.append(r._replace(first=start, count=r.first + r.count - start))
+    result.extend(tf.Run(fid, index, 1, reverse, tf.TEMP_BLOCK) for fid, reverse, index in closed)
+    return result
 
 
 def speed_group(speed_mph: float, limit_mph: float) -> Optional[int]:
@@ -210,9 +280,11 @@ def write_files(
     out_dir: str,
     now: Optional[float] = None,
     crowd: Optional[CrowdRuns] = None,
+    incident_files: Optional[IncidentFiles] = None,
 ) -> Tuple[int, int]:
-    """Writes <out_dir>/<map version>/<Region>.traffic, with the jams of |crowd| merged in (see merge_crowd()).
-    Returns the numbers of files that changed and that failed.
+    """Writes <out_dir>/<map version>/<Region>.traffic, with the jams of |crowd| merged in (see merge_crowd()) and
+    the closures of |incident_files| (see with_closures()), and with these <Region>.incidents beside it.
+    Returns the numbers of traffic files that changed and that failed; an incidents file is not counted.
 
     A file is replaced in one step, so a web server never sends half of it, and a file that
     did not change is left alone, so the web server keeps answering "not modified". The files say
@@ -226,10 +298,19 @@ def write_files(
             runs, problem = runs_with_crowd(build_runs(matching, speeds), (crowd or {}).get((version, region), []))
             if problem:
                 log.warning("%d/%s: %s", version, region, problem)
+            incident = None if incident_files is None else incident_files.get((version, region))
+            if incident is not None:
+                runs = with_closures(runs, incident[0])
             data = tf.encode(runs, timestamp)
             version_dir = os.path.join(out_dir, str(version))
             os.makedirs(version_dir, exist_ok=True)
             changed += _write_file(os.path.join(version_dir, region + TRAFFIC_SUFFIX), data, out_dir)
+            if incident is not None:
+                try:
+                    _write_file(os.path.join(version_dir, region + INCIDENTS_SUFFIX), incident[1], out_dir)
+                except OSError as e:
+                    # Not a failure of the traffic.
+                    log.warning("Cannot write the incidents of %d/%s: %s", version, region, e)
         except Exception as e:
             failed += 1
             log.error("Cannot publish %d/%s: %s", version, region, e, exc_info=not isinstance(e, (OSError, ValueError)))
@@ -281,9 +362,12 @@ class Publisher:
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
         crowd: Optional[Callable[[float], CrowdRuns]] = None,
+        read_incidents: Optional[IncidentsFeed] = None,
+        incident_roads: Optional[IncidentRoadsOf] = None,
     ):
         """|read| returns a sample, or None if the feed has nothing new, or raises. |crowd| returns the crowd runs
-        to merge in at the time it is given, every cycle; nothing of the crowd without it."""
+        to merge in at the time it is given, every cycle; nothing of the crowd without it. With |read_incidents| and
+        |incident_roads| every cycle writes the incidents files too (see incident_files())."""
         self._regions = regions
         self._out_dir = out_dir
         self._read = read
@@ -291,6 +375,8 @@ class Publisher:
         self._clock = clock
         self._monotonic = monotonic
         self._crowd = crowd
+        self._read_incidents = read_incidents
+        self._incident_roads = incident_roads
         self._smoother = Smoother(window_s)
         # Until the first sample, the start stands for it: a feed that never answers is stale too.
         self._news_at = monotonic()
@@ -356,14 +442,25 @@ class Publisher:
             except Exception:
                 # The traffic of the feed is published all the same.
                 log.exception("No crowd runs")
-        changed, failed = write_files(self._regions, speeds, self._out_dir, now, crowd)
+        files = None
+        if self._read_incidents is not None and self._incident_roads is not None:
+            found = incident_files(self._read_incidents, self._incident_roads, self._regions, now)
+            files = found.files
+            if found.count is not None:
+                log.info("%d incidents, %d placed on a road, %d closing it", found.count, found.placed, found.closing)
+        changed, failed = write_files(self._regions, speeds, self._out_dir, now, crowd, files)
         log.info("%d stations with a speed, %d of %d files changed", len(speeds), changed, len(self._regions))
         if not failed:
             _touch(os.path.join(self._out_dir, HEARTBEAT_FILE))
 
     def clear(self) -> None:
-        """Writes "no traffic" for every region."""
-        changed, failed = write_files(self._regions, {}, self._out_dir, self._clock())
+        """Writes "no traffic" for every region, and no incidents if it publishes them."""
+        now = self._clock()
+        files = None
+        if self._read_incidents is not None:
+            empty = inf.encode([], file_timestamp(now))
+            files = {key: ([], empty) for key in self._regions}
+        changed, failed = write_files(self._regions, {}, self._out_dir, now, None, files)
         log.info("No traffic: %d of %d files changed, %d failed", changed, len(self._regions), failed)
 
     def run(self, interval_s: float, sleep: Callable[[float], None] = time.sleep) -> None:

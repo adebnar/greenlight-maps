@@ -2,6 +2,7 @@
 
   python3 -m traffic_server match   --roads R.roads.tsv --out match/261110/R.match.json [--config metro_config.xml.gz]
   python3 -m traffic_server publish --match match --out www [--once] [--samples stat_sample.xml.gz] [--crowd-state F]
+                                    [--incidents incident.xml.gz | --no-incidents]
   python3 -m traffic_server serve   --public-bucket B --private-bucket P   (on Google Cloud, without a server)
   python3 -m traffic_server rematch --private-bucket P --token-command "..." --work W --traffic-tool T   (once a day)
   python3 -m traffic_server reports --private-bucket P [--trust-forwarded]   (the crowd reports, behind a proxy)
@@ -24,10 +25,10 @@ import time
 import urllib.error
 import urllib.request
 import zlib
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
-from traffic_server import (cloud, crowd, gcs, matcher, mndot, publisher, rematch, report_server, roads_index, service,
-                            storage)
+from traffic_server import (cloud, crowd, gcs, incident_roads, matcher, mndot, publisher, rematch, report_server,
+                            roads_index, service, storage)
 
 # Says what the client is; nothing about who runs it.
 USER_AGENT = "traffic-server/1"
@@ -102,6 +103,36 @@ def sample_reader(source: str) -> Callable[[], Optional[publisher.Sample]]:
     return read
 
 
+def incidents_reader(source: str) -> publisher.IncidentsFeed:
+    """The function that reads the incidents feed, whole every time: it is a few kilobytes."""
+
+    def read() -> Tuple[int, List[mndot.Incident]]:
+        data, _ = _read(source)
+        if data is None:
+            raise ValueError(f"{source}: no body")
+        return mndot.parse_incidents(io.BytesIO(data))
+
+    return read
+
+
+def _incident_roads_path(match_dir: str, key: Tuple[int, str]) -> str:
+    return os.path.join(match_dir, str(key[0]), key[1] + incident_roads.SUFFIX)
+
+
+def local_incident_roads(match_dir: str) -> publisher.IncidentRoadsOf:
+    """The roads incidents are placed on, of <match_dir>/<map version>/<Region>.incident_roads.json.gz (written by
+    match), read again as the serverless publisher reads its objects."""
+
+    def read(key: Tuple[int, str]) -> Optional[bytes]:
+        try:
+            with open(_incident_roads_path(match_dir, key), "rb") as f:
+                return f.read(incident_roads.MAX_INFLATED + 1)
+        except FileNotFoundError:
+            return None
+
+    return incident_roads.Cache(read, cloud.REGIONS_TTL_S).get
+
+
 def cmd_match(args) -> int:
     data, _ = _read(args.config)
     corridors = mndot.parse_config(io.BytesIO(data))
@@ -115,6 +146,10 @@ def cmd_match(args) -> int:
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(matcher.to_json(matching))
+    # Beside it, what publish places incidents on.
+    base = args.out[: -len(publisher.MATCH_SUFFIX)] if args.out.endswith(publisher.MATCH_SUFFIX) else args.out
+    with open(base + incident_roads.SUFFIX, "wb") as f:
+        f.write(incident_roads.build(roads))
     return 0
 
 
@@ -143,9 +178,10 @@ def _publish_once(
     read: Callable[[], Optional[publisher.Sample]],
     out_dir: str,
     crowd_runs: Callable[[float], publisher.CrowdRuns],
+    incidents: Optional[Tuple[publisher.IncidentsFeed, publisher.IncidentRoadsOf]] = None,
 ) -> int:
     """Publishes one sample as it is, whatever its age. Without a sample the files stay as they are.
-    The crowd state is used only when it is recent, as in every cycle."""
+    The crowd state and the incidents are used only when they are recent, as in every cycle."""
     try:
         sample = read()
     except (OSError, ValueError) as e:
@@ -157,7 +193,13 @@ def _publish_once(
     timestamp, speeds = sample
     log.info("Sample of %sZ: %d stations with a speed", time.strftime("%H:%M:%S", time.gmtime(timestamp)), len(speeds))
     now = time.time()
-    changed, failed = publisher.write_files(regions, speeds, out_dir, now, crowd_runs(now))
+    files = None
+    if incidents is not None:
+        found = publisher.incident_files(incidents[0], incidents[1], regions, now)
+        files = found.files
+        if found.count is not None:
+            log.info("%d incidents, %d placed on a road, %d closing it", found.count, found.placed, found.closing)
+    changed, failed = publisher.write_files(regions, speeds, out_dir, now, crowd_runs(now), files)
     log.info("%d of %d files changed", changed, len(regions))
     return 1 if failed else 0
 
@@ -180,13 +222,17 @@ def cmd_publish(args) -> int:
     publisher.remove_leftovers(args.out)
     read = sample_reader(args.samples)
     crowd_runs = crowd_reader(args.crowd_state)
+    incidents = (incidents_reader(args.incidents), local_incident_roads(args.match)) if args.incidents else None
     if args.once:
-        return _publish_once(regions, read, args.out, crowd_runs)
+        return _publish_once(regions, read, args.out, crowd_runs, incidents)
 
     # As exceptions in the loop, so that it leaves "no traffic" behind. See Publisher.run().
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    publisher.Publisher(regions, args.out, read, args.window, args.max_age, crowd=crowd_runs).run(args.interval)
+    publisher.Publisher(
+        regions, args.out, read, args.window, args.max_age, crowd=crowd_runs,
+        read_incidents=incidents[0] if incidents else None, incident_roads=incidents[1] if incidents else None,
+    ).run(args.interval)
     return 0
 
 
@@ -206,9 +252,11 @@ def cmd_serve(args) -> int:
     public = storage.GcsStore(client, args.public_bucket)
     private = storage.GcsStore(client, args.private_bucket)
     read = sample_reader(args.samples)
+    read_incidents = incidents_reader(args.incidents) if args.incidents else None
 
     def cycle() -> dict:
-        return cloud.run_once(public, private, read, time.time(), args.window, args.max_age)
+        return cloud.run_once(public, private, read, time.time(), args.window, args.max_age,
+                              read_incidents=read_incidents)
 
     port = args.port if args.port is not None else service.port_from(os.environ)
     server = service.make_server(port, cycle)
@@ -328,6 +376,13 @@ def cmd_reports(args) -> int:
     return 0
 
 
+def _incidents_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--incidents", default=mndot.BASE_URL + mndot.INCIDENTS_FILE,
+                       help="incident.xml(.gz), a file or a URL; incidents files are written beside the traffic files")
+    group.add_argument("--no-incidents", dest="incidents", action="store_const", const="", help="no incidents files")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="traffic_server", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -349,6 +404,7 @@ def main() -> int:
     p.add_argument(
         "--crowd-state", help="state.json of the report server (reports --state-dir D writes D/crowd/state.json)"
     )
+    _incidents_arguments(p)
     p.set_defaults(func=cmd_publish)
 
     s = sub.add_parser("serve", help="an HTTP server that writes the traffic files to a bucket, once per POST /")
@@ -358,6 +414,7 @@ def main() -> int:
     s.add_argument("--window", type=int, default=90, help="seconds of samples the published speed is the median of")
     s.add_argument("--max-age", type=int, default=300, help="seconds after which the last sample is no longer published")
     s.add_argument("--port", type=int, help=f"or PORT, which Cloud Run sets; {service.DEFAULT_PORT} without")
+    _incidents_arguments(s)
     s.set_defaults(func=cmd_serve)
 
     r = sub.add_parser("rematch", help="match the map version of the app against today's stations and upload what changed")

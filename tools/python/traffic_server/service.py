@@ -43,6 +43,13 @@ def _log_line(summary: dict) -> str:
         # Only in a summary that knows of the crowd.
         if "crowd_age" in summary and summary["crowd_age"] is None:
             message += ", no crowd state"
+        # Only in a summary of a publisher with an incidents feed.
+        if "incidents" in summary:
+            if summary["incidents"] is None:
+                message += f", no incidents ({summary.get('incidents_error')})"
+            else:
+                message += f", {summary['incidents']} incidents ({summary.get('incidents_placed')} placed, " \
+                           f"{summary.get('incidents_closing')} closing)"
         if summary.get("errors"):
             message += "; " + "; ".join(str(e) for e in summary["errors"])
     return json.dumps({"severity": "INFO" if summary.get("ok") else "ERROR", "message": message, **summary})

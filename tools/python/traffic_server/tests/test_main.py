@@ -16,7 +16,8 @@ import urllib.request
 from unittest import mock
 
 from traffic_server import __main__ as main
-from traffic_server import matcher, mndot, roads_index, storage
+from traffic_server import incident_roads, matcher, mndot, roads_index, storage
+from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
 TOOLS_PYTHON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -121,11 +122,38 @@ class SampleReaderTest(unittest.TestCase):
         self.assertEqual([c[0] for c in read.call_args_list], [(URL, None), (URL, None), (URL, '"good"')])
 
 
-def publish_args(match, out, samples, once=True, interval=30, crowd_state=None):
+def publish_args(match, out, samples, once=True, interval=30, crowd_state=None, incidents=None):
     return argparse.Namespace(
         match=match, out=out, samples=samples, interval=interval, window=90, max_age=300, once=once,
-        crowd_state=crowd_state,
+        crowd_state=crowd_state, incidents=incidents,
     )
+
+
+def cst(timestamp: float) -> str:
+    t = time.gmtime(timestamp - 6 * 3600)
+    return "Fri %s %d %02d:%02d:%02d CST %d" % (mndot._MONTHS[t.tm_mon - 1], t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec,
+                                                t.tm_year)
+
+
+def incidents_xml(timestamp: float) -> bytes:
+    """One crash on I-94 westbound at Dale St that blocks both lanes."""
+    return (f"<active_incidents time_stamp='{cst(timestamp)}'><incident name='L1' event_type='INCIDENT_CRASH' "
+            f"event_date='{cst(timestamp - 300)}' lane_code='Mainline' road='I-94' dir='WB' location='Dale St' "
+            "lon='-93.12632' lat='44.9518' impact='.!!.' cleared='false' confirmed='true'/>"
+            "</active_incidents>").encode()
+
+
+# Westbound through the crash, feature 10, the feature MATCHING has.
+WESTBOUND = matcher.Road(10, True, "motorway", False, "I 94", [(44.9518, -93.10), (44.9518, -93.12), (44.9518, -93.14)])
+
+
+class IncidentsReaderTest(unittest.TestCase):
+    def test_reads_the_feed(self):
+        path = os.path.join(os.path.dirname(__file__), "data", "incident.xml")
+        made, found = main.incidents_reader(path)()
+        self.assertEqual((made, len(found)), (mndot.parse_timestamp("Sun Nov 29 13:36:07 CST 2026"), 8))
+        with mock.patch.object(main, "_read", return_value=(b"<html/>", None)), self.assertRaises(ValueError):
+            main.incidents_reader(URL)()
 
 
 class PublishCommandTest(unittest.TestCase):
@@ -213,6 +241,33 @@ class PublishCommandTest(unittest.TestCase):
         with self.assertLogs("traffic_server", "WARNING"):
             self.assertEqual(read(now), {})
 
+    def test_incidents(self):
+        incidents = os.path.join(os.path.dirname(self.out), "incident.xml")
+        with open(incidents, "wb") as f:
+            f.write(incidents_xml(time.time() - 30))
+        with open(os.path.join(self.match, "261110", "R" + incident_roads.SUFFIX), "wb") as f:
+            f.write(incident_roads.build([WESTBOUND]))
+        with self.assertLogs("traffic_server", "INFO"):
+            self.assertEqual(main.cmd_publish(publish_args(self.match, self.out, self.samples, incidents=incidents)), 0)
+        with open(os.path.join(self.out, "261110", "R.incidents"), "rb") as f:
+            [entry] = inf.decode(f.read())[1]
+        self.assertEqual((entry.segment, entry.closes, entry.lanes, entry.location),
+                         ((10, 1, 0), True, (2, 2), "Dale St"))
+        self.assertEqual(self.published(), [tf.Run(10, 0, 1, False, tf.G2), tf.Run(10, 1, 1, False, tf.TEMP_BLOCK)])
+        # Without the feed: no incidents files, and the traffic as it is.
+        os.unlink(os.path.join(self.out, "261110", "R.incidents"))
+        self.assertEqual(self.once(), 0)
+        self.assertEqual(self.published(), JAM)
+        self.assertNotIn("R.incidents", os.listdir(os.path.join(self.out, "261110")))
+
+    def test_incidents_feed_down_is_no_failure(self):
+        with self.assertLogs("traffic_server", "INFO"):
+            self.assertEqual(main.cmd_publish(publish_args(self.match, self.out, self.samples,
+                                                           incidents=self.samples + ".missing")), 0)
+        self.assertEqual(self.published(), JAM)
+        with open(os.path.join(self.out, "261110", "R.incidents"), "rb") as f:
+            self.assertEqual(inf.decode(f.read())[1], [])
+
     def test_leftover_temporary_files_are_removed_at_start(self):
         os.makedirs(self.out)
         with open(os.path.join(self.out, ".tmp-abc123"), "w"):
@@ -249,8 +304,9 @@ class PublishCommandTest(unittest.TestCase):
                 self.assertEqual(self.published(), [])
 
 
-def serve_args(samples, public="public", private="private"):
-    return argparse.Namespace(public_bucket=public, private_bucket=private, samples=samples, window=90, max_age=300, port=0)
+def serve_args(samples, public="public", private="private", incidents=None):
+    return argparse.Namespace(public_bucket=public, private_bucket=private, samples=samples, window=90, max_age=300,
+                              port=0, incidents=incidents)
 
 
 class ServeCommandTest(unittest.TestCase):
@@ -279,6 +335,24 @@ class ServeCommandTest(unittest.TestCase):
         self.assertEqual((summary["ok"], summary["changed"], summary["stale"]), (True, 1, False))
         self.assertEqual(tf.decode(stores["public"].objects["261110/R.traffic"]), JAM)
         self.assertIn("state/samples.json", stores["private"].objects)
+
+    def test_cycle_publishes_the_incidents(self):
+        stores = {"public": storage.MemoryStore(), "private": storage.MemoryStore()}
+        stores["private"].objects["match/261110/R.match.json"] = matcher.to_json(MATCHING).encode()
+        stores["private"].objects[incident_roads.name(261110, "R")] = incident_roads.build([WESTBOUND])
+        incidents = self.samples + ".incidents.xml"
+        with open(incidents, "wb") as f:
+            f.write(incidents_xml(time.time() - 30))
+        with (
+            mock.patch.object(main.storage, "GcsStore", side_effect=lambda client, bucket: stores[bucket]),
+            mock.patch.object(main.service, "make_server") as make_server,
+            mock.patch.object(main.service, "run"),
+        ):
+            self.assertEqual(main.cmd_serve(serve_args(self.samples, incidents=incidents)), 0)
+        with self.assertLogs("traffic_server", "INFO"):
+            summary = make_server.call_args[0][1]()
+        self.assertEqual((summary["ok"], summary["incidents"], summary["incidents_closing"]), (True, 1, 1))
+        self.assertEqual(len(inf.decode(stores["public"].objects["261110/R.incidents"])[1]), 1)
 
     def test_buckets_are_needed_and_not_the_same(self):
         for public, private in ((None, "private"), ("public", None), ("", ""), ("same", "same")):
@@ -360,6 +434,20 @@ class StreamResponse(FakeResponse):
 
 
 @unittest.skipIf(os.name == "nt", "a shell script stands for traffic_tool")
+class MatchCommandTest(unittest.TestCase):
+    def test_writes_the_incident_roads_beside_the_matching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roads = os.path.join(tmp, "R.roads2.tsv")
+            with open(roads, "w") as f:
+                f.write("10\t1\tmotorway\t0\tI 94\t44.9518,-93.1;44.9518,-93.12\n")
+            out = os.path.join(tmp, "match", "261110", "R.match.json")
+            args = argparse.Namespace(config="config.xml", roads=roads, out=out)
+            with mock.patch.object(main, "_read", return_value=(b"<tms_config/>", None)), mock.patch("sys.stdout"):
+                self.assertEqual(main.cmd_match(args), 0)
+            with open(os.path.join(tmp, "match", "261110", "R" + incident_roads.SUFFIX), "rb") as f:
+                self.assertEqual(incident_roads.parse(f.read()).fids, [10])
+
+
 class RematchCommandTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -427,8 +515,8 @@ class RematchCommandTest(unittest.TestCase):
         code, text = self.run_command(regions=["R"])
         self.assertEqual(code, 0)
         self.assertEqual(self.urls, [])
-        # The match file, the index and the manifest of the first run.
-        self.assertEqual(len(self.store.writes), 3)
+        # The match file, the index, the incident roads and the manifest of the first run.
+        self.assertEqual(len(self.store.writes), 4)
         self.assertIn("unchanged", text)
 
     def test_map_version_can_be_given(self):

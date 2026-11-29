@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from traffic_server import matcher, mndot, rematch, roads_index, storage
+from traffic_server import incident_roads, matcher, mndot, rematch, roads_index, storage
 
 # One eastbound corridor along a road of four points, with a station on every node.
 NODES = [(45.0, -93.30), (45.0, -93.29), (45.0, -93.28), (45.0, -93.27)]
@@ -38,6 +38,10 @@ def name(version, region):
 
 def index_name(version, region):
     return roads_index.name(version, region)
+
+
+def geometry_name(version, region):
+    return incident_roads.name(version, region)
 
 
 def with_roads(store, version, region):
@@ -90,12 +94,12 @@ class RematchTest(unittest.TestCase):
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         self.assertEqual(results[0].action, rematch.UNCHANGED)
-        self.assertEqual(store.writes, [name(261201, "R"), index_name(261201, "R")])
+        self.assertEqual(store.writes, [name(261201, "R"), index_name(261201, "R"), geometry_name(261201, "R")])
 
     def test_new_version_uploads_the_index(self):
         store = storage.MemoryStore()
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
-        self.assertEqual(store.writes, [name(261201, "R"), index_name(261201, "R")])
+        self.assertEqual(store.writes, [name(261201, "R"), index_name(261201, "R"), geometry_name(261201, "R")])
         self.assertEqual(store.objects[index_name(261201, "R")], roads_index.build(roads()))
         self.assertEqual(store.metadata[index_name(261201, "R")], ("application/json", "no-store"))
 
@@ -103,7 +107,7 @@ class RematchTest(unittest.TestCase):
         store = storage.MemoryStore()
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         rematch.rematch(261201, ["R"], corridors(), Calls(), store)
-        self.assertEqual(len(store.writes), 2)
+        self.assertEqual(len(store.writes), 3)
 
     def test_changed_index_is_uploaded_alone(self):
         store = storage.MemoryStore()
@@ -111,7 +115,35 @@ class RematchTest(unittest.TestCase):
         store.objects[index_name(261201, "R")] = b"old"
         results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         self.assertEqual(results[0].action, rematch.UNCHANGED)
-        self.assertEqual(store.writes[2:], [index_name(261201, "R")])
+        self.assertEqual(store.writes[3:], [index_name(261201, "R")])
+
+    def test_new_version_uploads_the_incident_roads(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(store.objects[geometry_name(261201, "R")], incident_roads.build(roads()))
+        self.assertEqual(store.metadata[geometry_name(261201, "R")], ("application/gzip", "no-store"))
+        self.assertEqual(incident_roads.parse(store.objects[geometry_name(261201, "R")]).fids, [7, 8])
+
+    def test_changed_incident_roads_are_uploaded_alone(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        store.objects[geometry_name(261201, "R")] = b"old"
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        self.assertEqual(store.writes[3:], [geometry_name(261201, "R")])
+
+    def test_refused_matching_still_writes_the_incident_roads(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        store.objects.pop(geometry_name(261201, "R"))
+        results = rematch.rematch(261201, ["R"], corridors(), Calls(result=roads_elsewhere()), store)
+        self.assertEqual(results[0].action, rematch.REFUSED)
+        self.assertEqual(store.objects[geometry_name(261201, "R")], incident_roads.build(roads_elsewhere()))
+
+    def test_the_manifest_does_not_list_the_incident_roads(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R"], corridors(), Calls(), store)
+        rematch.update_manifest(store)
+        self.assertEqual(json.loads(store.objects[roads_index.MANIFEST_NAME])["regions"], [[261201, "R"]])
 
     def test_failed_index_write_is_a_failure(self):
         class Broken(storage.MemoryStore):
@@ -202,7 +234,8 @@ class RematchTest(unittest.TestCase):
         results = rematch.rematch(261201, ["Bad", "Good"], corridors(), Roads(), store)
         self.assertEqual([r.action for r in results], [rematch.FAILED, rematch.UPLOADED])
         self.assertIn("no such map", results[0].detail)
-        self.assertEqual(store.writes, [name(261201, "Good"), index_name(261201, "Good")])
+        self.assertEqual(store.writes,
+                         [name(261201, "Good"), index_name(261201, "Good"), geometry_name(261201, "Good")])
 
     def test_failed_upload_is_a_failure(self):
         class Broken(storage.MemoryStore):

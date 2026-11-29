@@ -14,7 +14,7 @@ import os
 import urllib.parse
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from traffic_server import cloud, matcher, mndot, publisher, roads_index
+from traffic_server import cloud, incident_roads, matcher, mndot, publisher, roads_index
 from traffic_server.storage import Store
 
 UPLOADED = "uploaded"
@@ -161,6 +161,11 @@ def rematch(
             index = roads_index.build(region_roads)
             if store.read(index_name) != index:
                 store.write(index_name, index, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
+            # So do the roads incidents are placed on.
+            geometry_name = incident_roads.name(version, region)
+            geometry = incident_roads.build(region_roads)
+            if store.read(geometry_name) != geometry:
+                store.write(geometry_name, geometry, incident_roads.CONTENT_TYPE, MATCH_CACHE_CONTROL)
             results.append(result)
         except (OSError, ValueError) as e:
             results.append(Result(region, FAILED, stations, f"{type(e).__name__}: {e}"[:_MAX_ERROR_TEXT]))
