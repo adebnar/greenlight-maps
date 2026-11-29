@@ -41,10 +41,12 @@ RATE_WINDOW_S = 300
 SALT_HOUR_UTC = 9
 MAX_BODY = 512
 MAX_REGION_LENGTH = 64
-MAX_EVIDENCE = 200_000  # segment-and-sender entries; new evidence is dropped when full
+# The caps are about twice what a phone can reach (docs/TRAFFIC_REPORTS.md, "Caps on memory and on forged senders").
+MAX_EVIDENCE = 200_000  # segment-and-sender entries; when full, a new entry takes the place of the oldest
 MAX_SENDERS = 50_000  # rate-limit entries
-MAX_REPORT_SEGMENTS = 512  # a phone's stretch is at most 2 km of one road; longer reports are not used
-MAX_SENDER_EVIDENCE = 2000  # live evidence entries of one sender; its new entries are dropped when it has them
+MAX_REPORT_SEGMENTS = 350  # a phone's stretch covers at most 175 segments; longer reports are not used
+MAX_SENDER_EVIDENCE = 1600  # live entries of one sender (a phone: at most 778); its new entries are dropped beyond
+MAX_SEGMENT_SENDERS = 16  # live senders of a segment and direction; a new one takes the place of the K+1st newest
 
 # The jams, written by the report server once a minute (report_server.write_state) and read by the publishers.
 STATE_NAME = "crowd/state.json"
@@ -134,6 +136,8 @@ class Aggregator:
         self._rates: "OrderedDict[bytes, List[float]]" = OrderedDict()
         # sender hash -> its entries in _evidence; a sender without entries has no counter.
         self._sender_evidence: Dict[bytes, int] = {}
+        # segment -> its senders in _evidence, in order of first seen; at most MAX_SEGMENT_SENDERS.
+        self._segment_senders: Dict[_Segment, List[bytes]] = {}
         # Reports since the last take_totals(), by what became of them: numbers only.
         self._totals = dict.fromkeys(_TOTALS, 0)
 
@@ -153,6 +157,7 @@ class Aggregator:
             self._evidence.clear()
             self._rates.clear()
             self._sender_evidence.clear()
+            self._segment_senders.clear()
 
     def _count(self, sender: bytes, now: float) -> Optional[bool]:
         """Counts a report of the sender in a fixed window from its first one: whether it is within the limit, or
@@ -173,7 +178,14 @@ class Aggregator:
         entry[1] += 1
         return entry[1] <= RATE_LIMIT
 
-    def _forget(self, sender: bytes) -> None:
+    def _remove(self, key: Tuple[_Segment, bytes]) -> None:
+        """Removes an entry of _evidence and its counts."""
+        del self._evidence[key]
+        segment, sender = key
+        senders = self._segment_senders[segment]
+        senders.remove(sender)
+        if not senders:
+            del self._segment_senders[segment]
         left = self._sender_evidence[sender] - 1
         if left:
             self._sender_evidence[sender] = left
@@ -182,11 +194,10 @@ class Aggregator:
 
     def _expire(self, now: float) -> None:
         while self._evidence:
-            arrival = next(iter(self._evidence.values()))[0]
+            key, (arrival, _) = next(iter(self._evidence.items()))
             if now - arrival <= EXPIRY_S:
                 break
-            (_, sender), _ = self._evidence.popitem(last=False)
-            self._forget(sender)
+            self._remove(key)
 
     def add(self, address: str, report: Report, now: float) -> int:
         """Takes a report of the address at now; 204, or 429 when the sender sent too many."""
@@ -220,26 +231,33 @@ class Aggregator:
             key = ((report.version, region, report.fid, report.reverse, segment), sender)
             entry = self._evidence.get(key)
             if entry is not None and now - entry[0] > EXPIRY_S:  # possible only if the clock went back
-                del self._evidence[key]
-                self._forget(sender)
+                self._remove(key)
                 entry = None
             if entry is not None:
                 # The value only: the entry keeps its place in the order and its lifetime.
                 self._evidence[key] = (entry[0], report.group)
                 continue
-            held = self._sender_evidence.get(sender, 0)
-            if len(self._evidence) >= MAX_EVIDENCE or held >= MAX_SENDER_EVIDENCE:
+            if self._sender_evidence.get(sender, 0) >= MAX_SENDER_EVIDENCE:
                 continue  # no new entry; the sender's existing ones further on may still be updated
-            self._sender_evidence[sender] = held + 1
+            senders = self._segment_senders.get(key[0])
+            if senders is not None and len(senders) >= MAX_SEGMENT_SENDERS:
+                # Rule 4 looks at the K newest only, so the one after them gives way: not the oldest, which would
+                # come back as the newest at its next report, as a sender whose entry lapsed does.
+                self._remove((key[0], senders[-self._k - 1]))
+            if len(self._evidence) >= MAX_EVIDENCE:
+                # Rather than refuse everybody's new evidence until the oldest lapses.
+                self._remove(next(iter(self._evidence)))
+            self._sender_evidence[sender] = self._sender_evidence.get(sender, 0) + 1
+            self._segment_senders.setdefault(key[0], []).append(sender)
             self._evidence[key] = (now, report.group)
 
-    def _jam(self, entries: List[Tuple[float, bytes, int]]) -> Optional[int]:
-        """Rule 4: the group of the jam of a segment with these (first seen, sender, group), or None."""
-        if sum(1 for e in entries if e[2] < G4) < self._k:
+    def _jam(self, entries: List[Tuple[float, int, bytes]]) -> Optional[int]:
+        """Rule 4: the group of the jam of a segment with these (first seen, group, sender), or None."""
+        if sum(1 for e in entries if e[1] < G4) < self._k:
             return None
         # The k newest by first seen, ties broken by sender hash.
-        newest = sorted(entries, key=lambda e: (-e[0], e[1]))[: self._k]
-        group = sorted(e[2] for e in newest)[self._k // 2]
+        newest = sorted(entries, key=lambda e: (-e[0], e[2]))[: self._k]
+        group = sorted(e[1] for e in newest)[self._k // 2]
         return group if group < G4 else None
 
     def state(self, now: float) -> dict:
@@ -247,14 +265,11 @@ class Aggregator:
         self._check_salt(now)
         # A full pass, not _expire: after the clock went back the order of arrival is not sorted.
         for key in [key for key, (arrival, _) in self._evidence.items() if now - arrival > EXPIRY_S]:
-            del self._evidence[key]
-            self._forget(key[1])
-        by_segment: Dict[_Segment, List[Tuple[float, bytes, int]]] = {}
-        for (segment, sender), (arrival, group) in self._evidence.items():
-            by_segment.setdefault(segment, []).append((arrival, sender, group))
+            self._remove(key)
         jams: Dict[Tuple[int, str], List[Tuple[int, bool, int, int]]] = {}
-        for (version, region, fid, reverse, segment), entries in by_segment.items():
-            group = self._jam(entries)
+        for key, senders in self._segment_senders.items():
+            version, region, fid, reverse, segment = key
+            group = self._jam([(*self._evidence[(key, sender)], sender) for sender in senders])
             if group is not None:
                 jams.setdefault((version, region), []).append((fid, reverse, segment, group))
         regions = {f"{version}/{region}": _rows(segments) for (version, region), segments in sorted(jams.items())}

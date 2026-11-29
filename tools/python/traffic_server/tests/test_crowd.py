@@ -296,11 +296,13 @@ class AggregatorTest(unittest.TestCase):
     def test_max_evidence(self):
         with mock.patch.object(crowd, "MAX_EVIDENCE", 10):
             self.assertEqual(self.agg.add("a", report(first=0, last=9), T0), 204)
-            self.assertEqual(self.send("bc", first=0, last=0), [204, 204])
-            self.assertEqual(len(self.agg._evidence), 10)
-            self.assertEqual(runs(self.agg, T0), [])
             self.agg.add("a", report(first=0, last=9, group=G0), T0 + 1)  # replacing is not new evidence
             self.assertEqual(len(self.agg._evidence), 10)
+            # A full table: a new entry takes the place of the oldest, segments 0 and 1 of a.
+            self.assertEqual(self.send("bc", first=9, last=9, now=T0 + 2), [204, 204])
+            self.assertEqual(len(self.agg._evidence), 10)
+            self.assertEqual(runs(self.agg, T0 + 2), [[MOTORWAY, 9, 1, 0, G1]])
+            self.assertEqual(sorted(self.agg._sender_evidence.values()), [1, 1, 8])
 
     def test_flood_does_not_starve_others(self):
         for sender in range(7):
@@ -308,10 +310,45 @@ class AggregatorTest(unittest.TestCase):
         self.assertEqual(len(self.agg._evidence), 0)
         for sender in range(7):
             for i in range(59):
-                self.agg.add(f"f{sender}", report(fid=LONG, first=i * 512, last=i * 512 + 511, group=G5), T0)
+                self.agg.add(f"f{sender}", report(fid=LONG, first=i * 350, last=i * 350 + 349, group=G5), T0)
         self.assertEqual(len(self.agg._evidence), 7 * crowd.MAX_SENDER_EVIDENCE)
         self.send("abc")
         self.assertEqual(runs(self.agg, T0), [[MOTORWAY, 0, 5, 0, G1]])
+
+    def test_the_caps_are_twice_what_a_phone_can_reach(self):
+        # docs/TRAFFIC_REPORTS.md, "Caps": 175 segments in the densest 2,700 m of a road, 778 segments in 15 minutes.
+        self.assertEqual((crowd.MAX_REPORT_SEGMENTS, crowd.MAX_SENDER_EVIDENCE, crowd.MAX_SEGMENT_SENDERS),
+                         (350, 1600, 16))
+
+    def test_a_segment_keeps_16_senders_with_the_three_newest(self):
+        def held(name):
+            return crowd.hashlib.sha256(zeros(16) + name.encode()).digest()[:16] in self.agg._sender_evidence
+
+        for i in range(20):
+            self.agg.add(f"old{i}", report(group=G5), T0 + i)
+        self.assertEqual(len(self.agg._evidence), 5 * crowd.MAX_SEGMENT_SENDERS)
+        # The oldest stay: pushed out, a repeating sender would come back as the newest.
+        self.assertEqual([i for i in range(20) if held(f"old{i}")], list(range(12)) + [16, 17, 18, 19])
+        self.send("abc", now=T0 + 30)
+        self.assertEqual(runs(self.agg, T0 + 30), [[MOTORWAY, 0, 5, 0, G1]])
+        self.assertEqual(len(self.agg._evidence), 5 * crowd.MAX_SEGMENT_SENDERS)
+        self.send("de", now=T0 + 40, group=G5)
+        self.assertEqual(runs(self.agg, T0 + 40), [])
+
+    def test_a_flood_from_100_addresses_does_not_lock_out_honest_senders(self):
+        flood = 100 * crowd.MAX_SENDER_EVIDENCE
+        with mock.patch.object(crowd, "MAX_EVIDENCE", flood):
+            for sender in range(100):
+                for i in range(-(-crowd.MAX_SENDER_EVIDENCE // crowd.MAX_REPORT_SEGMENTS)):
+                    first = (sender * 5 + i) * crowd.MAX_REPORT_SEGMENTS % 32000
+                    self.agg.add(f"f{sender}", report(fid=LONG, first=first, last=first + crowd.MAX_REPORT_SEGMENTS - 1,
+                                                      group=G5), T0)
+            self.assertEqual(len(self.agg._evidence), flood)
+            self.send("def", now=T0 + 60)
+            self.assertEqual(runs(self.agg, T0 + 60), [[MOTORWAY, 0, 5, 0, G1]])
+            self.send("abc", now=T0 + 120, group=G5)
+            self.assertEqual(runs(self.agg, T0 + 120), [])
+            self.assertEqual(len(self.agg._evidence), flood)
 
     def test_long_report_unused(self):
         self.send("abc", fid=LONG, first=0, last=crowd.MAX_REPORT_SEGMENTS)

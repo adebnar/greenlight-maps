@@ -166,7 +166,8 @@ report counted. A report is used only if all of these hold:
 - The feature is in the index of the reportable roads of that map version and region: motorways
   and trunk roads that are not links, with their number of segments, one-way and motorway flags
   (`Roads`, made by `roads_index.build`). `b` is within the feature, a one-way road is not reported
-  in reverse, and the report covers at most 512 segments (a phone's stretch is at most 2 km).
+  in reverse, and the report covers at most 350 segments (twice what a phone's stretch covers; see
+  [Caps on memory and on forged senders](#caps-on-memory-and-on-forged-senders)).
 
 Only the first check gives `400` and only the second `429`. A report that passes both but fails the
 third or the fourth is answered `204` and not used. The server knows which map versions and regions
@@ -231,10 +232,41 @@ A jam is shown while at least three agreeing senders were first seen within the 
 is not kept beyond that: with few drivers, three reports spread over 14 minutes give a jam for a
 minute, and three within a minute give one for 15 minutes.
 
-Caps on memory: at most 2,000 segment entries per sender and 200,000 in all. A sender that has
-2,000, or any sender while there are 200,000, gets no new entries; the group of its existing ones
-is still updated. At most 50,000 senders are rate counted at a time; while that is full, a report of a new
-sender is answered `204` and not used.
+### Caps on memory and on forged senders
+
+Senders are anonymous, so the caps cannot tell an honest phone from a forged one. They are set to
+about twice what a phone that follows [When a report is sent](#when-a-report-is-sent) can reach, so
+that they never cut an honest phone and bound what a forged sender can do:
+
+- **Segments in one report: 350.** A report covers the segments from the first to the last
+  position of one stretch. A stretch is cut once it reaches 2,000 m, and a step between two
+  positions is at most 10 s at 70 m/s, so it is shorter than 2,700 m. Measured on the motorways
+  and trunk roads (not links) of the four Minnesota map files of version 261110, 11,548 km with
+  111,774 segments: the most segments any 2,700 m of one road covers is 175 (on MN 210, 60
+  segments per km). Twice that is 350.
+- **Live entries of one sender: 1,600.** An entry lives 15 minutes from the sender's first report
+  on its segment, so a phone holds the segments it reported in the last 15 minutes. At 137 km/h
+  (85 mph, the highest speed limit in the US) that is 34.3 km of road. The densest road with at
+  least 34 km of it in those map files (US 12) has 22.7 segments per km, so 34.3 km of it is 778
+  segments; the average is 9.7 per km. Twice 778 is about 1,600. A sender that has 1,600 gets no
+  new entries; the group of its existing ones is still updated.
+- **Live senders of one segment and direction: 16.** Rule 2 above looks at the three newest only.
+  When a 17th sender comes, the fourth newest gives way: not the oldest, which would come back as
+  the newest at its next report, the way a sender whose entry lapsed does, and so outvote new
+  senders.
+- **Entries in all: 200,000.** When the table is full, a new entry takes the place of the oldest
+  one by first seen (the order may differ only after the clock went back). So a flood cannot lock
+  honest senders out until its own entries lapse: it can only shorten the life of everybody's
+  entries (below).
+- At most 50,000 senders are rate counted at a time; while that is full, a report of a new sender
+  is answered `204` and not used.
+
+The memory this takes is bounded by the caps. The worst case, measured with `tracemalloc` on
+Python 3.14: 200,000 entries, each on a segment of its own and of a sender of its own, with a rate
+entry for every sender (four times more than the 50,000 the table holds), is 151 MiB; writing the
+state needs no copy of the evidence, so that is also the peak. The unit's `MemoryMax=256M` leaves
+the rest for the interpreter, the road indexes and the threads that serve the requests (see
+[TRAFFIC_SERVER.md](TRAFFIC_SERVER.md#crowd-reports)).
 
 ### What is written
 
@@ -297,9 +329,21 @@ segments the official feed says nothing about: where the feed has a value, it st
 ### Known limits
 
 - One person with several addresses is several senders, and can make a jam alone with three. The
-  rate limit and the caps bound how much, not whether.
+  caps bound how much, not whether: three addresses make a jam of at most 1,600 segments, which is
+  about 165 km of road at the average density of 9.7 segments per km, or 27 km of the densest
+  stretches (60 per km), on any motorway or trunk road the official feed says nothing about. They
+  can keep it as long as they like by sending again every 15 minutes. With 3n addresses it is n
+  times that. Two addresses clear any crowd jam. This comes with anonymous reports: without
+  something that ties a report to a real phone (the anonymous tokens of the design), nothing on
+  the server can tell three forged senders from three phones. Counting an IPv4 /24 as one sender
+  would not help: it would mostly merge honest phones behind a carrier's addresses, and an
+  attacker can rent addresses in different /24s.
+- A flood of senders cannot freeze the crowd, since a new entry replaces the oldest when the
+  table is full. But with more than 125 addresses (125 × 1,600 = 200,000) an attacker can keep the
+  table full, and then every entry lives shorter than 15 minutes: about 15 minutes × 125 / n with n
+  addresses. Honest jams then need their three senders closer together in time.
 - Several phones behind one address (a carrier's shared address, one Wi-Fi) are one sender, with
-  one rate limit and one cap of 2,000 entries. The development server is reachable over IPv4 only,
+  one rate limit and one cap of 1,600 entries. The development server is reachable over IPv4 only,
   so phones on IPv6-only mobile networks arrive through their carrier's NAT64, many behind one IPv4
   address: on such carriers this is the common case, not an edge.
 - Whoever shares an address with a reporting phone can tell how much of the rate limit is left: its
