@@ -576,6 +576,10 @@
     <string name="traffic_incident_reported_ago">Reported %1$s ago</string>
     <!-- When a traffic incident was reported: less than a minute ago -->
     <string name="traffic_incident_reported_just_now">Reported just now</string>
+    <!-- During navigation: a traffic incident on the route ahead (%1$@, e.g. "Crash") and how far away it is (%2$@, e.g. "2.1 km") -->
+    <string name="traffic_incident_ahead">%1$s in %2$s</string>
+    <!-- During navigation, after the traffic incident ahead: the incident closes the road -->
+    <string name="traffic_incident_road_closed">Road closed</string>
     <string name="enable_logging">Enable logging</string>
     <!-- Settings: "Send general feedback" button -->
     <string name="feedback_general">General Feedback</string>
