@@ -117,6 +117,27 @@ server must not rely on either.
 - **Host name**: `<address>.sslip.io` with an automatic certificate for development; a domain before
   release. The development URL is not built into the app.
 
+## After the security audit (2026-11-29)
+
+The audit of the fork's additions (at `12594d3d79`) found the server side open to forged senders
+and to many slow clients, and the VM willing to run code that the publisher's account could
+replace. Changed since, in `tools/python/traffic_server` (the app's findings are another change):
+the caps of the evidence come from the phone's rules, at about twice what a phone reaches — 350
+segments per report (175 measured in 2,700 m of the densest road) and 1,600 live entries per sender
+(778 in 15 minutes at 137 km/h) — a segment keeps 16 senders (the fourth newest gives way), and a
+full table replaces its oldest entry instead of refusing new ones, so a flood can no longer freeze
+the crowd for everyone. Three forged addresses can still make a jam of up to 1,600 segments
+(about 165 km of road at the average density), which anonymous reports cannot prevent; IPv4 /24s
+are not merged, since that would mostly merge honest phones. The report server takes at most 32
+requests at a time (`503` beyond), 5 s and 96 KiB per request, and Caddy reads a body whole before
+it passes it on; the worst case of its memory is 151 MiB of evidence plus 4.5 MiB of requests. The
+samples feed is read like the incidents feed (a deadline of 10 s, 1 MiB and 2 MiB unpacked) and
+parsed without a tree; the feeds follow redirects only on their own host. The VM installs only a
+tarball whose SHA-256 is in its instance metadata, from a bucket only the operator writes. The
+operator's steps, and the base image and Caddy key that are still not pinned, are in
+`tools/python/traffic_server/deploy/gce/README.md`; the limits and what remains exposed in
+TRAFFIC_REPORTS.md and TRAFFIC_SERVER.md.
+
 ## Open, to be settled in 3B
 
 - The VM needs HTTPS and so a host name; there is no domain yet. A name of a free DNS service that
