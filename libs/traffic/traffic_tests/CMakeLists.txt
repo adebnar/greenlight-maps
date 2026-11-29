@@ -2,6 +2,7 @@ project(traffic_tests)
 
 set(SRC
   incidents_test.cpp
+  region_file_request_test.cpp
   traffic_info_test.cpp
   traffic_roads_test.cpp
 )

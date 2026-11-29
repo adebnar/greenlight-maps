@@ -57,7 +57,7 @@ and how to build without it.
 
 When the server has no files for a region or sends something unreadable, the region has no traffic:
 what was shown before is removed from the map and from routing. When the server cannot be reached,
-the last known traffic stays for six minutes and is removed then. A traffic file says when it was
+or answers with more than 2 MiB for a file (the app stops reading there), the last known traffic stays for six minutes and is removed then. A traffic file says when it was
 made, and traffic made more than 15 minutes ago is not used either: a server can go on answering
 long after whatever made its files has stopped. Nothing is shown to the user in any of these cases
 and the request is repeated with the next update. The incidents file follows the same rules.

@@ -284,6 +284,14 @@ using DecodeRegionFileFn = std::function<void(std::vector<uint8_t> const & data)
 // *NOTE* This function must not be called on the UI thread.
 RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_view extension, std::string & etag,
                                      int64_t currentDataVersion, DecodeRegionFileFn const & decode);
+// The largest body of an answer about a region file that is read: a larger one ends the request as if the server had
+// not answered, before it is all in memory. Real files are a few KB (Minneapolis, 4,324 runs: about 5 KB, and at most
+// 52 KB even uncompressed); the decoders inflate to at most 12.6 MB (traffic) and 329 KB (incidents).
+inline size_t constexpr kMaxRegionFileSize = 2 * 1024 * 1024;
+
+// RequestRegionFile() of the file at |url|, of a map of |mwmVersion|.
+RegionFileResponse RequestRegionFileAt(std::string const & url, int64_t mwmVersion, std::string & etag,
+                                       int64_t currentDataVersion, DecodeRegionFileFn const & decode);
 
 class TrafficObserver
 {

@@ -706,12 +706,34 @@ RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_vi
     return response;
 
   auto const version = info->GetVersion();
-  platform::HttpClient request(TrafficInfo::MakeRemoteURL(baseUrl, info->GetCountryName(), version, extension));
+  return RequestRegionFileAt(TrafficInfo::MakeRemoteURL(baseUrl, info->GetCountryName(), version, extension), version,
+                             etag, currentDataVersion, decode);
+}
+
+RegionFileResponse RequestRegionFileAt(std::string const & url, int64_t mwmVersion, std::string & etag,
+                                       int64_t currentDataVersion, DecodeRegionFileFn const & decode)
+{
+  RegionFileResponse response;
+  platform::HttpClient request(url);
   request.LoadHeaders(true);
   request.SetRawHeader("If-None-Match", etag);
+  // The body is read as it comes, so that a hostile server cannot fill the memory: past the limit the transport stops.
+  std::string body;
+  bool isTooLarge = false;
+  request.SetDataHandler([&body, &isTooLarge](void const * data, size_t size)
+  {
+    isTooLarge = size > kMaxRegionFileSize - body.size();
+    if (!isTooLarge)
+      body.append(static_cast<char const *>(data), size);
+    return !isTooLarge;
+  });
 
   if (!request.RunHttpRequest())
+  {
+    if (isTooLarge)
+      LOG(LWARNING, ("The answer of", url, "is larger than", kMaxRegionFileSize, "bytes."));
     return response;
+  }
 
   // Of any answer: "not modified" comes with the time of the server as well.
   auto const & headers = request.GetHeaders();
@@ -724,13 +746,12 @@ RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_vi
   {
     try
     {
-      auto const & contents = request.ServerResponse();
-      decode(std::vector<uint8_t>(contents.cbegin(), contents.cend()));
+      decode(std::vector<uint8_t>(body.cbegin(), body.cend()));
     }
     catch (Reader::Exception const & e)
     {
       response.m_availability = TrafficInfo::Availability::NoData;
-      LOG(LWARNING, ("Could not read the", extension, "file of", mwmId, e.Msg()));
+      LOG(LWARNING, ("Could not read", url, e.Msg()));
       return response;
     }
     response.m_status = RegionFileStatus::New;
@@ -746,7 +767,7 @@ RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_vi
     break;
   case 404: /* Not Found */
     response.m_status = RegionFileStatus::NotFound;
-    response.m_availability = TrafficInfo::AvailabilityFor404(request.ServerResponse(), version, currentDataVersion);
+    response.m_availability = TrafficInfo::AvailabilityFor404(body, mwmVersion, currentDataVersion);
     break;
   }
   return response;
