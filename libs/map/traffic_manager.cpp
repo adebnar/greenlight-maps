@@ -28,7 +28,7 @@ uint64_t NowByServer(uint64_t serverTime)
 TrafficManager::CacheEntry::CacheEntry()
   : m_isLoaded(false)
   , m_dataSize(0)
-  , m_failedRequestsCount(0)
+  , m_retriesCount(0)
   , m_isWaitingForResponse(false)
   , m_lastAvailability(traffic::TrafficInfo::Availability::Unknown)
 {}
@@ -38,7 +38,7 @@ TrafficManager::CacheEntry::CacheEntry(time_point<steady_clock> const & requestT
   , m_dataSize(0)
   , m_lastActiveTime(requestTime)
   , m_lastRequestTime(requestTime)
-  , m_failedRequestsCount(0)
+  , m_retriesCount(0)
   , m_isWaitingForResponse(true)
   , m_lastAvailability(traffic::TrafficInfo::Availability::Unknown)
 {}
@@ -506,7 +506,7 @@ void TrafficManager::OnTrafficRequestFailed(traffic::TrafficInfo && info)
   // The request is repeated with the next regular update, so that a server or a network
   // that is down is asked once per update interval and is noticed when it is back.
   if (info.GetAvailability() == traffic::TrafficInfo::Availability::Unknown)
-    ++it->second.m_failedRequestsCount;
+    ++it->second.m_retriesCount;
 
   if (it->second.m_isLoaded &&
       ShouldDropData(info.GetAvailability(), steady_clock::now() - it->second.m_lastResponseTime))
@@ -574,7 +574,7 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
       LOG(LINFO, ("The traffic of", info.GetMwmId(), "is", now - timestamp, "seconds old and is not used."));
 
     it->second.m_isWaitingForResponse = false;
-    it->second.m_failedRequestsCount = 0;
+    it->second.m_retriesCount = 0;
     it->second.m_lastAvailability = info.GetAvailability();
 
     if (action == ResponseAction::RequestAgain)
@@ -747,7 +747,7 @@ void TrafficManager::UpdateState()
         if (timeSinceLastResponse > maxPassedTime)
           maxPassedTime = timeSinceLastResponse;
       }
-      else if (it->second.m_failedRequestsCount > 0)
+      else if (it->second.m_retriesCount > 0)
       {
         networkError = true;
       }

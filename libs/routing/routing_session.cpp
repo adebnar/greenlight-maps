@@ -138,24 +138,29 @@ void RoutingSession::RebuildRouteOnTrafficUpdate()
   if (!m_router->IsTrafficSensitive())
     return;
 
-  m2::PointD startPoint = m_lastGoodPosition;
+  m2::PointD startPoint;
 
-  switch (m_state)
   {
-  case SessionState::NoValidRoute:
-  case SessionState::RouteFinished: return;
+    startPoint = m_lastGoodPosition;
 
-  case SessionState::RouteBuilding:
-  case SessionState::RouteNotStarted:
-  case SessionState::RouteNoFollowing:
-  case SessionState::RouteRebuilding: startPoint = m_checkpoints.GetPointFrom(); break;
+    switch (m_state)
+    {
+    case SessionState::NoValidRoute:
+    case SessionState::RouteFinished: return;
 
-  case SessionState::OnRoute:
-  case SessionState::RouteNeedRebuild: break;
+    case SessionState::RouteBuilding:
+    case SessionState::RouteNotStarted:
+    case SessionState::RouteNoFollowing:
+    case SessionState::RouteRebuilding: startPoint = m_checkpoints.GetPointFrom(); break;
+
+    case SessionState::OnRoute:
+    case SessionState::RouteNeedRebuild: break;
+    }
+
+    // Traffic updates require a full rebuild while preserving the selected route strategy.
+    // CalculateRoute cancels the previous request; ClearState would also reset that strategy.
   }
 
-  // Traffic updates require a full rebuild while preserving the selected route strategy.
-  // CalculateRoute cancels the previous request; ClearState would also reset that strategy.
   RebuildRoute(startPoint, m_rebuildReadyCallback, nullptr /* needMoreMapsCallback */,
                nullptr /* removeRouteCallback */, RouterDelegate::kNoTimeout, SessionState::RouteRebuilding,
                false /* adjustToPrevRoute */);

@@ -171,7 +171,7 @@ private:
     std::chrono::time_point<std::chrono::steady_clock> m_lastResponseTime;
 
     // The number of the requests in a row that failed without an answer from the server.
-    int m_failedRequestsCount;
+    int m_retriesCount;
     bool m_isWaitingForResponse;
 
     traffic::TrafficInfo::Availability m_lastAvailability;
