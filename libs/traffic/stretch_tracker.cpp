@@ -85,7 +85,12 @@ std::optional<CrowdReport> StretchTracker::Add(RoutePosition const & p)
   bool const isGap = m_lastTime && (p.m_time < *m_lastTime || p.m_time - *m_lastTime > kMaxGapSec);
   m_lastTime = p.m_time;
   bool const afterPause = std::exchange(m_isPaused, false);
-  if (isGap)
+  // A step that is faster than a car can drive (e.g. the route position jumped after a rebuild) is handled like a gap.
+  // The interval across a pause is not counted, so it is not checked.
+  bool const isJump = m_stretch && !afterPause && p.m_time > m_stretch->m_last.m_time &&
+                      p.m_distFromOriginM - m_stretch->m_last.m_distFromOriginM >
+                          kMaxSpeedMps * static_cast<double>(p.m_time - m_stretch->m_last.m_time);
+  if (isGap || isJump)
   {
     m_stretch.reset();
     m_cutAt.reset();

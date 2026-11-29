@@ -226,6 +226,28 @@ UNIT_TEST(StretchTracker_TimeGoingBackwardsReportsNothing)
   TEST(d.m_reports.empty(), ());
 }
 
+UNIT_TEST(StretchTracker_JumpOfThePositionDropsTheStretch)
+{
+  Driver d;
+  d.Drive(600.0, kSlowKmPH);
+  d.Skip(0, 3700.0);
+  d.Drive(600.0, kSlowKmPH);
+  LeaveFeature(d);
+  // Only the stretch driven after the jump is reported.
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+  TEST_GREATER_OR_EQUAL(d.m_reports[0].m_firstSegment, 6, ());
+}
+
+UNIT_TEST(StretchTracker_MotorwaySpeedIsNotAJump)
+{
+  Driver d;
+  // 180 km/h is 50 m in 1 s; the limit is raised so that this is a slow stretch.
+  d.m_proto.m_limitKmPH = 900.0;
+  d.Drive(600.0, 180.0);
+  LeaveFeature(d);
+  TEST_EQUAL(d.m_reports.size(), 1, ());
+}
+
 UNIT_TEST(StretchTracker_NoLimitReportsNothing)
 {
   Driver d;

@@ -39,6 +39,8 @@ public:
   static double constexpr kTripEndsM = 1000.0;
   static double constexpr kMaxAccuracyM = 50.0;
   static uint64_t constexpr kMaxGapSec = 10;
+  // No car drives faster (about 250 km/h): a faster step between two positions is a jump of the route position.
+  static double constexpr kMaxSpeedMps = 70.0;
 
   // Returns a report if this position completes a stretch for which one is due.
   std::optional<CrowdReport> Add(RoutePosition const & position);

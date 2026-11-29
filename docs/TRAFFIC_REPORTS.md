@@ -67,7 +67,8 @@ direction, in the same map file. A position counts only if
   1,000 m before the next one, nor within 1,000 m driven after the last one passed.
 
 A position on the same road that does not count ends the stretch without a report. So does a gap of
-more than 10 seconds between two positions, leaving the route, and the end of navigation. A position
+more than 10 seconds between two positions, a step between two positions faster than 70 m/s (a jump of the
+route position), leaving the route, and the end of navigation. A position
 on another road completes the stretch even when it does not count itself: leaving a motorway by a
 ramp reports the stretch before the ramp, as below. A route rebuilt
 because the traffic changed pauses the stretch: it goes on if the next position is on the same road
