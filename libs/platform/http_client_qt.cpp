@@ -165,6 +165,9 @@ void HttpClientReply::AttachReply(QNetworkReply * reply)
   connect(reply, &QNetworkReply::readyRead, this, &HttpClientReply::OnReadyRead);
   connect(reply, &QNetworkReply::downloadProgress, this, &HttpClientReply::OnDownloadProgress);
   connect(reply, &QNetworkReply::finished, this, &HttpClientReply::OnFinished);
+  // A streamed body waits in the network instead of in memory while the handler is behind.
+  if (m_dataHandler)
+    reply->setReadBufferSize(64 * 1024);
 
   // TODO(klahr): Remove when Qt 5 is dropped.
 #if QT_VERSION < QT_VERSION_CHECK(5, 15, 0)
@@ -373,6 +376,10 @@ void HttpClientReply::OnDownloadProgress(qint64 bytesReceived, qint64 bytesTotal
 
 void HttpClientReply::OnFinished()
 {
+  // The last data can come without a readyRead of its own.
+  if (m_dataHandler && !m_dataAborted && m_reply->bytesAvailable() > 0)
+    OnReadyRead();
+
   HttpClient::Result result;
 
   // Check cancellation.
