@@ -6,6 +6,7 @@
 
 #include "base/base.hpp"
 
+#include <cstdio>
 #include <locale>
 #include <sstream>
 
@@ -69,6 +70,14 @@ std::string ToJson(CrowdReport const & report)
   out << "{\"r\":\"";
   for (char const c : report.m_region)
   {
+    auto const byte = static_cast<unsigned char>(c);
+    if (byte < 0x20 || byte == 0x7F)
+    {
+      char escaped[7];
+      std::snprintf(escaped, sizeof(escaped), "\\u%04x", byte);
+      out << escaped;
+      continue;
+    }
     if (c == '"' || c == '\\')
       out << '\\';
     out << c;

@@ -35,6 +35,18 @@ UNIT_TEST(CrowdReport_Json)
   TEST_EQUAL(ToJson(report), R"({"r":"a\"b\\c","v":261110,"f":48213,"a":4,"b":9,"d":1,"g":1,"t":1795881600})", ());
 }
 
+// A region name is a file name of the maps, but whatever it holds the body stays valid JSON.
+UNIT_TEST(CrowdReport_JsonEscapesControlCharacters)
+{
+  CrowdReport report;
+  report.m_region = std::string(
+      "a\nb\tc\x01"
+      "d\x1f\x7f\0e",
+      11);
+  auto const json = ToJson(report);
+  TEST(json.starts_with(R"({"r":"a\u000ab\u0009c\u0001d\u001f\u007f\u0000e",)"), (json));
+}
+
 // A global locale that groups digits must not reach the JSON: 261,110 would be a body the server cannot parse.
 UNIT_TEST(CrowdReport_JsonIgnoresGlobalLocale)
 {
