@@ -332,6 +332,21 @@ UNIT_TEST(Incidents_ControlCharactersAreRemoved)
                     "b\xe2\x80\xa9"
                     "c"),
              "a b c", ());
+  // Other invisible format characters: the Mongolian vowel separator, a bidi isolate, the interlinear annotation
+  // marks, a language tag and tag characters (which spell hidden text after an emoji flag).
+  TEST_EQUAL(detail("a\xe1\xa0\x8e"
+                    "b\xe2\x81\xa6"
+                    "c\xe2\x81\xa9"
+                    "d\xef\xbf\xb9"
+                    "e\xef\xbf\xbb"
+                    "f\xf3\xa0\x80\x81"
+                    "g\xf3\xa0\x80\xa0"
+                    "h\xf3\xa0\x81\xbf"
+                    "i"),
+             "abcdefghi", ());
+  // The neighbours stay.
+  TEST_EQUAL(detail("\xe1\xa0\x8d\xef\xbf\xb8\xef\xbf\xbc\xf3\xa0\x80\x82\xf3\xa0\x82\x80"),
+             "\xe1\xa0\x8d\xef\xbf\xb8\xef\xbf\xbc\xf3\xa0\x80\x82\xf3\xa0\x82\x80", ());
   TEST_EQUAL(detail("\n Dale St \r"), "Dale St", ());
   TEST_EQUAL(detail("é ☃ 😀"), "é ☃ 😀", ());
 }
