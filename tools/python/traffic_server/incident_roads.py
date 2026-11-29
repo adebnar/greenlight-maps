@@ -17,7 +17,7 @@ import json
 import logging
 import math
 import zlib
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from traffic_server import matcher
 
@@ -41,7 +41,6 @@ MAX_SEGMENTS_IN_FEATURE = 1 << 15
 # The cells of the search grid, in metres. A road is in every cell its segments come within REACH_M of.
 CELL_M = 500.0
 REACH_M = 40.0
-_M_PER_DEG = 111320.0
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +95,7 @@ class Roads:
             self.link.append(link)
             self.refs.append(ref)
             self.points.append(points)
-        self.kx = _M_PER_DEG * math.cos(math.radians(middle_lat))
+        self.kx = matcher.M_PER_DEG * math.cos(math.radians(middle_lat))
         grid: Dict[Tuple[int, int], List[int]] = {}
         for index, p in enumerate(self.points):
             cells = set()
@@ -119,12 +118,25 @@ class Roads:
 
     def xy(self, lat_e5: float, lon_e5: float) -> Tuple[float, float]:
         """Metres in the local projection of a point in 1e-5 degrees."""
-        return lon_e5 / SCALE * self.kx, lat_e5 / SCALE * _M_PER_DEG
+        return lon_e5 / SCALE * self.kx, lat_e5 / SCALE * matcher.M_PER_DEG
 
     def near(self, lat: float, lon: float) -> Tuple[int, ...]:
         """The indexes of the roads that may have a segment within REACH_M of the point."""
+        return self.grid.get(self._cell(lat, lon), ())
+
+    def around(self, lat: float, lon: float, reach_m: float) -> Set[int]:
+        """The indexes of the roads that may have a segment within |reach_m| of the point."""
+        cx, cy = self._cell(lat, lon)
+        reach = int(reach_m // CELL_M) + 1
+        found: Set[int] = set()
+        for dx in range(-reach, reach + 1):
+            for dy in range(-reach, reach + 1):
+                found.update(self.grid.get((cx + dx, cy + dy), ()))
+        return found
+
+    def _cell(self, lat: float, lon: float) -> Tuple[int, int]:
         x, y = self.xy(lat * SCALE, lon * SCALE)
-        return self.grid.get((int(x // CELL_M), int(y // CELL_M)), ())
+        return int(x // CELL_M), int(y // CELL_M)
 
 
 def _int(value: object, low: int, high: int) -> int:
@@ -189,8 +201,8 @@ def _check_extent(rows: List[Tuple[int, bool, bool, str, "array.array[int]"]]) -
     if not lats:
         return 0.0
     mlat, mlon = lats[len(lats) // 2], lons[len(lons) // 2]
-    kx = _M_PER_DEG / SCALE * math.cos(math.radians(mlat / SCALE))
-    ky = _M_PER_DEG / SCALE
+    kx = matcher.M_PER_DEG / SCALE * math.cos(math.radians(mlat / SCALE))
+    ky = matcher.M_PER_DEG / SCALE
     for *_, p in rows:
         for i in range(0, len(p), 2):
             if math.hypot((p[i + 1] - mlon) * kx, (p[i] - mlat) * ky) > MAX_SPREAD_M:

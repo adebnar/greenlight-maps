@@ -12,7 +12,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, TextIO, Tupl
 
 from traffic_server import mndot
 
-_M_PER_DEG = 111320.0
+M_PER_DEG = 111320.0
 
 
 class Road(NamedTuple):
@@ -204,10 +204,10 @@ def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) ->
     lats = [n.lat for c in corridors for n in c.nodes]
     if not lats:
         return {}
-    kx = _M_PER_DEG * math.cos(math.radians(sum(lats) / len(lats)))
+    kx = M_PER_DEG * math.cos(math.radians(sum(lats) / len(lats)))
 
     def to_xy(lat: float, lon: float) -> Tuple[float, float]:
-        return lon * kx, lat * _M_PER_DEG
+        return lon * kx, lat * M_PER_DEG
 
     pieces, result = _pieces(corridors, params, to_xy)
     aliases = dict(params.aliases)
