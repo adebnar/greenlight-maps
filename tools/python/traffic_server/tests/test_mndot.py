@@ -1,4 +1,5 @@
 import io
+import os
 import unittest
 
 from traffic_server import mndot
@@ -93,6 +94,122 @@ class MndotTest(unittest.TestCase):
             mndot.parse_samples(io.BytesIO(b"\x1f\x8b not xml"))
         with self.assertRaises(ValueError):
             mndot.parse_config(io.BytesIO(SAMPLES))
+
+
+def _incident_feed(*incidents: str) -> io.BytesIO:
+    body = "".join(incidents)
+    return io.BytesIO(
+        f"<?xml version='1.0' encoding='UTF-8'?>\n<active_incidents time_stamp='Sun Nov 29 13:36:07 CST 2026'>"
+        f"{body}</active_incidents>".encode()
+    )
+
+
+def _inc(**attrs: str) -> str:
+    a = dict(
+        name="L1",
+        event_type="INCIDENT_CRASH",
+        event_date="Sun Nov 29 12:55:23 CST 2026",
+        lane_code="Mainline",
+        road="I-94",
+        dir="WB",
+        lon="-93.5",
+        lat="45.2",
+        impact="....",
+        cleared="false",
+    )
+    a.update(attrs)
+    return "<incident " + " ".join(f"{k}='{v}'" for k, v in a.items() if v is not None) + "/>"
+
+
+class IncidentsTest(unittest.TestCase):
+    def test_live_sample(self):
+        # data/incident.xml is incident.xml.gz of the feed as it was on 2026-11-29 (it has a DTD).
+        with open(os.path.join(os.path.dirname(__file__), "data", "incident.xml"), "rb") as f:
+            timestamp, incidents = mndot.parse_incidents(f)
+        # 13:36:07 CST is 19:36:07 UTC.
+        self.assertEqual(timestamp, 1795980967)
+        self.assertEqual(len(incidents), 8)
+        self.assertEqual(
+            incidents[2],
+            mndot.Incident(
+                name="L004_15889827",
+                kind=3,
+                reported=1795980883,
+                detail="Debris",
+                lane_code="Mainline",
+                road="I-94",
+                heading="WB",
+                location="Dale St",
+                lat=44.9518,
+                lon=-93.12632,
+                lanes=(0, 0, 0, 0),
+                confirmed=False,
+            ),
+        )
+        self.assertEqual(incidents[3].kind, 0)
+        self.assertEqual(incidents[3].detail, "")
+        self.assertEqual(incidents[5].kind, 1)
+        self.assertEqual(incidents[5].location, "Dale St")
+
+    def test_roadwork(self):
+        # The live feed had no roadwork when the sample was taken; this one is made up from its attributes.
+        _, incidents = mndot.parse_incidents(_incident_feed(_inc(event_type="INCIDENT_ROADWORK", confirmed="true")))
+        self.assertEqual([(i.kind, i.confirmed) for i in incidents], [(2, True)])
+
+    def test_kinds(self):
+        kinds = ("CRASH", "STALL", "ROADWORK", "HAZARD")
+        feed = _incident_feed(*(_inc(name=k, event_type="INCIDENT_" + k) for k in kinds))
+        self.assertEqual([i.kind for i in mndot.parse_incidents(feed)[1]], [0, 1, 2, 3])
+
+    def test_left_out(self):
+        feed = _incident_feed(
+            _inc(name="ok"),
+            _inc(name="cleared", cleared="true"),
+            _inc(name="other", event_type="INCIDENT_WEATHER"),
+            _inc(name="nolat", lat=None),
+            _inc(name="badlon", lon="abc"),
+            _inc(name="nanlat", lat="nan"),
+            _inc(name="far", lat="91"),
+            _inc(name="farlon", lon="-181"),
+            _inc(name="nodate", event_date="yesterday"),
+            _inc(name="notype", event_type=None),
+            _inc(name=""),
+            _inc(name=None),
+        )
+        self.assertEqual([i.name for i in mndot.parse_incidents(feed)[1]], ["ok"])
+
+    def test_missing_optional_attributes(self):
+        _, incidents = mndot.parse_incidents(_incident_feed(_inc(lane_code=None, road=None, dir=None, impact=None)))
+        i = incidents[0]
+        self.assertEqual(
+            (i.detail, i.lane_code, i.road, i.heading, i.location, i.lanes, i.confirmed), ("",) * 5 + ((), False)
+        )
+
+    def test_impact(self):
+        # IRIS LaneImpact.java: '.' free flowing, '?' affected, '!' blocked; one character per lane with a
+        # shoulder on each side. Anything else is free flowing, as in LaneImpact.fromString.
+        for impact, lanes in (
+            ("......", (0, 0, 0, 0)),
+            (".?!.", (1, 2)),
+            ("!?!!?!", (1, 2, 2, 1)),
+            (".x ?!.", (0, 0, 1, 2)),
+            ("!!", ()),
+            (".", ()),
+            ("", ()),
+            ("." + "!" * 20 + ".", (2,) * 20),
+        ):
+            with self.subTest(impact):
+                _, incidents = mndot.parse_incidents(_incident_feed(_inc(impact=impact)))
+                self.assertEqual(incidents[0].lanes, lanes)
+
+    def test_not_an_incident_feed(self):
+        for data in (b"<html>Service unavailable</html>", b"\x1f\x8b not xml", b"", SAMPLES, b"<active_incidents"):
+            with self.subTest(data[:20]), self.assertRaises(ValueError):
+                mndot.parse_incidents(io.BytesIO(data))
+        with self.assertRaises(ValueError):
+            mndot.parse_incidents(io.BytesIO(_incident_feed().getvalue().replace(b"Nov 29", b"Nov 99")))
+        with self.assertRaises(ValueError):
+            mndot.parse_incidents(io.BytesIO(_incident_feed().getvalue().replace(b" time_stamp", b" x")))
 
 
 if __name__ == "__main__":

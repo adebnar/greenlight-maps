@@ -1,0 +1,30 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE active_incidents [
+<!ELEMENT active_incidents (incident)*>
+<!ATTLIST active_incidents time_stamp CDATA #REQUIRED>
+<!ELEMENT incident EMPTY>
+<!ATTLIST incident name CDATA #REQUIRED>
+<!ATTLIST incident replaces CDATA #IMPLIED>
+<!ATTLIST incident event_type CDATA #REQUIRED>
+<!ATTLIST incident event_date CDATA #REQUIRED>
+<!ATTLIST incident detail CDATA #IMPLIED>
+<!ATTLIST incident lane_code CDATA #REQUIRED>
+<!ATTLIST incident road CDATA #REQUIRED>
+<!ATTLIST incident dir CDATA #REQUIRED>
+<!ATTLIST incident location CDATA #IMPLIED>
+<!ATTLIST incident lon CDATA #REQUIRED>
+<!ATTLIST incident lat CDATA #REQUIRED>
+<!ATTLIST incident camera CDATA #REQUIRED>
+<!ATTLIST incident impact CDATA #REQUIRED>
+<!ATTLIST incident cleared CDATA #REQUIRED>
+]>
+<active_incidents time_stamp='Sun Nov 29 13:36:07 CST 2026'>
+<incident name='2026112912402317' replaces='L004_15889747' event_type='INCIDENT_HAZARD' event_date='Sun Nov 29 12:40:23 CST 2026' detail='Debris' lane_code='Mainline' road='T.H.100' dir='SB' lon='-93.34805' lat='44.94612' camera='C2151' impact='......' cleared='false' confirmed='false'/>
+<incident name='L004_15889823' event_type='INCIDENT_HAZARD' event_date='Sun Nov 29 13:31:43 CST 2026' detail='Debris' lane_code='Mainline' road='I-35' dir='NB' lon='-93.31792' lat='43.75156' camera='C30579' impact='....' cleared='false' confirmed='false'/>
+<incident name='L004_15889827' event_type='INCIDENT_HAZARD' event_date='Sun Nov 29 13:34:43 CST 2026' detail='Debris' lane_code='Mainline' road='I-94' dir='WB' location='Dale St' lon='-93.12632' lat='44.9518' camera='C8471' impact='......' cleared='false' confirmed='false'/>
+<incident name='2026112912412321' replaces='L004_15889709' event_type='INCIDENT_CRASH' event_date='Sun Nov 29 12:41:23 CST 2026' lane_code='Mainline' road='T.H.52' dir='NB' location='U.S.14' lon='-92.48828' lat='44.03067' camera='D6-C007' impact='.....' cleared='false' confirmed='false'/>
+<incident name='L004_15889805' event_type='INCIDENT_HAZARD' event_date='Sun Nov 29 13:22:03 CST 2026' detail='Debris' lane_code='Mainline' road='I-94' dir='WB' location='150th St' lon='-93.98739' lat='45.37185' camera='C776' impact='.....' cleared='false' confirmed='false'/>
+<incident name='2026112912061318' replaces='L004_15889708' event_type='INCIDENT_STALL' event_date='Sun Nov 29 12:06:13 CST 2026' lane_code='Mainline' road='I-94' dir='WB' location='Dale St' lon='-93.12632' lat='44.9518' camera='C848' impact='......' cleared='false' confirmed='false'/>
+<incident name='L004_15889765' event_type='INCIDENT_CRASH' event_date='Sun Nov 29 12:55:23 CST 2026' lane_code='Mainline' road='T.H.10' dir='WB' lon='-93.5493' lat='45.28245' camera='C654' impact='....' cleared='false' confirmed='false'/>
+<incident name='L004_15889751' event_type='INCIDENT_CRASH' event_date='Sun Nov 29 12:41:13 CST 2026' lane_code='Mainline' road='T.H.101' dir='NB' location='Co Rd 39' lon='-93.56153' lat='45.28305' camera='C30763' impact='....' cleared='false' confirmed='false'/>
+</active_incidents>

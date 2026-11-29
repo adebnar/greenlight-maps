@@ -3,6 +3,7 @@
 https://data.dot.state.mn.us/iris_xml/
   metro_config.xml.gz  the roads as corridors of nodes, some of them detector stations; changes daily
   stat_sample.xml.gz   the speed at every station, every 30 seconds
+  incident.xml.gz      the active incidents (crashes, stalls, roadwork, hazards), every 30 seconds
 """
 
 import calendar
@@ -14,6 +15,7 @@ from typing import BinaryIO, Dict, List, NamedTuple, Optional, Tuple
 BASE_URL = "https://data.dot.state.mn.us/iris_xml/"
 CONFIG_FILE = "metro_config.xml.gz"
 SAMPLES_FILE = "stat_sample.xml.gz"
+INCIDENTS_FILE = "incident.xml.gz"
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 _UTC_OFFSET_H = {"CST": -6, "CDT": -5}
@@ -38,6 +40,36 @@ class Corridor(NamedTuple):
     route: str
     direction: str
     nodes: List[Node]
+
+_INCIDENT_KINDS = {"INCIDENT_CRASH": 0, "INCIDENT_STALL": 1, "INCIDENT_ROADWORK": 2, "INCIDENT_HAZARD": 3}
+# The characters of the |impact| attribute, one per lane with a shoulder on each side, from IRIS,
+# src/us/mn/state/dot/tms/LaneImpact.java (github.com/mnit-rtmc/iris): FREE_FLOWING '.', AFFECTED '?',
+# BLOCKED '!'. LaneImpact.fromString takes any other character as free flowing, and LaneImpact.fromLanes
+# makes n_lanes + 2 characters, which is where the shoulders come from. That the first character is the
+# left side (so that the lanes below are numbered from the left) is NOT stated there; it is the order
+# of the string, as it is in the IncidentXmlWriter output, and is unverified.
+_LANE_IMPACT = {".": 0, "?": 1, "!": 2}
+
+
+class Incident(NamedTuple):
+    name: str
+    # 0 crash, 1 stall, 2 roadwork, 3 hazard
+    kind: int
+    # Seconds since the epoch.
+    reported: int
+    detail: str
+    # "Mainline", ramps, ...
+    lane_code: str
+    road: str
+    # NB, SB, EB or WB
+    heading: str
+    # The cross street.
+    location: str
+    lat: float
+    lon: float
+    # The travel lanes from the left, without the shoulders: 0 open, 1 partly blocked, 2 blocked.
+    lanes: Tuple[int, ...]
+    confirmed: bool
 
 
 def _parse(f: BinaryIO, root_tag: str) -> ET.Element:
@@ -116,3 +148,44 @@ def parse_samples(f: BinaryIO) -> Tuple[int, int, Dict[str, float]]:
         if sensor and speed is not None and speed >= 0:
             speeds[sensor] = speed
     return timestamp, period, speeds
+
+
+def parse_incidents(f: BinaryIO) -> Tuple[int, List[Incident]]:
+    """Reads incident.xml: the time of the feed and its active incidents.
+
+    Cleared incidents, those of a type that is not known and those without usable coordinates, a name or a
+    time are left out. The text is as the feed has it; incidents_format.clean() is for what is published.
+    """
+    root = _parse(f, "active_incidents")
+    timestamp = parse_timestamp(root.get("time_stamp", ""))
+    incidents = []
+    for i in root.iter("incident"):
+        kind = _INCIDENT_KINDS.get(i.get("event_type", ""))
+        lat, lon = _float(i.get("lat")), _float(i.get("lon"))
+        name = i.get("name", "")
+        if kind is None or not name or i.get("cleared") == "true":
+            continue
+        if lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180:
+            continue
+        try:
+            reported = parse_timestamp(i.get("event_date", ""))
+        except ValueError:
+            continue
+        lanes = tuple(_LANE_IMPACT.get(c, 0) for c in i.get("impact", "")[1:-1])
+        incidents.append(
+            Incident(
+                name,
+                kind,
+                reported,
+                i.get("detail", ""),
+                i.get("lane_code", ""),
+                i.get("road", ""),
+                i.get("dir", ""),
+                i.get("location", ""),
+                lat,
+                lon,
+                lanes,
+                i.get("confirmed") == "true",
+            )
+        )
+    return timestamp, incidents
