@@ -1,14 +1,20 @@
 """Anonymous speed reports from phones become crowd jams when enough senders agree.
 
 A sender is known only by a hash of its address with a salt that is replaced every day at 09:00 UTC; the address
-itself is never kept. For every segment the evidence keeps one entry per sender: when the sender was first seen there
-and its latest group, for EXPIRY_S from first seen. A segment is jammed when at least K_SENDERS senders have a group
-slower than G4 and the middle group of the K_SENDERS newest senders (by first seen) is slower than G4; that middle
-group is the jam's. A sender that repeats its report does not become newer, so a few persistent senders cannot
-outvote a stream of new ones, except for about a minute every EXPIRY_S: when their entries lapse, their next reports
-start new ones, which are the newest until enough new senders arrive. On a road that is not a motorway G2 and G3 are
-no evidence (a wait at a red light looks like them): such a report is not stored and does not replace the sender's
-entry.
+itself is never kept. The rule (docs/TRAFFIC_REPORTS.md, "When a stretch becomes a jam"):
+
+1. Evidence (Aggregator.add): a report within the rate limit, timely and on a reportable road (_fits) gives, for
+   every segment it covers, one entry per sender: when the sender was first seen there and the group of its latest
+   report. A later report changes the group, not the age.
+2. Trunk roads: on a road that is not a motorway G2 and G3 are no evidence (a wait at a red light looks like them):
+   such a report is not stored and does not replace the sender's entry.
+3. Lapse: an entry lapses EXPIRY_S after its sender was first seen there, however often it reports.
+4. Jam (Aggregator._jam): a segment is jammed when at least K_SENDERS senders report a group slower than G4 and the
+   middle group of the K_SENDERS newest senders (by first seen) is slower than G4; that group is the jam's.
+
+A sender that repeats its report does not become newer, so a few persistent senders cannot outvote a stream of new
+ones, except for about a minute every EXPIRY_S: when their entries lapse, their next reports start new ones, which
+are the newest until enough new senders arrive.
 """
 
 import hashlib
@@ -186,14 +192,13 @@ class Aggregator:
         if index is None:
             return 204, "unknown"
         road = index.get(report.fid)
-        if road is None:
+        if road is None or not _fits(report, *road):
             return 204, "unused"
-        segments, oneway, motorway = road
-        if (report.last >= segments or (oneway and report.reverse)
-                or report.last - report.first + 1 > MAX_REPORT_SEGMENTS):
-            return 204, "unused"
-        if not motorway and G2 <= report.group <= G3:
-            return 204, "unused"  # on a road with traffic lights a wait at a red light looks like this: no evidence
+        self._record(sender, report, now)
+        return 204, "used"
+
+    def _record(self, sender: bytes, report: Report, now: float) -> None:
+        """Rules 1 and 3: the sender's entry on every segment of the report, new or with the report's group."""
         self._expire(now)
         region = sys.intern(report.region)
         for segment in range(report.first, report.last + 1):
@@ -212,7 +217,15 @@ class Aggregator:
                 continue  # no new entry; the sender's existing ones further on may still be updated
             self._sender_evidence[sender] = held + 1
             self._evidence[key] = (now, report.group)
-        return 204, "used"
+
+    def _jam(self, entries: List[Tuple[float, bytes, int]]) -> Optional[int]:
+        """Rule 4: the group of the jam of a segment with these (first seen, sender, group), or None."""
+        if sum(1 for e in entries if e[2] < G4) < self._k:
+            return None
+        # The k newest by first seen, ties broken by sender hash.
+        newest = sorted(entries, key=lambda e: (-e[0], e[1]))[: self._k]
+        group = sorted(e[2] for e in newest)[self._k // 2]
+        return group if group < G4 else None
 
     def state(self, now: float) -> dict:
         """The jams at now, and drops the evidence older than EXPIRY_S."""
@@ -226,25 +239,32 @@ class Aggregator:
             by_segment.setdefault(segment, []).append((arrival, sender, group))
         jams: Dict[Tuple[int, str], List[Tuple[int, bool, int, int]]] = {}
         for (version, region, fid, reverse, segment), entries in by_segment.items():
-            if sum(1 for e in entries if e[2] < G4) < self._k:
-                continue
-            # The k newest by first seen, ties broken by sender hash.
-            entries.sort(key=lambda e: (-e[0], e[1]))
-            value = sorted(e[2] for e in entries[: self._k])[self._k // 2]
-            if value < G4:
-                jams.setdefault((version, region), []).append((fid, reverse, segment, value))
-        regions: Dict[str, List[List[int]]] = {}
-        for (version, region), segments in sorted(jams.items()):
-            rows: List[List[int]] = []
-            for fid, reverse, segment, group in sorted(segments):
-                last = rows[-1] if rows else None
-                if (last is not None and last[0] == fid and last[3] == int(reverse) and last[4] == group
-                        and last[1] + last[2] == segment):
-                    last[2] += 1
-                else:
-                    rows.append([fid, segment, 1, int(reverse), group])
-            regions[f"{version}/{region}"] = rows
+            group = self._jam(entries)
+            if group is not None:
+                jams.setdefault((version, region), []).append((fid, reverse, segment, group))
+        regions = {f"{version}/{region}": _rows(segments) for (version, region), segments in sorted(jams.items())}
         return {"version": STATE_VERSION, "made": int(now), "regions": regions}
+
+
+def _fits(report: Report, segments: int, oneway: bool, motorway: bool) -> bool:
+    """Whether the report is evidence on its road: within its segments and directions, not longer than
+    MAX_REPORT_SEGMENTS, and (rule 2) not G2 or G3 on a road that is not a motorway."""
+    return (report.last < segments and not (oneway and report.reverse)
+            and report.last - report.first + 1 <= MAX_REPORT_SEGMENTS
+            and (motorway or not G2 <= report.group <= G3))
+
+
+def _rows(segments: List[Tuple[int, bool, int, int]]) -> List[List[int]]:
+    """The rows of the state, [fid, first, count, reverse, group], of jammed (fid, reverse, segment, group)."""
+    rows: List[List[int]] = []
+    for fid, reverse, segment, group in sorted(segments):
+        last = rows[-1] if rows else None
+        if last is not None and last[0] == fid and last[3] == int(reverse) and last[4] == group \
+                and last[1] + last[2] == segment:
+            last[2] += 1
+        else:
+            rows.append([fid, segment, 1, int(reverse), group])
+    return rows
 
 
 def parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_format.Run]]]:
@@ -262,9 +282,9 @@ def _parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_f
         doc = json.loads(data)
     except (ValueError, RecursionError) as e:
         raise ValueError(f"Not a crowd state: {e}") from None
-    if type(doc) is not dict or doc.keys() != {"version", "made", "regions"} or doc["version"] != STATE_VERSION:
-        raise ValueError("Not a crowd state of version 1")
-    if type(doc["version"]) is not int or not _is_int(doc["made"], 0, _MAX_MADE) or type(doc["regions"]) is not dict:
+    if (type(doc) is not dict or doc.keys() != {"version", "made", "regions"} or type(doc["version"]) is not int
+            or doc["version"] != STATE_VERSION or not _is_int(doc["made"], 0, _MAX_MADE)
+            or type(doc["regions"]) is not dict):
         raise ValueError("Not a crowd state of version 1")
     result: Dict[Tuple[int, str], List[traffic_format.Run]] = {}
     # The publisher merges the runs into traffic files: together not more than one file can have.
