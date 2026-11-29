@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest import mock
 
-from traffic_server import crowd
+from traffic_server import crowd, traffic_format
 from traffic_server.roads_index import RoadIndex
 from traffic_server.traffic_format import G0, G1, G2, G3, G4, G5, Run
 
@@ -514,10 +514,10 @@ class ParseStateTest(unittest.TestCase):
             return json.dumps({"version": 1, "made": made, "regions": regions or {}}).encode()
 
         # The publisher reads it: it is not to cost more than a full traffic file.
-        whole = [[i, 0, 32768, 0, G1] for i in range(16)]
+        whole = [[i, 0, 32768, 0, G1] for i in range(4)]
         full = {f"{V}/{R}": whole, f"{V}/Other": whole}
         parsed = crowd.parse_state(state(regions=full))[1]
-        self.assertEqual(sum(r.count for runs in parsed.values() for r in runs), 1 << 20)
+        self.assertEqual(sum(r.count for runs in parsed.values() for r in runs), traffic_format.MAX_SEGMENTS)
         too_many = dict(full, **{f"{V}/Third": [[0, 0, 1, 0, G1]]})
         bodies = [
             state(regions=too_many),

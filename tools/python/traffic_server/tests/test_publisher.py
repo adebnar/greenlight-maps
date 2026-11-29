@@ -194,8 +194,8 @@ class WriteFilesCrowdTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 0.5)
 
     def test_largest_merge_is_quick(self):
-        # Within MAX_SEGMENTS: whole features, and many short runs on top of each other.
-        runs = [crowd(i, 0, tf.MAX_SEGMENTS_IN_FEATURE, tf.G1) for i in range(29)]
+        # Within MAX_SEGMENTS (243,847 of 262,144): whole features, and many short runs on top of each other.
+        runs = [crowd(i, 0, tf.MAX_SEGMENTS_IN_FEATURE, tf.G1) for i in range(5)]
         runs += [crowd(99, i % 1000, 1 + i % 7, tf.G2) for i in range(20000)]
         started = time.monotonic()
         result, problem = traffic_runs.runs_with_crowd([tf.Run(5, 100, 10, False, tf.G3)], runs)
@@ -237,6 +237,41 @@ class WithClosuresTest(unittest.TestCase):
     def test_the_same_closure_twice_is_one_run(self):
         self.assertEqual(traffic_runs.with_closures([], [closing(5, 1), closing(5, 1)]), [tf.Run(5, 1, 1, False,
                                                                                               tf.TEMP_BLOCK)])
+
+
+class TrafficFileTest(unittest.TestCase):
+    """A region near tf.MAX_SEGMENTS still gets a file the app takes: the crowd gives way first, then the closures."""
+
+    def file(self, feed_segments, crowd_runs, entries):
+        matching = {"S1": matcher.Station(60.0, [(10, 0, feed_segments, False)])}
+        with mock.patch.object(tf, "MAX_SEGMENTS", 4):
+            got = traffic_runs.traffic_file(matching, {"S1": 20.0}, crowd_runs, entries, 1000, "R")
+            self.assertEqual(tf.decode(got.data), sorted(got.runs, key=lambda r: (r.fid, r.reverse, r.first)))
+            self.assertLessEqual(sum(r.count for r in got.runs), 4)
+        return got
+
+    def test_within_the_bound_all_of_it(self):
+        got = self.file(3, [crowd(11, 0, 1, tf.G1)], [closing(10, 1)])
+        self.assertEqual((got.crowd_problem, got.closure_problem), (None, None))
+        self.assertIn(tf.Run(11, 0, 1, False, tf.G1, True), got.runs)
+        self.assertIn(tf.Run(10, 1, 1, False, tf.TEMP_BLOCK), got.runs)
+
+    def test_the_crowd_gives_way_to_a_closure(self):
+        with self.assertLogs(traffic_runs.log, "WARNING"):
+            got = self.file(3, [crowd(11, 0, 1, tf.G1)], [closing(12, 0)])
+        self.assertIn("4 segments", got.crowd_problem)
+        self.assertIsNone(got.closure_problem)
+        self.assertEqual(sorted(got.runs), [tf.Run(10, 0, 3, False, tf.G3), tf.Run(12, 0, 1, False, tf.TEMP_BLOCK)])
+
+    def test_closures_beyond_the_bound_are_left_out(self):
+        with self.assertLogs(traffic_runs.log, "WARNING"):
+            got = self.file(4, [], [closing(12, 0)])
+        self.assertEqual((got.runs, got.closure_problem), ([tf.Run(10, 0, 4, False, tf.G3)], "TooManySegments"))
+        # And with crowd runs that fit without the closures, those are kept.
+        with self.assertLogs(traffic_runs.log, "WARNING"):
+            got = self.file(3, [crowd(11, 0, 1, tf.G1)], [closing(12, 0), closing(13, 0)])
+        self.assertEqual((got.crowd_problem, got.closure_problem), (None, "TooManySegments"))
+        self.assertIn(tf.Run(11, 0, 1, False, tf.G1, True), got.runs)
 
 
 T_INC = 1795806010

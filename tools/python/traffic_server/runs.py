@@ -236,12 +236,30 @@ class TrafficFile(NamedTuple):
 def traffic_file(matching: Dict[str, matcher.Station], speeds: Dict[str, float], crowd_runs: List[tf.Run],
                  entries: Optional[List[inf.Entry]], timestamp: int, name: str) -> TrafficFile:
     """The traffic file of a region, named |name| in the log: the runs of |speeds| on |matching|, with |crowd_runs|
-    merged in (runs_with_crowd()) and, with the incidents |entries|, the closures (closed_runs()). Raises what
-    build_runs() and tf.encode() raise: a failure of the region."""
-    runs, crowd_problem = runs_with_crowd(build_runs(matching, speeds), crowd_runs)
-    if crowd_problem:
-        log.warning("%s: %s", name, crowd_problem)
+    merged in (runs_with_crowd()) and, with the incidents |entries|, the closures (closed_runs()).
+
+    The closures may add segments: if they take the file beyond tf.MAX_SEGMENTS, which the app would refuse whole,
+    the crowd runs are left out first, and then the closures (closure_problem "TooManySegments"). Raises what
+    build_runs() and tf.encode() raise: a failure of the region (only a feed beyond tf.MAX_SEGMENTS on its own)."""
+    feed = build_runs(matching, speeds)
+    runs, crowd_problem = runs_with_crowd(feed, crowd_runs)
     closure_problem = None
     if entries is not None:
-        runs, closure_problem = closed_runs(runs, entries, name)
+        closed, closure_problem = closed_runs(runs, entries, name)
+        if _segments(closed) > tf.MAX_SEGMENTS and runs is not feed:
+            without_crowd, problem = closed_runs(feed, entries, name)
+            if _segments(without_crowd) <= tf.MAX_SEGMENTS:
+                crowd_problem = f"crowd runs left out: with them and the closures more than {tf.MAX_SEGMENTS} segments"
+                closed, closure_problem = without_crowd, problem
+        if _segments(closed) > tf.MAX_SEGMENTS:
+            log.warning("%s: no closures: with them more than %d segments", name, tf.MAX_SEGMENTS)
+            closure_problem = "TooManySegments"
+        else:
+            runs = closed
+    if crowd_problem:
+        log.warning("%s: %s", name, crowd_problem)
     return TrafficFile(runs, tf.encode(runs, timestamp), crowd_problem, closure_problem)
+
+
+def _segments(runs: List[tf.Run]) -> int:
+    return sum(r.count for r in runs)

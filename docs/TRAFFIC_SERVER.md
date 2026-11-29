@@ -343,7 +343,10 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   in, a server that is silent or sends a byte at a time costs the cycle about 5 s at most
   (`TimeoutError`; the connection and each read of the headers wait at most 2 s). It may be at
   most 1 MiB, 4 MiB unpacked. Closures that fail leave the region's traffic as without them
-  (`runs.closed_runs`). An incidents file that cannot be written is logged and is not a failed
+  (`runs.closed_runs`). So do closures that would take a traffic file beyond the 262,144 segments
+  the app accepts (`traffic_format.MAX_SEGMENTS`, `TrafficInfo::kMaxSegmentsCount`), which it would
+  refuse whole: the crowd runs are left out first, then the closures (`TooManySegments`); a
+  real Minneapolis file has 22,678 segments. An incidents file that cannot be written is logged and is not a failed
   file: `ok` and the heartbeat are as without incidents. Nothing of the incidents path logs more than
   the type of an exception, without a traceback: the text could carry the feed's. The log line of
   `serve` has `incidents` (the number published, `null` after a failure), `incidents_error` (the

@@ -50,10 +50,12 @@ class TrafficFormatTest(unittest.TestCase):
                 tf.encode([bad])
 
     def test_rejects_more_segments_than_the_app_accepts(self):
-        runs = [tf.Run(fid=i, first=0, count=32768, reverse=False, group=tf.G1) for i in range(33)]
+        # TrafficInfo::kMaxSegmentsCount of libs/traffic/traffic_info.hpp.
+        self.assertEqual(tf.MAX_SEGMENTS, 1 << 18)
+        runs = [tf.Run(fid=i, first=0, count=32768, reverse=False, group=tf.G1) for i in range(8)]
+        self.assertEqual(len(tf.decode(tf.encode(runs))), 8)
         with self.assertRaises(ValueError):
-            tf.encode(runs)
-        tf.encode(runs[:32])
+            tf.encode(runs + [tf.Run(fid=8, first=0, count=1, reverse=False, group=tf.G1)])
 
 
 if __name__ == "__main__":

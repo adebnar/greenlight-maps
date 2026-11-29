@@ -10,7 +10,7 @@ G0, G1, G2, G3, G4, G5, TEMP_BLOCK = range(7)
 
 # The limits of the decoder of the app, libs/traffic/traffic_info.cpp.
 MAX_SEGMENTS_IN_FEATURE = 1 << 15
-MAX_SEGMENTS = 1 << 20
+MAX_SEGMENTS = 1 << 18  # TrafficInfo::kMaxSegmentsCount
 
 _CROWD_FLAG = 0x08
 _REVERSE_FLAG = 0x10
