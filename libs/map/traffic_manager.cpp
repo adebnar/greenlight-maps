@@ -842,4 +842,3 @@ std::string DebugPrint(TrafficManager::TrafficState state)
   }
   return "Unknown";
 }
-

@@ -96,7 +96,7 @@ public:
   BoundedInserter & operator=(uint8_t value)
   {
     if (m_out->size() >= m_maxSize)
-      MYTHROW(Reader::Exception, ("A traffic file decompresses to more than", m_maxSize, "bytes."));
+      MYTHROW(Reader::Exception, ("A region file decompresses to more than", m_maxSize, "bytes."));
     m_out->push_back(value);
     return *this;
   }
@@ -645,13 +645,13 @@ std::vector<uint8_t> InflateRegionFile(std::vector<uint8_t> const & data, size_t
   using Inflate = coding::ZLib::Inflate;
 
   if (data.empty())
-    MYTHROW(Reader::Exception, ("An empty traffic file."));
+    MYTHROW(Reader::Exception, ("An empty region file."));
 
   std::vector<uint8_t> result;
   Inflate inflate(Inflate::Format::ZLib);
   // False also if there are bytes after the end of the stream.
   if (!inflate(data.data(), data.size(), BoundedInserter(result, maxSize)))
-    MYTHROW(Reader::Exception, ("A traffic file is not a complete zlib stream."));
+    MYTHROW(Reader::Exception, ("A region file is not a complete zlib stream."));
   return result;
 }
 

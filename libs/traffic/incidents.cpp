@@ -118,7 +118,9 @@ Incident ReadIncident(Source & src)
   if (numLanes > kMaxIncidentLanes)
     MYTHROW(Reader::Exception, (numLanes, "lanes of an incident."));
   incident.m_lanes.resize(numLanes);
-  src.Read(incident.m_lanes.data(), numLanes);
+  // data() of an empty vector may be null.
+  if (numLanes)
+    src.Read(incident.m_lanes.data(), numLanes);
   for (auto const lane : incident.m_lanes)
     if (lane > static_cast<uint8_t>(LaneState::Blocked))
       MYTHROW(Reader::Exception, ("Unknown lane state", lane));

@@ -20,7 +20,7 @@ namespace incidents_test
 using namespace traffic;
 
 // Written by the reference encoder, tools/python/traffic_server/incidents_format.py:
-//   cd tools/python && python3 -c "
+//   cd tools/python && PYTHONDONTWRITEBYTECODE=1 python3 -c "
 //   from traffic_server import incidents_format as f
 //   e=[f.Entry(1,44.9,-93.25,(5,2,1),True,300,(0,2,1),'Hi','I-94','WB',''),
 //      f.Entry(3,-89.99999,179.99999,None,False,1795825000,(),'Débris ☃','T.H.100','SB','Dale St')]
@@ -344,8 +344,8 @@ UNIT_TEST(Incidents_InflatesWithinABound)
   TEST_LESS_OR_EQUAL(biggest.Get().size(), kMaxIncidentsRawSize, ());
   TEST_EQUAL(DeserializeIncidents(biggest.Deflated()).m_items.size(), kMaxIncidents, ());
 
-  // A small download that inflates to 128 MB is refused before it is inflated.
-  std::vector<uint8_t> bomb(128 << 20, 0);
+  // A small download that inflates to 4 MB, far over the bound, is refused before it is inflated.
+  std::vector<uint8_t> bomb(4 << 20, 0);
   bomb[0] = 1;
   auto const packed = Deflated(bomb);
   bomb = {};
@@ -381,8 +381,12 @@ UNIT_TEST(Incidents_EmptyBaseUrlIsNoIncidents)
   std::string etag = "x";
   IncidentsResponse response;
   TEST(!ReceiveIncidents(MwmSet::MwmId(), 0, etag, response), ());
-  TEST_EQUAL(response.m_availability, TrafficInfo::Availability::NoData, ());
   TEST_EQUAL(etag, "x", ());
+  // A build with a default server in private.h has no empty URL; a region that is not alive is then not requested.
+  if (GetBaseUrl().empty())
+    TEST_EQUAL(response.m_availability, TrafficInfo::Availability::NoData, ());
+  else
+    TEST_EQUAL(response.m_availability, TrafficInfo::Availability::Unknown, ());
 }
 
 UNIT_TEST(TrafficInfo_MakeRemoteURLOfIncidents)

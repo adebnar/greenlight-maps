@@ -71,6 +71,8 @@ public:
   void SetEnabledListener(EnabledChangedFn const & onEnabledChangedFn);
   // Called on the thread of TrafficManager, which is not the GUI thread. The incidents of a region are
   // requested right after its traffic. They go when the layer is turned off or the region leaves the cache.
+  // Calls come in order on that one thread: a non-empty call may still arrive just after SetEnabled(false)
+  // returned, and the empty call of that region always follows it, so a listener only has to apply each call.
   void SetIncidentsListener(IncidentsFn const & onIncidentsFn);
 
   void SetDrapeEngine(ref_ptr<df::DrapeEngine> engine);
