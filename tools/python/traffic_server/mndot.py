@@ -155,6 +155,9 @@ def parse_samples(f: BinaryIO) -> Tuple[int, int, Dict[str, float]]:
                 speeds[sensor] = speed
 
     parser.StartElementHandler = start
+    # Without a handler expat skips a reference to an external entity in content; ElementTree refused it. A handler
+    # that returns 0 makes it an error again (nothing is read either way).
+    parser.ExternalEntityRefHandler = lambda *_: 0
     try:
         parser.ParseFile(f)
     except (expat.ExpatError, UnicodeError, ValueError) as e:

@@ -110,6 +110,15 @@ class MndotTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^Expected <traffic_sample>"):
             mndot.parse_samples(io.BytesIO(b"<html><sample sensor='S1' speed='5'/></html>"))
 
+    def test_samples_refuse_an_external_entity(self):
+        # As ElementTree did: an external entity is never read, and a reference to one is an error, in an attribute
+        # or in content.
+        head = b'<?xml version="1.0"?>\n<!DOCTYPE t [<!ENTITY e SYSTEM "file:///etc/passwd">]>'
+        root = b'<traffic_sample time_stamp="Fri Nov 27 13:05:00 CST 2026" period="30">'
+        for body in (b'<sample sensor="&e;" speed="1"/>', b'&e;<sample sensor="a" speed="1"/>'):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "^Not XML"):
+                mndot.parse_samples(io.BytesIO(head + root + body + b"</traffic_sample>"))
+
     def test_not_a_feed(self):
         with self.assertRaises(ValueError):
             mndot.parse_samples(io.BytesIO(b"<html>Service unavailable</html>"))
