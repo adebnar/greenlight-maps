@@ -1,6 +1,5 @@
 #pragma once
 
-#include "routing/route.hpp"
 #include "routing/segment.hpp"
 
 #include "routing_common/num_mwm_id.hpp"
@@ -17,6 +16,8 @@
 
 namespace routing
 {
+class RouteSegment;
+
 // A traffic incident that lies on a road segment, in the direction of the segment.
 struct IncidentOnSegment
 {

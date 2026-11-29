@@ -59,6 +59,43 @@ struct Incidents
   std::vector<Incident> m_items;
 };
 
+// What the lanes of an incident say, as data; the wording is a string of strings.txt.
+struct LaneSummary
+{
+  enum class Effect : uint8_t
+  {
+    // No lane known to be affected.
+    None,
+    // m_count lanes are blocked.
+    Blocked,
+    // m_count lanes are partly blocked and none blocked, or no lane is open (Side::All) though not all are blocked.
+    Affected,
+  };
+  // Where the blocked lanes are, if they are next to each other at an edge of the road.
+  enum class Side : uint8_t
+  {
+    None,
+    Left,
+    Right,
+    All,
+  };
+
+  bool operator==(LaneSummary const & o) const = default;
+
+  Effect m_effect = Effect::None;
+  Side m_side = Side::None;
+  uint8_t m_count = 0;
+  // The number of travel lanes.
+  uint8_t m_total = 0;
+};
+
+// |lanes| are LaneState per travel lane from the left, as in Incident::m_lanes.
+LaneSummary SummarizeLanes(std::vector<uint8_t> const & lanes);
+// The key in strings.txt of the wording of |summary|; empty for Effect::None.
+std::string LaneSummaryKey(LaneSummary const & summary);
+// |format| is the localized string of LaneSummaryKey(): %1 is the count, %2 the number of lanes.
+std::string FormatLaneSummary(LaneSummary const & summary, std::string const & format);
+
 inline uint8_t constexpr kLatestIncidentsVersion = 1;
 inline size_t constexpr kMaxIncidents = 1000;
 inline size_t constexpr kMaxIncidentLanes = 16;
@@ -94,4 +131,5 @@ bool ReceiveIncidents(MwmSet::MwmId const & mwmId, int64_t currentDataVersion, s
 std::string DebugPrint(IncidentKind kind);
 std::string DebugPrint(Incident const & incident);
 std::string DebugPrint(Incidents const & incidents);
+std::string DebugPrint(LaneSummary const & summary);
 }  // namespace traffic

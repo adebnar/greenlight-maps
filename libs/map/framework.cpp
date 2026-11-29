@@ -1089,17 +1089,17 @@ void Framework::FillTrafficIncidentMarkInfo(TrafficIncidentMark const & mark, pl
   std::vector<std::string> details;
   if (!incident.m_detail.empty())
     details.push_back(incident.m_detail);
-  auto const lanes = SummarizeLanes(incident.m_lanes);
-  if (auto const key = LaneSummaryKey(lanes); !key.empty())
-    details.push_back(FormatLaneSummary(lanes, platform::GetLocalizedString(key)));
+  auto const lanes = traffic::SummarizeLanes(incident.m_lanes);
+  if (auto const key = traffic::LaneSummaryKey(lanes); !key.empty())
+    details.push_back(traffic::FormatLaneSummary(lanes, platform::GetLocalizedString(key)));
   auto const now = static_cast<uint64_t>(std::max<std::time_t>(std::time(nullptr), 0));
   if (auto const age = IncidentReportedAge(incident.m_reported, now))
   {
     if (*age == 0)
       details.push_back(platform::GetLocalizedString("traffic_incident_reported_just_now"));
     else
-      details.push_back(FormatPlaceholders(platform::GetLocalizedString("traffic_incident_reported_ago"),
-                                           {platform::Duration(*age).GetPlatformLocalizedString()}));
+      details.push_back(platform::FormatPlaceholders(platform::GetLocalizedString("traffic_incident_reported_ago"),
+                                                     {platform::Duration(*age).GetPlatformLocalizedString()}));
   }
   info.SetCustomSecondarySubtitle(strings::JoinStrings(details, feature::kFieldsSeparator));
 }

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "platform/measurement_utils.hpp"
 
@@ -33,4 +35,8 @@ extern LocalizedUnits const & GetLocalizedAltitudeUnits();
 
 extern std::string const & GetLocalizedSpeedUnits(measurement_utils::Units units);
 extern std::string const & GetLocalizedSpeedUnits();
+
+// Puts |args| into the numbered placeholders of a string of GetLocalizedString() in the form each platform's
+// file has it: %1$s (Android), %1 (Qt), %1$@ (Apple), %1$d. Everything else is copied, the args too.
+std::string FormatPlaceholders(std::string_view format, std::initializer_list<std::string_view> args);
 }  // namespace platform

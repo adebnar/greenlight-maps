@@ -4,7 +4,6 @@
 #include "app/organicmaps/sdk/util/Distance.hpp"
 
 #include "map/place_page_info.hpp"
-#include "map/traffic_incident_mark.hpp"
 
 #include "routing/incidents_on_route.hpp"
 #include "routing/lanes/lane_info.hpp"
@@ -253,9 +252,10 @@ jobject ToJavaIncidentAhead(JNIEnv * env, std::optional<routing::IncidentAhead> 
                                                  "(Lapp/organicmaps/sdk/routing/IncidentAhead$Kind;"
                                                  "Lapp/organicmaps/sdk/util/Distance;Ljava/lang/String;Z)V");
 
-  auto const summary = SummarizeLanes(incident->m_lanes);
-  auto const key = LaneSummaryKey(summary);
-  auto const lanes = key.empty() ? std::string() : FormatLaneSummary(summary, platform::GetLocalizedString(key));
+  auto const summary = traffic::SummarizeLanes(incident->m_lanes);
+  auto const key = traffic::LaneSummaryKey(summary);
+  auto const lanes =
+      key.empty() ? std::string() : traffic::FormatLaneSummary(summary, platform::GetLocalizedString(key));
 
   TScopedLocalRef const kind(env, ToJavaEnum(env, kindClass, "Lapp/organicmaps/sdk/routing/IncidentAhead$Kind;",
                                              ToJavaIncidentKindName(incident->m_kind)));

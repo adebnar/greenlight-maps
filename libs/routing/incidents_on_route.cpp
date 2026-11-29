@@ -1,5 +1,7 @@
 #include "routing/incidents_on_route.hpp"
 
+#include "routing/route.hpp"
+
 #include "geometry/mercator.hpp"
 
 #include <algorithm>

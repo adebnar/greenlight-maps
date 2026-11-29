@@ -8,6 +8,8 @@
 
 #include "indexer/drawing_rule_def.hpp"
 
+#include "platform/localization.hpp"
+
 #include <string>
 #include <vector>
 
@@ -76,20 +78,20 @@ UNIT_TEST(TrafficIncident_Where)
 
 UNIT_TEST(TrafficIncident_FormatPlaceholders)
 {
-  TEST_EQUAL(FormatPlaceholders("%1 of %2", {"2", "3"}), "2 of 3", ());
-  TEST_EQUAL(FormatPlaceholders("%1$s of %2$s", {"2", "3"}), "2 of 3", ());
-  TEST_EQUAL(FormatPlaceholders("%1$@ of %2$@", {"2", "3"}), "2 of 3", ());
-  TEST_EQUAL(FormatPlaceholders("%2$d/%1$d", {"2", "3"}), "3/2", ());
+  TEST_EQUAL(platform::FormatPlaceholders("%1 of %2", {"2", "3"}), "2 of 3", ());
+  TEST_EQUAL(platform::FormatPlaceholders("%1$s of %2$s", {"2", "3"}), "2 of 3", ());
+  TEST_EQUAL(platform::FormatPlaceholders("%1$@ of %2$@", {"2", "3"}), "2 of 3", ());
+  TEST_EQUAL(platform::FormatPlaceholders("%2$d/%1$d", {"2", "3"}), "3/2", ());
   // Text from the feed is not a format: its percent signs stay.
-  TEST_EQUAL(FormatPlaceholders("%1 at %2", {"100%", "%2"}), "100% at %2", ());
+  TEST_EQUAL(platform::FormatPlaceholders("%1 at %2", {"100%", "%2"}), "100% at %2", ());
   // A percent sign without a number, an escaped one, and one at the end.
-  TEST_EQUAL(FormatPlaceholders("50% of %1 %% %", {"x"}), "50% of x % %", ());
+  TEST_EQUAL(platform::FormatPlaceholders("50% of %1 %% %", {"x"}), "50% of x % %", ());
   // More placeholders than arguments: the others stay as they are.
-  TEST_EQUAL(FormatPlaceholders("%1 of %2", {"2"}), "2 of %2", ());
-  TEST_EQUAL(FormatPlaceholders("%2$s of %3$s", {"2"}), "%2$s of %3$s", ());
+  TEST_EQUAL(platform::FormatPlaceholders("%1 of %2", {"2"}), "2 of %2", ());
+  TEST_EQUAL(platform::FormatPlaceholders("%2$s of %3$s", {"2"}), "%2$s of %3$s", ());
   // A placeholder cut off after the dollar sign at the end.
-  TEST_EQUAL(FormatPlaceholders("x %1$", {"a"}), "x a$", ());
-  TEST_EQUAL(FormatPlaceholders("x %1$q", {"a"}), "x a$q", ());
+  TEST_EQUAL(platform::FormatPlaceholders("x %1$", {"a"}), "x a$", ());
+  TEST_EQUAL(platform::FormatPlaceholders("x %1$q", {"a"}), "x a$q", ());
 }
 
 UNIT_TEST(TrafficIncident_SummarizeLanes)
