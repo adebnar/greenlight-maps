@@ -256,6 +256,21 @@ class PlaceTest(unittest.TestCase):
         # Where it has left, a tie.
         self.assertIsNone(incidents.place(incident(5, 1, "EB"), rs))
 
+    def test_a_repeated_point_at_an_end_is_still_the_end(self):
+        # Road exports have segments of length 0 (a point twice), also at the end of a feature. The next feature of
+        # the same road is no tie, and a piece of it is no parallel road, as without the repeated point.
+        rs = roads_of(road(1, [(-500, 0), (0, 0), (0, 0)]), road(2, [(0, 0), (0, 0), (500, 0)]))
+        self.assertEqual(incidents.place(incident(10, 20, "EB"), rs), (2, 1, 0))
+        self.assertEqual(incidents.place(incident(-10, 20, "EB"), rs), (1, 0, 0))
+        rs = roads_of(road(10, [(-500, 0), (0, 0), (0, 0)]), road(11, [(0, 0), (0, 0), (15, 0), (15, 0)]),
+                      road(12, [(15, 0), (500, 0)]))
+        for east in (-10, 7, 25):
+            with self.subTest(east=east):
+                inc = incident(east, 3.5, "EB", lanes=(2, 2))
+                placement = incidents.locate(inc, rs)
+                self.assertFalse(placement.parallel)
+                self.assertTrue(incidents.closes(inc, placement))
+
     def test_the_road_of_the_route_comes_first(self):
         # The same frontage road without the number of the route: the carriageway is chosen, even when it is farther.
         frontage = road(9, [(-500, -6), (500, -6)], cls="trunk", ref="")

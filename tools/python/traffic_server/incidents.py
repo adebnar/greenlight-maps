@@ -188,6 +188,8 @@ def _direction(bearing: float, heading: float, oneway: bool) -> Optional[Tuple[i
 def _nearest_segment(site: _Site, road: int, heading: float, route: bool) -> Optional[_Candidate]:
     """The nearest segment of |road| within MAX_DIST_M with a direction of travel that agrees (the first of equals)."""
     xy = site.points(road)
+    # The ends of the road are those of its first and last segment with a length: an export can repeat a point.
+    real = [i for i, (p, q) in enumerate(zip(xy, xy[1:])) if p != q]
     best: Optional[_Candidate] = None
     for i, ((x0, y0), (x1, y1)) in enumerate(zip(xy, xy[1:])):
         if x0 == x1 and y0 == y1:
@@ -198,7 +200,7 @@ def _nearest_segment(site: _Site, road: int, heading: float, route: bool) -> Opt
         travel = _direction(math.degrees(math.atan2(x1 - x0, y1 - y0)), heading, site.roads.oneway[road])
         if travel is None:
             continue
-        at_end = (i == 0 and t == 0.0) or (i == len(xy) - 2 and t == 1.0)
+        at_end = (i == real[0] and t == 0.0) or (i == real[-1] and t == 1.0)
         best = _Candidate(dist, road, i, *travel, px, py, at_end, route)
     return best
 
