@@ -12,8 +12,14 @@
 		67BECB5F1DDA44FD00FC4E99 /* speed_groups.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 67BECB5B1DDA44FD00FC4E99 /* speed_groups.cpp */; };
 		67BECB601DDA44FD00FC4E99 /* speed_groups.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 67BECB5C1DDA44FD00FC4E99 /* speed_groups.hpp */; };
 		67BECB611DDA44FD00FC4E99 /* traffic_info.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 67BECB5D1DDA44FD00FC4E99 /* traffic_info.cpp */; };
+		180A26DC3CCAE5AEF990CAD3 /* traffic_roads.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 006DA95674531F23D86B83EB /* traffic_roads.cpp */; };
+		F33CF912BCFA15DA7BE464FD /* incidents.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 172F72F774B601129864E739 /* incidents.cpp */; };
 		67BECB621DDA44FD00FC4E99 /* traffic_info.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 67BECB5E1DDA44FD00FC4E99 /* traffic_info.hpp */; };
+		B812466B647043088B4F477B /* traffic_roads.hpp in Headers */ = {isa = PBXBuildFile; fileRef = FED5CFB1F8D2482F0CDD8F58 /* traffic_roads.hpp */; };
+		CF6AB05479F8C017A7467D26 /* incidents.hpp in Headers */ = {isa = PBXBuildFile; fileRef = E5A02B919C9838730DE7687A /* incidents.hpp */; };
 		67BECB811DDA46A600FC4E99 /* traffic_info_test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 67BECB7F1DDA46A100FC4E99 /* traffic_info_test.cpp */; };
+		32CAC6E63FD5872AF0F2A6B9 /* traffic_roads_test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F42ED74BF38AD93A63027D78 /* traffic_roads_test.cpp */; };
+		C5D18A061A2E16446623AD50 /* incidents_test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C27ED490B048023C111BACEA /* incidents_test.cpp */; };
 		67BECB821DDA474400FC4E99 /* libtraffic.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 67BECB4A1DDA43AF00FC4E99 /* libtraffic.a */; };
 		67BECB8C1DDA478E00FC4E99 /* testingmain.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 67BECB8A1DDA478800FC4E99 /* testingmain.cpp */; };
 		FAFD414026BBE3FC00D1DE1B /* libbase.a in Frameworks */ = {isa = PBXBuildFile; fileRef = FAFD413F26BBE3FC00D1DE1B /* libbase.a */; };
@@ -37,9 +43,15 @@
 		67BECB5B1DDA44FD00FC4E99 /* speed_groups.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = speed_groups.cpp; sourceTree = "<group>"; };
 		67BECB5C1DDA44FD00FC4E99 /* speed_groups.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = speed_groups.hpp; sourceTree = "<group>"; };
 		67BECB5D1DDA44FD00FC4E99 /* traffic_info.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_info.cpp; sourceTree = "<group>"; };
+		006DA95674531F23D86B83EB /* traffic_roads.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_roads.cpp; sourceTree = "<group>"; };
+		172F72F774B601129864E739 /* incidents.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = incidents.cpp; sourceTree = "<group>"; };
 		67BECB5E1DDA44FD00FC4E99 /* traffic_info.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = traffic_info.hpp; sourceTree = "<group>"; };
+		FED5CFB1F8D2482F0CDD8F58 /* traffic_roads.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = traffic_roads.hpp; sourceTree = "<group>"; };
+		E5A02B919C9838730DE7687A /* incidents.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = incidents.hpp; sourceTree = "<group>"; };
 		67BECB671DDA466800FC4E99 /* traffic_tests.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = traffic_tests.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		67BECB7F1DDA46A100FC4E99 /* traffic_info_test.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_info_test.cpp; sourceTree = "<group>"; };
+		F42ED74BF38AD93A63027D78 /* traffic_roads_test.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_roads_test.cpp; sourceTree = "<group>"; };
+		C27ED490B048023C111BACEA /* incidents_test.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = incidents_test.cpp; sourceTree = "<group>"; };
 		67BECB8A1DDA478800FC4E99 /* testingmain.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = testingmain.cpp; path = ../../../libs/testing/testingmain.cpp; sourceTree = "<group>"; };
 		FAFD413F26BBE3FC00D1DE1B /* libbase.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; path = libbase.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		FAFD414126BBE3FC00D1DE1B /* libcoding.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; path = libcoding.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -111,7 +123,11 @@
 				34222E851DF68BB30038B646 /* traffic_cache.cpp */,
 				34222E861DF68BB30038B646 /* traffic_cache.hpp */,
 				67BECB5D1DDA44FD00FC4E99 /* traffic_info.cpp */,
+				006DA95674531F23D86B83EB /* traffic_roads.cpp */,
+				172F72F774B601129864E739 /* incidents.cpp */,
 				67BECB5E1DDA44FD00FC4E99 /* traffic_info.hpp */,
+				FED5CFB1F8D2482F0CDD8F58 /* traffic_roads.hpp */,
+				E5A02B919C9838730DE7687A /* incidents.hpp */,
 			);
 			name = traffic;
 			path = ../../libs/traffic;
@@ -122,6 +138,8 @@
 			children = (
 				67BECB8A1DDA478800FC4E99 /* testingmain.cpp */,
 				67BECB7F1DDA46A100FC4E99 /* traffic_info_test.cpp */,
+				F42ED74BF38AD93A63027D78 /* traffic_roads_test.cpp */,
+				C27ED490B048023C111BACEA /* incidents_test.cpp */,
 			);
 			name = traffic_tests;
 			path = ../../libs/traffic/traffic_tests;
@@ -152,6 +170,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				67BECB621DDA44FD00FC4E99 /* traffic_info.hpp in Headers */,
+				B812466B647043088B4F477B /* traffic_roads.hpp in Headers */,
+				CF6AB05479F8C017A7467D26 /* incidents.hpp in Headers */,
 				67BECB601DDA44FD00FC4E99 /* speed_groups.hpp in Headers */,
 				34222E881DF68BB30038B646 /* traffic_cache.hpp in Headers */,
 			);
@@ -250,6 +270,8 @@
 			files = (
 				67BECB5F1DDA44FD00FC4E99 /* speed_groups.cpp in Sources */,
 				67BECB611DDA44FD00FC4E99 /* traffic_info.cpp in Sources */,
+				180A26DC3CCAE5AEF990CAD3 /* traffic_roads.cpp in Sources */,
+				F33CF912BCFA15DA7BE464FD /* incidents.cpp in Sources */,
 				34222E871DF68BB30038B646 /* traffic_cache.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -259,6 +281,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				67BECB811DDA46A600FC4E99 /* traffic_info_test.cpp in Sources */,
+				32CAC6E63FD5872AF0F2A6B9 /* traffic_roads_test.cpp in Sources */,
+				C5D18A061A2E16446623AD50 /* incidents_test.cpp in Sources */,
 				67BECB8C1DDA478E00FC4E99 /* testingmain.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
