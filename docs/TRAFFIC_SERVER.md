@@ -349,6 +349,8 @@ Rules for running it:
 - Caddy must be the only proxy in front: the server takes the last entry of `X-Forwarded-For`, which
   Caddy writes. A CDN or another proxy in front would make that entry its own address.
 - The server listens on `127.0.0.1` only, not on `::`.
+- The VM is IPv4-only on purpose. The server counts an IPv6 /64 as one sender, so IPv6 could be
+  switched on; check that rule is still there before adding an AAAA record.
 - Caddy's timeouts and body limit protect the server against slow and large clients.
 - The process exits 0 if its serving thread dies; the unit restarts it always.
 - A restart of the report server loses all evidence, by design.

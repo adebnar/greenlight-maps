@@ -89,6 +89,10 @@ server must not rely on either.
 - **What the server checks a report against**: an index of the reportable roads of the map file
   (motorway and trunk, not links: feature id, number of segments, one-way, motorway), made from the
   road export and kept in the private bucket. Stricter than item 1 above: links are not accepted.
+  Which (map version, region) pairs have an index the server learns from `roads/manifest.json`,
+  which `rematch` writes; it reads it at start and every 10 minutes, so a report naming any other
+  region costs nothing (after the final review: before, made-up names could fill the table of
+  regions and keep the real ones out).
 - **When a stretch is a jam** (as built after the final review, Andrew 2026-11-28): per segment one
   entry per sender, ordered and aged by when the sender was first seen there; a later report changes
   its value only, and it lapses 15 minutes after first seen. A segment is a jam iff at least three
@@ -105,7 +109,10 @@ server must not rely on either.
 - **Built beyond the above** (Tasks 2–4): caps on memory — 2,000 evidence entries per sender and
   200,000 in all, 50,000 rate-counted senders, at most 512 segments per report; the publisher
   ignores a crowd state over 1 MiB or more than a minute ahead of its clock, and leaves the crowd runs
-  out of a file whenever they could make it fail. See TRAFFIC_REPORTS.md.
+  out of a file whenever they could make it fail. After the final review: a sender is an IPv4
+  address or an IPv6 /64; a report whose `t` is more than 420 s old is not used (it was 900); the
+  server logs one line of totals an hour, and an alert fires when the publisher found no usable
+  crowd state for 10 minutes. See TRAFFIC_REPORTS.md.
 - **Host name**: `<address>.sslip.io` with an automatic certificate for development; a domain before
   release. The development URL is not built into the app.
 

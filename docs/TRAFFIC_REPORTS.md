@@ -134,7 +134,8 @@ likely from one car; the random delay and the 5-minute time make it harder, not 
 them back into the order of a drive.
 
 The report server of this repository keeps nothing of this beyond memory: no access log, no request
-log, and only the stretches that several senders reported leave it. The next section says how, by
+log, and only the stretches that several senders reported leave it, with what that shows (see
+[What is written](#what-is-written)). The next section says how, by
 function. It is a promise about the server: the phone cannot enforce it.
 
 ## What the server does with a report
@@ -147,8 +148,10 @@ The report server is `python3 -m traffic_server reports` (`tools/python/traffic_
 
 `POST /report` is answered with a status and nothing else: `204` for every report that parsed and
 was within the rate limit, whether it was used or not; `400` for what did not parse; `429` over the
-rate limit; `500` if the server failed itself. Other paths get `404` and other methods `405`. So the
-answer does not say whether a report counted. A report is used only if all of these hold:
+rate limit; `500` if the server failed itself. Other paths get `404` and other methods `405`.
+Through Caddy, which is in front of the development server, a client can also get `413` (a body
+over 1 KB) and `502` (the report server is not running). So the answer does not say whether a
+report counted. A report is used only if all of these hold:
 
 - The body is one JSON object of at most 512 bytes, sent with one plain `Content-Length` (no chunked
   body), with exactly the keys `r v f a b d g t` and each once; `r` is 1 to 64 letters, digits,
@@ -185,12 +188,14 @@ entry of `X-Forwarded-For`, the one that proxy appended; an entry that is not an
 the proxy's own (`report_server.sender_address`).
 
 The address is used for one thing: `Aggregator.add` makes a sender of it, the first 16 bytes of
-SHA-256 of a salt and the address in that form (`2001:db8:1:2::/64`, `203.0.113.7`). The salt is 16 random bytes (`os.urandom`), held in memory only,
-and replaced at the first report or state after 09:00 UTC every day; then all evidence and all rate
-counters are dropped too, so that nobody counts twice across the change. The address itself is not
-stored anywhere; it exists while the request is handled. The hash is in memory only: with the
-evidence until the state after 15 minutes drops it (16 minutes at most), with the rate counter until
-a report after its 5-minute window clears it, and never after the next salt change.
+SHA-256 of a salt and the address in that form (`2001:db8:1:2::/64`, `203.0.113.7`). The salt is
+16 random bytes (`os.urandom`), held in memory only, and replaced at the first report or state after
+09:00 UTC every day; then all evidence and all rate counters are dropped too, so that nobody counts
+twice across the change. The address itself is not stored anywhere; it exists while the request is
+handled. The hash is in memory only: with an evidence entry until the state after 15 minutes from
+the sender's first report on that segment drops it (16 minutes at most), with the rate counter until
+a report after its 5-minute window clears it, and never after the next salt change. "The address"
+below means the same: the IPv4 address or the IPv6 /64.
 
 ### When a stretch becomes a jam
 
@@ -224,8 +229,8 @@ is not kept beyond that: with few drivers, three reports spread over 14 minutes 
 minute, and three within a minute give one for 15 minutes.
 
 Caps on memory: at most 2,000 segment entries per sender and 200,000 in all. A sender that has
-2,000, or any sender while there are 200,000, gets no new entries; its existing ones are still
-refreshed. At most 50,000 senders are rate counted at a time; while that is full, a report of a new
+2,000, or any sender while there are 200,000, gets no new entries; the group of its existing ones
+is still updated. At most 50,000 senders are rate counted at a time; while that is full, a report of a new
 sender is answered `204` and not used.
 
 ### What is written
@@ -233,7 +238,7 @@ sender is answered `204` and not used.
 Once a minute `report_server.write_state` writes the jams as `crowd/state.json` to the private bucket
 (or to `--state-dir`), also when there are none: its time is the server's sign of life. Nothing is
 written when the server stops. The file has the stretches and their groups, and nothing about who
-reported them, how many did or when:
+reported them:
 
 ```json
 {"version":1,"made":1795917185,"regions":{"261110/US_Minnesota_Minneapolis":[[2192,0,19,0,1]]}}
@@ -243,6 +248,16 @@ A row is feature id, first segment, number of segments, direction (0 forward, 1 
 This one is from the run on the Mac on 2026-11-28 in [TRAFFIC_SERVER.md](TRAFFIC_SERVER.md#crowd-reports):
 three simulated senders reported `G1` on 19 segments of MN 7.
 
+What it does show: a stretch is in it only while at least three senders agree on a jam, and it
+appears in the first state after the third agreeing sender, so the state, and a publishing cycle
+later the public traffic file, show to the minute when a stretch got its third agreeing sender and
+that at least three agreed. They do not show how many more did, nor who.
+
+The private bucket keeps an overwritten object for 7 days (Cloud Storage soft delete,
+`retentionDurationSeconds: 604800`, on both buckets of the project). So the project keeps a
+minute-by-minute history of the crowd jams for a week: every state of the last seven days, with
+the segments, groups and times above and no sender data. Only the project's owners can read it.
+
 The publisher reads it (`cloud.crowd_runs`): a state larger than 1 MiB, older than 5 minutes or more
 than a minute ahead of its clock is not used, so a stopped report server takes its jams with it five
 minutes after its last state, plus up to one publishing cycle. `publisher.merge_crowd` puts the jams into the
@@ -251,6 +266,12 @@ segments the official feed says nothing about: where the feed has a value, it st
 
 ### What is never kept or logged
 
+- In normal operation the server logs its start and stop, a line when it first reads the road
+  manifest or the manifest's condition changes (missing, malformed, read again), and once an hour
+  one line of totals since the line before: reports taken, used, answered `429`, for an unknown
+  region or map version, unused for other reasons, and the evidence entries, senders with evidence
+  and rate-counted senders at that moment (`report_server.log_totals`). Numbers only, an hour
+  apart, so that on a quiet night a line does not time a single report.
 - No address, request line, header, path or body is logged, printed or answered: the HTTP server's
   own messages, which name the peer, are silenced (`log_message`, `log_error`), a broken connection
   is logged by the type of the exception only (`handle_error`), and so is every other failure that
@@ -259,13 +280,21 @@ segments the official feed says nothing about: where the feed has a value, it st
   The server keeps no access log.
 - No report is stored: the evidence is in memory, per segment and sender hash, and goes with the
   process. A restart starts empty.
-- The state in the bucket has no sender, no hash, no count and no time of a report.
+- The state in the bucket has no sender and no hash. What it shows about the reports is under
+  [What is written](#what-is-written).
 
 ### Known limits
 
 - One person with several addresses is several senders, and can make a jam alone with three. The
   rate limit and the caps bound how much, not whether.
-- Several phones behind one address (a carrier's shared address, one Wi-Fi) are one sender.
+- Several phones behind one address (a carrier's shared address, one Wi-Fi) are one sender, with
+  one rate limit and one cap of 2,000 entries. The development server is reachable over IPv4 only,
+  so phones on IPv6-only mobile networks arrive through their carrier's NAT64, many behind one IPv4
+  address: on such carriers this is the common case, not an edge.
+- Whoever shares an address with a reporting phone can tell how much of the rate limit is left: its
+  own reports get `429` sooner.
+- A restart of the report server (an update, a reboot, a crash) drops all evidence: every jam then
+  needs three senders again.
 - The server sees the address while it handles the request, and whatever runs in front of it (the
   proxy, the host) sees it too. That nothing is kept is a property of this code and of how it is
   run, not something the phone can check.
@@ -291,6 +320,10 @@ On one small virtual machine of Google Cloud (Compute Engine, `us-central1`, Iow
   was narrowed to those lines on 2026-11-28, it also had the addresses of the certificate
   authority's validators when the certificate was issued; no other addresses. Caddy is the only
   proxy: no CDN, no load balancer.
+- **The name:** `34-28-196-30.sslip.io` is a name of the free DNS service sslip.io. Whoever runs that
+  service could point the name at another machine and get a certificate for it there; a phone set
+  to the development URL would then send its reports to that machine. A risk of development only: a
+  domain of our own comes before any build points at a server.
 - **What Google, as the host, can see:** the address of every request at the network level (its
   network carries the packets to the VM; the TLS content it does not see in transit), and the VM's
   disk and memory, which it runs. Flow logs, firewall logging and data-access audit logs are off,
@@ -298,7 +331,8 @@ On one small virtual machine of Google Cloud (Compute Engine, `us-central1`, Iow
   and not something this setup can check.
 - **What we keep:** nothing of a request. The evidence is in the server's memory and gone at a
   restart; `crowd/state.json` in a private bucket has only the jams (segments and groups) and the
-  time it was made.
+  time it was made, and the bucket keeps its overwritten versions for 7 days (above). The VM's
+  journal has the hourly totals (numbers only).
 
 ## Switching it on and off
 
