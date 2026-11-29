@@ -227,7 +227,9 @@ it does not remove the files.
 ([TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md) says what a phone sends, and what the server checks and
 keeps). It is a small HTTP server: `POST /report` takes one report, `GET /healthz` answers `200`.
 It keeps the reports in memory, and once a minute writes the jams to `crowd/state.json`: segments
-with at least three senders within 15 minutes whose three most recent give a middle group below `G4`. `publish --crowd-state <file>` (and `serve`, from the private bucket) merges that
+where at least three senders first seen there within 15 minutes report a jam and the three newest
+of them (by first seen) give a middle group below `G4` (the rule is in
+[TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md#when-a-stretch-becomes-a-jam)). `publish --crowd-state <file>` (and `serve`, from the private bucket) merges that
 file into the traffic files with the crowd flag, where the feed has no value; a state older than five
 minutes is ignored.
 
@@ -277,7 +279,7 @@ What happened (the traffic file decoded with `traffic_format.decode`):
 | `G1` on 2192 from two senders | no crowd run |
 | `G1` from a third | `Run(fid=2192, first=0, count=19, group=1, crowd=True)` 20 s later |
 | `G5` from the same three | the run gone 35 s later |
-| `G2` on 2734 (MN 55, trunk) from three senders | no crowd run: on a trunk road only `G0`, `G1` count |
+| `G2` on 2734 (MN 55, trunk) from three senders | no crowd run: on a trunk road only `G0`, `G1` count (since the final review `G2` there is no evidence at all) |
 | `G1` on 2734 from the same three | `Run(fid=2734, first=0, count=4, group=1, crowd=True)` 20 s later |
 | report server stopped | the run gone 314 s later (the state then 330 s old); the feed's runs stay |
 

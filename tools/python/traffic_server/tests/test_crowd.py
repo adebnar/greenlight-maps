@@ -114,7 +114,26 @@ class AggregatorTest(unittest.TestCase):
         agg = crowd.Aggregator(roads, random_bytes=zeros)
         for sender, group, now in zip("abcd", [G1, G1, G3, G3], [T0, T0, T0 + 1, T0 + 2]):
             agg.add(sender, report(fid=TRUNK, group=group), now)
-        self.assertEqual(runs(agg, T0 + 2), [])
+        self.assertEqual(runs(agg, T0 + 2), [])  # two senders of a jam; G3 says nothing on a trunk road
+
+    def test_trunk_g2_and_g3_are_no_evidence(self):
+        self.assertEqual(self.send("abc", fid=TRUNK, group=G2), [204] * 3)
+        self.assertEqual(len(self.agg._evidence), 0)
+        self.assertEqual(runs(self.agg, T0), [])
+        self.send("abc", fid=TRUNK, group=G1, now=T0 + 1)
+        self.send("de", fid=TRUNK, group=G2, now=T0 + 2)
+        self.send("f", fid=TRUNK, group=G3, now=T0 + 2)
+        self.assertEqual(runs(self.agg, T0 + 2), [[TRUNK, 0, 5, 0, G1]])
+        self.send("abc", fid=TRUNK, group=G2, now=T0 + 3)  # keep their G1
+        self.assertEqual(runs(self.agg, T0 + 3), [[TRUNK, 0, 5, 0, G1]])
+        self.assertEqual({group for _, group in self.agg._evidence.values()}, {G1})
+        self.send("de", fid=TRUNK, group=G4, now=T0 + 4)
+        self.assertEqual(runs(self.agg, T0 + 4), [])
+
+    def test_trunk_g2_counts_towards_the_rate_limit(self):
+        for _ in range(crowd.RATE_LIMIT):
+            self.assertEqual(self.agg.add("a", report(fid=TRUNK, group=G2), T0), 204)
+        self.assertEqual(self.agg.add("a", report(fid=TRUNK, group=G1), T0), 429)
 
     def test_directions_are_apart(self):
         self.send("abc", fid=TRUNK, reverse=True, first=2, last=3)
@@ -139,6 +158,62 @@ class AggregatorTest(unittest.TestCase):
         self.assertEqual(runs(agg, T0 + 1), [[MOTORWAY, 0, 5, 0, G1]])
         agg.add("e", report(group=G5), T0 + 2)
         self.assertEqual(runs(agg, T0 + 2), [])
+
+    def test_two_jams_and_one_free_are_no_jam(self):
+        self.send("ab", group=G0)
+        self.send("c", group=G5, now=T0 + 1)
+        self.assertEqual(runs(self.agg, T0 + 1), [])
+        self.send("d", group=G0, now=T0 + 2)
+        self.assertEqual(runs(self.agg, T0 + 2), [[MOTORWAY, 0, 5, 0, G0]])
+
+    def test_same_senders_change_their_value(self):
+        self.send("abc", group=G1)
+        self.assertEqual(runs(self.agg, T0), [[MOTORWAY, 0, 5, 0, G1]])
+        self.send("abc", group=G5, now=T0 + 60)
+        self.assertEqual(runs(self.agg, T0 + 60), [])
+
+    def test_new_free_senders_clear(self):
+        self.send("abc", group=G1)
+        self.send("d", group=G5, now=T0 + 60)
+        self.assertEqual(runs(self.agg, T0 + 60), [[MOTORWAY, 0, 5, 0, G1]])
+        self.send("e", group=G5, now=T0 + 120)
+        self.assertEqual(runs(self.agg, T0 + 120), [])
+
+    def test_a_repeat_keeps_the_place_and_lifetime(self):
+        self.send("a", group=G1)
+        self.send("bc", group=G1, now=T0 + 100)
+        self.send("a", group=G1, now=T0 + 800, time=T0 + 600)  # its entry still dates from T0
+        self.assertEqual(runs(self.agg, T0 + 900), [[MOTORWAY, 0, 5, 0, G1]])
+        self.assertEqual(runs(self.agg, T0 + 901), [])
+        self.send("a", group=G1, now=T0 + 902, time=T0 + 900)  # a new entry
+        self.assertEqual(runs(self.agg, T0 + 902), [[MOTORWAY, 0, 5, 0, G1]])
+        self.assertEqual(runs(self.agg, T0 + 1001), [])  # b and c are gone
+        self.assertEqual(list(self.agg._sender_evidence.values()), [5])
+
+    def jams_over_time(self, persistent, persistent_group, stream_group, minutes, start=None):
+        """States once a minute while |persistent| senders repeat |persistent_group| every 5 seconds and a new
+        sender reports |stream_group| every 30 seconds, from 15 s on; whether each state had the jam."""
+        shown = []
+        for second in range(0, minutes * 60, 5):
+            now = T0 + second
+            t = now - now % 300  # as the phone rounds it
+            for sender in persistent:
+                self.agg.add(sender, report(group=persistent_group, time=t), now)
+            if second % 30 == 15:
+                self.agg.add(f"new{second}", report(group=stream_group, time=t), now)
+            if second % 60 == 55:
+                shown.append(bool(runs(self.agg, now)))
+        return shown
+
+    def test_two_persistent_free_senders_do_not_outvote_new_jam_senders(self):
+        shown = self.jams_over_time(["p", "q"], G5, G1, 40)
+        self.assertEqual(shown, [False] + [True] * 39)  # from the third new sender on, also after p and q lapse
+
+    def test_two_persistent_jam_senders_do_not_hold_a_jam(self):
+        self.send("pqr", group=G0)
+        self.assertEqual(runs(self.agg, T0), [[MOTORWAY, 0, 5, 0, G0]])
+        shown = self.jams_over_time(["p", "q"], G0, G5, 40)
+        self.assertEqual(shown, [False] * 40)
 
     def test_expiry(self):
         self.send("abc")
@@ -246,8 +321,8 @@ class AggregatorTest(unittest.TestCase):
             self.agg.add("a", report(first=0, last=9, group=G5), T0)
             self.agg.add("a", report(first=10, last=12, group=G1), T0)  # at the cap: dropped
             self.agg.add("b", report(first=0, last=12, group=G1), T0)
-            self.agg.add("c", report(first=0, last=12, group=G5), T0)
-            self.assertEqual(runs(self.agg, T0), [])
+            self.agg.add("c", report(first=0, last=12, group=G1), T0)
+            self.assertEqual(runs(self.agg, T0), [])  # two senders of a jam
             self.agg.add("a", report(first=0, last=9, group=G1), T0 + 1)  # refreshing is allowed
             self.assertEqual(runs(self.agg, T0 + 1), [[MOTORWAY, 0, 10, 0, G1]])
             self.assertEqual(sorted(self.agg._sender_evidence.values()), [10, 10, 10])

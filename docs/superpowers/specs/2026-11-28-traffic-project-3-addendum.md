@@ -13,7 +13,9 @@ the interface between the phone and the server so that the two can be built sepa
    phone is stricter: it sends only for motorway and trunk roads that are not links (item 4), and
    nothing for other roads. (My call.)
 2. **Traffic files are dated** (format 3). A crowd-derived state needs no expiry of its own on the
-   phone; the server stops publishing it 15 minutes after the last confirming report, as designed.
+   phone. The server publishes a crowd jam while at least three agreeing senders were first seen
+   within the last 15 minutes, not until 15 minutes after the last confirming report as the design
+   had it (corrected 2026-11-28, see "3B decisions"): with few drivers a jam may show only briefly.
 3. **Hosting** (Andrew, 2026-11-28): the report endpoint runs on a small VM in Google Cloud, in the
    free tier (e2-micro). It is a server we control: no access log, no request log, reports only in
    memory. Traffic files stay in the bucket and the publisher stays on Cloud Run.
@@ -79,15 +81,22 @@ server must not rely on either.
 ## 3B decisions (2026-11-28)
 
 - **Trunk roads report** (Andrew). Many of them have traffic lights, and a wait at a light looks like
-  a moderate slowdown. So on roads that are not motorways the server takes only the two slowest
-  groups (`G0`, `G1`) as evidence of a jam; every other group counts there as "free". (Rule: my call,
-  chosen by Andrew with "just build it".) The road export tells motorways from trunk roads for this.
+  a moderate slowdown. So on roads that are not motorways `G0` and `G1` are a jam, `G4` and `G5` are
+  free, and `G2` and `G3` are no evidence either way: not stored and not replacing the sender's entry
+  (Andrew, 2026-11-28, after the final review; before, they counted as "free", so a queue behind a
+  light could clear a jam and a half-`G1`, half-`G2` jam flickered). The road export tells motorways
+  from trunk roads for this.
 - **What the server checks a report against**: an index of the reportable roads of the map file
   (motorway and trunk, not links: feature id, number of segments, one-way, motorway), made from the
   road export and kept in the private bucket. Stricter than item 1 above: links are not accepted.
-- **When a stretch is a jam**: per segment, the latest report of each sender; of the three most
-  recent senders within 15 minutes the middle value; `G4` and `G5` are no jam. So one sender can
-  neither raise nor clear a jam. (My call.)
+- **When a stretch is a jam** (as built after the final review, Andrew 2026-11-28): per segment one
+  entry per sender, ordered and aged by when the sender was first seen there; a later report changes
+  its value only, and it lapses 15 minutes after first seen. A segment is a jam iff at least three
+  live senders report a jam (`G0`–`G3`) and the middle value of the three newest by first seen is a
+  jam; that value is published. So one sender can neither raise nor clear a jam, and two persistent
+  senders repeating every 5 seconds cannot outvote a stream of new ones (the first version ranked
+  by the latest report, which let them). No hysteresis: a jam is shown while three agreeing senders
+  were first seen within 15 minutes, and not longer (review question B, not built).
 - **Merge**: where the official feed has a value for a segment, it stands; crowd jams fill the
   segments the feed says nothing about. (My call; simpler than "the newer evidence wins", and a
   detector measures now.)

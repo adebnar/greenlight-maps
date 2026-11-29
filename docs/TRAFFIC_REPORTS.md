@@ -188,16 +188,34 @@ a report after its 5-minute window clears it, and never after the next salt chan
 
 ### When a stretch becomes a jam
 
-For every segment and direction the server keeps the latest report of each sender: when it arrived
-and its group (`Aggregator.add`). On a road that is not a motorway, `G2` to `G5` are kept as `G5`:
-only the two slowest groups count as a jam there, because on trunk roads with traffic lights a wait
-at a red light looks like a moderate slowdown.
+For every segment and direction the server keeps one entry per sender: when it first reported that
+segment and the group of its latest report (`Aggregator.add`). A later report of the same sender
+changes the group of its entry, not its age: the entry lapses 15 minutes after the sender was first
+seen there, however often it reports, and a report after that starts a new entry. On a road that is
+not a motorway, `G2` and `G3` are no evidence either way: such a report is not kept and does not
+replace the sender's entry (it still counts towards the rate limit). There `G0` and `G1` are a jam
+and `G4` and `G5` are free, because on trunk roads with traffic lights a wait at a red light looks
+like a moderate slowdown, and a slow car behind a light should not clear a jam either.
 
-`Aggregator.state` drops what arrived more than 15 minutes ago. A segment is a jam if at least three
-senders are left on it: of the three that reported most recently, the middle group, if it is slower
-than `G4`. So one sender can neither raise a jam nor clear one: one sender that reports `G1` and
-two that report `G5` make no jam, and after three `G1` it takes two senders reporting `G5` to clear
-it.
+`Aggregator.state` drops the entries first seen more than 15 minutes ago. A segment is a jam if
+
+1. at least three senders left on it report a jam (`G0`–`G3`), and
+2. of the three senders first seen there most recently, the middle group is a jam; that group is
+   the one published.
+
+So one sender can neither raise a jam nor clear one, and two cannot hold one against everybody
+else: a sender that repeats its report does not become "more recent". Examples, on a motorway:
+
+- Two senders report `G0` and one `G5`: no jam (only two report a jam).
+- Three report `G1`: a jam. If the same three then report `G5`, it is cleared. If instead one new
+  sender reports `G5`, it stays (`G5`, `G1`, `G1`); a second new sender reporting `G5` clears it.
+- Two senders that repeat `G5` every 5 seconds do not keep a stream of new senders reporting `G1`
+  from making a jam, and two that repeat `G0` do not keep a jam against new senders reporting `G5`.
+- On a trunk road, three `G1` and then two other senders reporting `G2`: still a jam.
+
+A jam is shown while at least three agreeing senders were first seen within the last 15 minutes. It
+is not kept beyond that: with few drivers, three reports spread over 14 minutes give a jam for a
+minute, and three within a minute give one for 15 minutes.
 
 Caps on memory: at most 2,000 segment entries per sender and 200,000 in all. A sender that has
 2,000, or any sender while there are 200,000, gets no new entries; its existing ones are still

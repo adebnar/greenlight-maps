@@ -1,8 +1,12 @@
 """Anonymous speed reports from phones become crowd jams when enough senders agree.
 
 A sender is known only by a hash of its address with a salt that is replaced every day at 09:00 UTC; the address
-itself is never kept. For every segment the evidence keeps the latest group of each sender; a segment is jammed
-when the median of the K_SENDERS most recent senders is slower than G4.
+itself is never kept. For every segment the evidence keeps one entry per sender: when the sender was first seen there
+and its latest group, for EXPIRY_S from first seen. A segment is jammed when at least K_SENDERS senders have a group
+slower than G4 and the middle group of the K_SENDERS newest senders (by first seen) is slower than G4; that middle
+group is the jam's. A sender that repeats its report does not become newer, so a few persistent senders cannot
+outvote a stream of new ones. On a road that is not a motorway G2 and G3 are no evidence (a wait at a red light looks
+like them): such a report is not stored and does not replace the sender's entry.
 """
 
 import hashlib
@@ -15,7 +19,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from traffic_server import traffic_format
 from traffic_server.roads_index import RoadIndex
-from traffic_server.traffic_format import G2, G4, G5
+from traffic_server.traffic_format import G2, G3, G4, G5
 
 K_SENDERS = 3
 EXPIRY_S = 900
@@ -96,7 +100,8 @@ class Aggregator:
         self._random_bytes = random_bytes
         self._salt = b""
         self._salt_period: Optional[int] = None
-        # (segment, sender hash) -> (arrival, effective group), in order of arrival.
+        # (segment, sender hash) -> (first seen, latest group), in order of first seen. A later report of the sender
+        # changes the group only; the entry lapses EXPIRY_S after it was first seen.
         self._evidence: "OrderedDict[Tuple[_Segment, bytes], Tuple[float, int]]" = OrderedDict()
         # sender hash -> [start of its window, reports in it], in order of the start.
         self._rates: "OrderedDict[bytes, List[float]]" = OrderedDict()
@@ -163,19 +168,26 @@ class Aggregator:
         if (report.last >= segments or (oneway and report.reverse)
                 or report.last - report.first + 1 > MAX_REPORT_SEGMENTS):
             return 204
-        group = G5 if not motorway and report.group >= G2 else report.group
+        if not motorway and G2 <= report.group <= G3:
+            return 204  # on a road with traffic lights a wait at a red light looks like this: no evidence either way
         self._expire(now)
         region = sys.intern(report.region)
         for segment in range(report.first, report.last + 1):
             key = ((report.version, region, report.fid, report.reverse, segment), sender)
-            if key in self._evidence:
-                self._evidence.move_to_end(key)
-            else:
-                held = self._sender_evidence.get(sender, 0)
-                if len(self._evidence) >= MAX_EVIDENCE or held >= MAX_SENDER_EVIDENCE:
-                    continue  # no new entry; the sender's existing ones further on may still be refreshed
-                self._sender_evidence[sender] = held + 1
-            self._evidence[key] = (now, group)
+            entry = self._evidence.get(key)
+            if entry is not None and now - entry[0] > EXPIRY_S:  # possible only if the clock went back
+                del self._evidence[key]
+                self._forget(sender)
+                entry = None
+            if entry is not None:
+                # The value only: the entry keeps its place in the order and its lifetime.
+                self._evidence[key] = (entry[0], report.group)
+                continue
+            held = self._sender_evidence.get(sender, 0)
+            if len(self._evidence) >= MAX_EVIDENCE or held >= MAX_SENDER_EVIDENCE:
+                continue  # no new entry; the sender's existing ones further on may still be updated
+            self._sender_evidence[sender] = held + 1
+            self._evidence[key] = (now, report.group)
         return 204
 
     def state(self, now: float) -> dict:
@@ -190,9 +202,9 @@ class Aggregator:
             by_segment.setdefault(segment, []).append((arrival, sender, group))
         jams: Dict[Tuple[int, str], List[Tuple[int, bool, int, int]]] = {}
         for (version, region, fid, reverse, segment), entries in by_segment.items():
-            if len(entries) < self._k:
+            if sum(1 for e in entries if e[2] < G4) < self._k:
                 continue
-            # The k most recent by arrival, ties broken by sender hash.
+            # The k newest by first seen, ties broken by sender hash.
             entries.sort(key=lambda e: (-e[0], e[1]))
             value = sorted(e[2] for e in entries[: self._k])[self._k // 2]
             if value < G4:
