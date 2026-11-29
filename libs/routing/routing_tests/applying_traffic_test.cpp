@@ -17,6 +17,9 @@
 
 #include "geometry/point2d.hpp"
 
+#include "base/math.hpp"
+#include "base/stl_helpers.hpp"
+
 #include "routing/base/astar_algorithm.hpp"
 
 #include <memory>
@@ -163,6 +166,42 @@ UNIT_CLASS_TEST(ApplyingTrafficTest, XXGraph_TempBlockonF3)
   auto starter = MakeStarter(start, finish, *graph);
   vector<m2::PointD> const expectedGeom = {{2 /* x */, -1 /* y */}, {2, 0}, {3, 0}, {3, 1}, {2, 2}, {3, 3}};
   TestRouteGeometry(*starter, Algorithm::Result::OK, expectedGeom);
+}
+
+// A route that cannot avoid a closed segment (F0 -> F3 -> F5) still avoids it for the weight, but its arrival
+// time counts the closed segment like standing traffic (G0), not as a multiplied time.
+UNIT_CLASS_TEST(ApplyingTrafficTest, XXGraph_TempBlockonF3UnavoidableEta)
+{
+  auto const routeThroughF3 = [&](SpeedGroup group, double & weight)
+  {
+    TrafficInfo::Coloring const coloring = {
+        {{3 /* feature id */, 0 /* segment id */, TrafficInfo::RoadSegmentId::kForwardDirection}, group}};
+    SetTrafficColoring(make_shared<TrafficInfo::Coloring const>(coloring));
+
+    unique_ptr<WorldGraph> graph = BuildXXGraph(GetEstimator());
+    auto const start = MakeFakeEnding(0 /* featureId */, 0 /* segmentIdx */, m2::PointD(0.0, 0.0), *graph);
+    auto const finish = MakeFakeEnding(5, 0, m2::PointD(1.0, 3.0), *graph);
+    auto starter = MakeStarter(start, finish, *graph);
+    vector<Segment> route;
+    TEST_EQUAL(CalculateRoute(*starter, route, weight), Algorithm::Result::OK, ());
+    TEST(base::IsExist(route, Segment(kTestNumMwmId, 3 /* featureId */, 0 /* segmentIdx */, true /* forward */)),
+         (route));
+
+    double eta = 0.0;
+    for (auto const & segment : route)
+      eta += starter->CalculateETAWithoutPenalty(segment);
+    return eta;
+  };
+
+  double weightG0 = 0.0;
+  double weightBlocked = 0.0;
+  double const etaG0 = routeThroughF3(SpeedGroup::G0, weightG0);
+  double const etaBlocked = routeThroughF3(SpeedGroup::TempBlock, weightBlocked);
+
+  TEST_GREATER(etaG0, 0.0, ());
+  TEST(AlmostEqualAbs(etaBlocked, etaG0, 1e-6 * etaG0), (etaBlocked, etaG0));
+  // The weight is unchanged: a closed segment stays far heavier than standing traffic.
+  TEST_GREATER(weightBlocked, 100.0 * weightG0, ());
 }
 
 // Route through XX graph with SpeedGroup::G0 in reverse direction on F3.

@@ -31,12 +31,16 @@ double TimeBetweenSec(ms::LatLon const & from, ms::LatLon const & to, double spe
   return distanceM / speedMpS;
 }
 
-double CalcTrafficFactor(SpeedGroup speedGroup)
+double CalcTrafficFactor(SpeedGroup speedGroup, EdgeEstimator::Purpose purpose)
 {
   if (speedGroup == SpeedGroup::TempBlock)
   {
-    // impossible driving factor
-    return 1.0E4;
+    // A closed segment is avoided whenever there is another way (impossible driving factor for the weight). When the
+    // route cannot avoid it, its arrival time counts it like standing traffic rather than multiplying the time.
+    if (purpose == EdgeEstimator::Purpose::ETA)
+      speedGroup = SpeedGroup::G0;
+    else
+      return 1.0E4;
   }
 
   double const percentage = 0.01 * kSpeedGroupThresholdPercentage[static_cast<size_t>(speedGroup)];
@@ -476,7 +480,7 @@ double CarEstimator::CalcSegmentWeight(Segment const & segment, RoadGeometry con
   {
     SpeedGroup const speedGroup = m_trafficStash->GetSpeedGroup(segment);
     ASSERT_LESS(speedGroup, SpeedGroup::Count, ());
-    double const trafficFactor = CalcTrafficFactor(speedGroup);
+    double const trafficFactor = CalcTrafficFactor(speedGroup, purpose);
     result *= trafficFactor;
     if (speedGroup != SpeedGroup::Unknown && speedGroup != SpeedGroup::G5)
     {
