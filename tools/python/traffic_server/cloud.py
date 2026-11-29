@@ -64,6 +64,8 @@ class Memory:
         self.state_lost = False
         # The roads incidents are placed on, read from the private store the first time they are needed.
         self.incident_roads: Optional[incident_roads.Cache] = None
+        # The last incidents feed that was read, for a read that fails.
+        self.incidents_feed = publisher.HeldFeed()
 
 
 _MEMORY = Memory()
@@ -372,7 +374,8 @@ def run_once(
         if memory.incident_roads is None:
             memory.incident_roads = incident_roads.Cache(
                 lambda key: private_store.read(incident_roads.name(*key)), REGIONS_TTL_S)
-        found = publisher.incident_files(read_incidents, memory.incident_roads.get, regions, now)
+        found = publisher.incident_files(read_incidents, memory.incident_roads.get, regions, now,
+                                         memory.incidents_feed)
     hashes = {} if memory.state_lost else state.hashes
     state.hashes, changed, failed, merged, incidents_error = _write_files(
         regions, speeds, public_store, hashes, errors, now, crowd_jams, None if found is None else found.files)
@@ -408,4 +411,6 @@ def run_once(
         summary["incidents_error"] = found.error or incidents_error
         summary["incidents_placed"] = found.placed
         summary["incidents_closing"] = found.closing
+        # Seconds: the age of the feed used because the feed could not be read; None if it could.
+        summary["incidents_held_s"] = found.held_s
     return summary

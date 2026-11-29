@@ -117,6 +117,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(line["message"], "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed, "
                                           "no incidents (StaleFeed)")
         self.assertEqual((line["incidents"], line["incidents_error"], line["severity"]), (None, "StaleFeed", "INFO"))
+        line = json.loads(service._log_line({**base, "incidents": 7, "incidents_error": "OSError",
+                                             "incidents_placed": 5, "incidents_closing": 1, "incidents_held_s": 80}))
+        self.assertEqual(line["message"], "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed, "
+                                          "7 incidents (5 placed, 1 closing) of the feed of 80 s ago (OSError)")
 
     def test_get_is_a_health_check(self):
         status, content_type, body = self.request("GET", "/")

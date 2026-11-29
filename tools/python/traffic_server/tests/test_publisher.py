@@ -6,7 +6,7 @@ import unittest
 import zlib
 from unittest import mock
 
-from traffic_server import incident_roads, matcher, mndot, publisher
+from traffic_server import incident_roads, incidents, matcher, mndot, publisher
 from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
@@ -253,10 +253,10 @@ INCIDENT_ROADS = incident_roads.parse(incident_roads.build([matcher.Road(
 
 
 class IncidentFilesTest(unittest.TestCase):
-    def files(self, read, roads=None, keys=((261110, "R"), (261110, "Empty")), now=T_INC):
+    def files(self, read, roads=None, keys=((261110, "R"), (261110, "Empty")), now=T_INC, held=None):
         roads = {(261110, "R"): INCIDENT_ROADS} if roads is None else roads
         return publisher.incident_files(read, lambda ks, t: ({k: roads[k] for k in ks if k in roads}, None), list(keys),
-                                        now)
+                                        now, held)
 
     def test_entries_and_dated_files_per_region(self):
         # Placed; a point 300 m from the road; nowhere, 3 km from every road.
@@ -314,6 +314,52 @@ class IncidentFilesTest(unittest.TestCase):
                 self.assertEqual((got.count, got.error), (None, "KeyError"))
                 self.assertNotIn("text of the feed", "\n".join(logged.output))
                 self.assertEqual(got.files[(261110, "R")], ([], inf.encode([], publisher.file_timestamp(T_INC))))
+
+    def test_a_missed_read_is_held_over_while_the_feed_is_300_s_old_at_most(self):
+        held = publisher.HeldFeed()
+        feed = [feed_incident("a"), feed_incident("b", north_m=300)]
+        good = self.files(lambda: (T_INC - 30, feed), held=held)
+
+        def down():
+            raise OSError("down")
+
+        def not_xml():
+            raise ValueError("not XML")
+
+        for read, now, error in ((down, T_INC + 60, "OSError"), (not_xml, T_INC + 120, "ValueError"),
+                                 (down, T_INC - 30 + 300, "OSError")):
+            with self.subTest(now), self.assertLogs(publisher.log, "WARNING"):
+                got = self.files(read, held=held, now=now)
+                self.assertEqual((got.count, got.error, got.placed, got.closing, got.held_s),
+                                 (2, error, 1, 1, now - (T_INC - 30)))
+                for key in good.files:
+                    self.assertEqual(got.files[key][0], good.files[key][0])
+                    made, entries = inf.decode(got.files[key][1])
+                    self.assertEqual((made, entries),
+                                     (publisher.file_timestamp(now), inf.decode(good.files[key][1])[1]))
+        empty = ([], inf.encode([], publisher.file_timestamp(T_INC - 30 + 301)))
+        with self.assertLogs(publisher.log, "WARNING"):
+            got = self.files(down, held=held, now=T_INC - 30 + 301)
+        self.assertEqual((got.count, got.error, got.held_s, got.files[(261110, "R")]), (None, "OSError", None, empty))
+        # Without a feed read before, as in a new instance: nothing.
+        with self.assertLogs(publisher.log, "WARNING"):
+            got = self.files(down, held=publisher.HeldFeed())
+        self.assertEqual((got.count, got.error, got.held_s), (None, "OSError", None))
+        # A feed that is read but too old fails, and is not made up for.
+        held = publisher.HeldFeed()
+        self.files(lambda: (T_INC - 30, feed), held=held)
+        with self.assertLogs(publisher.log, "WARNING"):
+            got = self.files(lambda: (T_INC - 901, feed), held=held)
+        self.assertEqual((got.count, got.error, got.held_s), (None, "StaleFeed", None))
+        # Nor a failure after the read.
+        with mock.patch.object(publisher.incidents, "for_regions", side_effect=KeyError("bug")), \
+                self.assertLogs(publisher.log, "WARNING"):
+            got = self.files(down, held=held)
+        self.assertEqual((got.count, got.error, got.held_s), (None, "KeyError", None))
+        # Without a HeldFeed, nothing is held.
+        self.files(lambda: (T_INC - 30, feed))
+        with self.assertLogs(publisher.log, "WARNING"):
+            self.assertIsNone(self.files(down).count)
 
     def test_a_feed_with_more_than_1000_incidents_publishes_1000(self):
         feed = [feed_incident(f"n{i:05d}", reported=T_INC - i) for i in range(1200)]
@@ -642,6 +688,33 @@ class LoopTest(unittest.TestCase):
                 for region in ("R", "Empty"):
                     self.assertEqual(self.incidents_file(region), (publisher.file_timestamp(self.wall), []))
                 self.assertTrue(os.path.exists(os.path.join(self.out, ".heartbeat")))
+
+    def test_a_missed_read_of_the_incidents_is_held_over_for_5_minutes(self):
+        down = []
+
+        def read():
+            if down:
+                raise OSError("down")
+            return int(self.wall), [feed_incident()]
+
+        self.pub = self.incident_publisher(read)
+        self.cycle((self.T0, {"S1": 20.0}))
+        feed_time = int(self.wall)
+        before = self.incidents_file()[1]
+        self.assertEqual([e.closes for e in before], [True])
+        down.append(True)
+        self.cycle((self.T0 + 30, {"S1": 20.0}))
+        self.assertEqual(self.incidents_file(), (publisher.file_timestamp(self.wall), before))
+        self.assertIn(tf.TEMP_BLOCK, self.published())
+        # Down for 6 minutes: nothing.
+        while self.wall - feed_time <= incidents.HOLD_S:
+            self.cycle((self.T0, {"S1": 20.0}))
+        self.assertEqual(self.incidents_file()[1], [])
+        self.assertNotIn(tf.TEMP_BLOCK, self.published())
+        # A new publisher has nothing to hold.
+        self.pub = self.incident_publisher(read)
+        self.cycle((self.T0, {"S1": 20.0}))
+        self.assertEqual(self.incidents_file()[1], [])
 
     def test_incidents_every_cycle_and_none_at_the_end(self):
         incidents = [feed_incident()]

@@ -11,8 +11,12 @@ The rules are those of docs/superpowers/specs/2026-11-29-traffic-project-2b-inci
 - Two roads that are both within TIE_M of the nearest distance are a tie, and the incident is not placed: a frontage
   road, a ramp beside the main road. The next feature of the same road is no tie: a road whose nearest point is an
   end of it that lies on the nearest road (within SAME_PLACE_M) continues it.
-- An incident closes its segment if it was placed on a road of its route that is not a link, within
-  MAX_CLOSING_ANGLE_DEG of its dir, is on the main line and blocks every travel lane.
+- Only an incident of the main line (lane_code Mainline) placed on a road of its route that is not a link is
+  published on its segment, with its lanes. Every other one is a point: no segment, no lanes, never closing, and a
+  lane code other than Mainline is named in its detail ("Exit ramp: Debris"). Its placement still chooses its region.
+- An incident on its segment closes it if it is within MAX_CLOSING_ANGLE_DEG of its dir and blocks every travel lane,
+  unless a second road of its route that is not a link and runs the same way is within MAX_DIST_M too (a collector or
+  express carriageway beside the main line: which one is closed is not certain enough).
 - Every incident is in one region at most: the one whose roads place it (the nearest, then the region name that sorts
   first), else, as a point, the one with the nearest motorway or trunk road within MAX_POINT_DIST_M.
 """
@@ -35,8 +39,29 @@ SAME_PLACE_M = 1.0
 # mistake (publisher.MAX_AHEAD_S).
 MAX_FEED_AGE_S = 900
 MAX_FEED_AHEAD_S = 120
+# A read of the feed that fails is made up for by the last one that did not, while that is this old at most: one
+# missed read neither removes the incidents for a cycle nor opens a closed road. publisher.HeldFeed.
+HOLD_S = 300
 HEADINGS = {"NB": 0.0, "EB": 90.0, "SB": 180.0, "WB": 270.0}
 MAINLINE = "Mainline"
+# The lane codes of IRIS (us.mn.state.dot.tms.LaneCode, as incident.xml writes them) that an incident may have, in
+# words. Others are shown as they are.
+LANE_WORDS = {
+    "Auxiliary": "Auxiliary lane",
+    "Bypass": "Ramp meter bypass",
+    "CD Lane": "Collector road",
+    "Exit": "Exit ramp",
+    "HOT": "Express lane",
+    "HOV": "HOV lane",
+    "Merge": "Entrance ramp",
+    "Omnibus": "Bus lane",
+    "Parking": "Parking lane",
+    "Passage": "Entrance ramp",
+    "Queue": "Entrance ramp",
+    "Reversible": "Reversible lane",
+    "Shoulder": "Shoulder",
+    "Wrong Way": "Exit ramp",
+}
 # More than MnDOT has ever had at once by far; the most recently reported are placed, the rest dropped.
 MAX_FEED = 5000
 
@@ -56,6 +81,8 @@ class Placement(NamedTuple):
     link: bool
     # The road has the number of the incident's route.
     route: bool
+    # Another road of the route that is not a link runs the same way within MAX_DIST_M.
+    parallel: bool = False
 
 
 class StaleFeed(ValueError):
@@ -186,8 +213,13 @@ def locate(inc: mndot.Incident, roads: Roads) -> Optional[Placement]:
         if best.at_end and _on(roads, other.road, best.px, best.py, proj):
             continue
         return None
+    parallel = best.route and any(
+        other.route and not roads.link[other.road]
+        and not (other.at_end and _on(roads, best.road, other.px, other.py, proj))
+        and not (best.at_end and _on(roads, other.road, best.px, best.py, proj))
+        for other in found[1:])
     return Placement(best.dist, (roads.fids[best.road], best.segment, best.direction), best.angle,
-                     roads.link[best.road], best.route)
+                     roads.link[best.road], best.route, parallel)
 
 
 def place(inc: mndot.Incident, roads: Roads) -> Optional[Segment]:
@@ -196,10 +228,22 @@ def place(inc: mndot.Incident, roads: Roads) -> Optional[Segment]:
     return None if placement is None else placement.segment
 
 
+def on_main_line(inc: mndot.Incident, placement: Optional[Placement]) -> bool:
+    """Whether the incident is published on the segment of |placement|: the main line of a road of its route."""
+    return placement is not None and placement.route and not placement.link and inc.lane_code == MAINLINE
+
+
 def closes(inc: mndot.Incident, placement: Optional[Placement]) -> bool:
-    return (placement is not None and placement.route and not placement.link
-            and placement.angle <= MAX_CLOSING_ANGLE_DEG
-            and inc.lane_code == MAINLINE and len(inc.lanes) > 0 and all(v == 2 for v in inc.lanes))
+    return (on_main_line(inc, placement) and not placement.parallel and placement.angle <= MAX_CLOSING_ANGLE_DEG
+            and len(inc.lanes) > 0 and all(v == 2 for v in inc.lanes))
+
+
+def detail(inc: mndot.Incident) -> str:
+    """The detail of the feed, after the lane code in words if that is not the main line."""
+    lane = inf.clean(LANE_WORDS.get(inc.lane_code, inc.lane_code)) if inc.lane_code != MAINLINE else ""
+    if not lane:
+        return inc.detail
+    return f"{lane}: {inc.detail}" if inf.clean(inc.detail) else lane
 
 
 def nearest_road_m(inc: mndot.Incident, roads: Roads, limit_m: float = MAX_POINT_DIST_M) -> Optional[float]:
@@ -223,9 +267,11 @@ def nearest_road_m(inc: mndot.Incident, roads: Roads, limit_m: float = MAX_POINT
 
 
 def _entry(inc: mndot.Incident, placement: Optional[Placement]) -> inf.Entry:
-    return inf.Entry(inc.kind, inc.lat, inc.lon, None if placement is None else placement.segment,
-                     closes(inc, placement), inc.reported, tuple(inc.lanes), inc.detail, inc.road, inc.heading,
-                     inc.location)
+    if not on_main_line(inc, placement):
+        return inf.Entry(inc.kind, inc.lat, inc.lon, None, False, inc.reported, (), detail(inc), inc.road,
+                         inc.heading, inc.location)
+    return inf.Entry(inc.kind, inc.lat, inc.lon, placement.segment, closes(inc, placement), inc.reported,
+                     tuple(inc.lanes), inc.detail, inc.road, inc.heading, inc.location)
 
 
 def entries(feed: List[mndot.Incident], roads: Dict[str, Roads]) -> Dict[str, List[inf.Entry]]:

@@ -53,24 +53,48 @@ class Incidents(NamedTuple):
     error: Optional[str]
     placed: int
     closing: int
+    # The age of the feed used instead of one that could not be read, seconds; None if none was.
+    held_s: Optional[int] = None
+
+
+class HeldFeed:
+    """The last incidents feed that was read, of a publisher: (its time, its incidents), or None."""
+
+    def __init__(self) -> None:
+        self.feed: Optional[Tuple[int, List[mndot.Incident]]] = None
 
 
 def incident_files(
-    read: IncidentsFeed, roads_of: IncidentRoadsOf, keys: Iterable[Tuple[int, str]], now: float
+    read: IncidentsFeed, roads_of: IncidentRoadsOf, keys: Iterable[Tuple[int, str]], now: float,
+    held: Optional[HeldFeed] = None,
 ) -> Incidents:
     """The incidents files of the regions |keys| at |now|, dated as the traffic files.
 
     Incidents are optional, and nothing of them may hurt the traffic: whatever fails (the feed cannot be read or
     parsed, its time is more than incidents.MAX_FEED_AGE_S old, the roads, the placing, the encoding) gives files
-    without incidents, which say so in the summary. Never raises.
+    without incidents, which say so in the summary. Never raises. With |held|, a feed that cannot be read or parsed
+    is made up for by the last one that could, while its own time is incidents.HOLD_S old at most; the summary tells
+    the error and the age of what was used.
     """
     keys = list(keys)
     timestamp = file_timestamp(now)
     # Before the try: what its except gives cannot fail.
     empty = inf.encode([], timestamp)
+    read_error: Optional[str] = None
+    held_s: Optional[int] = None
     try:
-        feed_time, feed = read()
+        try:
+            feed_time, feed = read()
+        except Exception as e:
+            last = None if held is None else held.feed
+            if last is None or not 0 <= now - last[0] <= incidents.HOLD_S:
+                raise
+            feed_time, feed = last
+            read_error, held_s = type(e).__name__, int(now - feed_time)
+            log.warning("No incidents read: %s; those of the feed of %d s ago are used", read_error, held_s)
         incidents.check_feed_time(feed_time, now)
+        if held is not None:
+            held.feed = (feed_time, feed)
         roads, problem = roads_of(keys, now)
         by_region = incidents.for_regions(feed, roads, keys)
         files = {key: (by_region[key], inf.encode(by_region[key], timestamp)) for key in keys}
@@ -78,7 +102,7 @@ def incident_files(
         placed = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries
                   if e.segment is not None}
         closing = sum(e.closes for entries, _ in files.values() for e in entries)
-        return Incidents(files, len(published), problem, len(placed), closing)
+        return Incidents(files, len(published), read_error or problem, len(placed), closing, held_s)
     except Exception as e:
         # The type only, and no traceback: the text may have what the feed sent in it.
         log.warning("No incidents: %s", type(e).__name__)
@@ -391,6 +415,7 @@ class Publisher:
         self._crowd = crowd
         self._read_incidents = read_incidents
         self._incident_roads = incident_roads
+        self._held = HeldFeed()
         self._smoother = Smoother(window_s)
         # Until the first sample, the start stands for it: a feed that never answers is stale too.
         self._news_at = monotonic()
@@ -458,7 +483,7 @@ class Publisher:
                 log.exception("No crowd runs")
         files = None
         if self._read_incidents is not None and self._incident_roads is not None:
-            found = incident_files(self._read_incidents, self._incident_roads, self._regions, now)
+            found = incident_files(self._read_incidents, self._incident_roads, self._regions, now, self._held)
             files = found.files
             if found.count is not None:
                 log.info("%d incidents, %d placed on a road, %d closing it", found.count, found.placed, found.closing)

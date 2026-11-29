@@ -50,6 +50,8 @@ def _log_line(summary: dict) -> str:
             else:
                 message += f", {summary['incidents']} incidents ({summary.get('incidents_placed')} placed, " \
                            f"{summary.get('incidents_closing')} closing)"
+                if summary.get("incidents_held_s") is not None:
+                    message += f" of the feed of {summary['incidents_held_s']} s ago ({summary.get('incidents_error')})"
         if summary.get("errors"):
             message += "; " + "; ".join(str(e) for e in summary["errors"])
     return json.dumps({"severity": "INFO" if summary.get("ok") else "ERROR", "message": message, **summary})

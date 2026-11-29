@@ -262,7 +262,7 @@ class PlaceTest(unittest.TestCase):
         rs = roads_of(EASTBOUND, frontage)
         self.assertEqual(incidents.place(incident(0, -2, "EB"), rs), (2, 0, 0))
         self.assertEqual(incidents.place(incident(0, -9, "EB"), rs), (2, 0, 0))
-        # Without a road of the route, the nearest: for the icon.
+        # Without a road of the route, the nearest: it chooses the region; the incident is published as a point.
         placement = incidents.locate(incident(0, -9, "EB")._replace(road="T.H.7"), rs)
         self.assertEqual((placement.segment, placement.route), ((9, 0, 0), False))
 
@@ -342,7 +342,36 @@ class ClosesTest(unittest.TestCase):
                 self.assertEqual(placement.segment, (3, 0, 0))
                 self.assertFalse(incidents.closes(inc, placement))
                 [e] = incidents.for_regions([inc], {(1, "A"): rs}, [(1, "A")])[(1, "A")]
-                self.assertEqual((e.segment, e.closes), ((3, 0, 0), False))
+                # On a link: a point.
+                self.assertEqual((e.segment, e.lanes, e.closes), (None, (), False))
+
+    def test_not_closed_beside_a_parallel_carriageway_of_the_route(self):
+        # Westbound I-394 and a collector road with its number 15 m north: which carriageway the incident is on is
+        # not certain enough to close one. Placed, with its lanes, but not closing.
+        main = road(1, [(500, 0), (-500, 0)], ref="I 394")
+        collector = road(2, [(500, 15), (-500, 15)], ref="I 394")
+        rs = roads_of(main, collector)
+        for north, fid in ((3.5, 1), (11.5, 2)):
+            with self.subTest(north):
+                inc = incident(0, north, "WB", lanes=(2, 2))._replace(road="I-394")
+                placement = incidents.locate(inc, rs)
+                self.assertEqual(placement.segment[0], fid)
+                self.assertFalse(incidents.closes(inc, placement))
+                [e] = incidents.for_regions([inc], {A: rs}, [A])[A]
+                self.assertEqual((e.segment[0], e.lanes, e.closes), (fid, (2, 2), False))
+        # A single carriageway closes.
+        inc = incident(0, 3.5, "WB", lanes=(2, 2))._replace(road="I-394")
+        self.assertTrue(incidents.closes(inc, incidents.locate(inc, roads_of(main))))
+        # The other direction, a link or another road beside it do not count.
+        for other in (road(2, [(-500, 15), (500, 15)], ref="I 394"), collector._replace(link=True),
+                      collector._replace(ref="MN 55")):
+            with self.subTest(other):
+                self.assertTrue(incidents.closes(inc, incidents.locate(inc, roads_of(main, other))))
+        # Nor does the next feature of the same carriageway.
+        rs = roads_of(road(1, [(500, 0), (0, 0)], ref="I 394"), road(3, [(0, 0), (-500, 0)], ref="I 394"))
+        for east in (-10, 0, 10):
+            inc = incident(east, 3.5, "WB", lanes=(2, 2))._replace(road="I-394")
+            self.assertTrue(incidents.closes(inc, incidents.locate(inc, rs)), east)
 
 
 A, B, C = (1, "A"), (1, "B"), (1, "C")
@@ -463,6 +492,59 @@ class ForRegionsTest(unittest.TestCase):
         self.assertEqual(min(e.reported for e in got), 10_000 - 999)
         self.assertEqual(got, sorted(got, key=lambda e: e.reported, reverse=True))  # sorted by name, n00000 first
         inf.encode(got)
+
+
+class MainLineTest(unittest.TestCase):
+    """Only an incident on the main line of its own road is told on a segment; every other one is a point."""
+
+    def one(self, inc, rs) -> inf.Entry:
+        [e] = incidents.for_regions([inc], {A: rs}, [A])[A]
+        return e
+
+    def test_a_ramp_incident_is_a_point_named_after_its_ramp(self):
+        # A crash on the exit ramp of I-94, 25 m from the main line; the ramp has no ref, so only the main line has
+        # the route.
+        ramp = road(3, [(-200, -25), (200, -25)], link=True, ref="")
+        rs = roads_of(EASTBOUND, ramp)
+        inc = incident(0, -25, "EB", lane_code="Exit", lanes=(2,))
+        self.assertTrue(incidents.locate(inc, rs).route)
+        e = self.one(inc, rs)
+        self.assertEqual((e.segment, e.lanes, e.closes, e.detail), (None, (), False, "Exit ramp: Debris"))
+        self.assertEqual((e.lat, e.lon, e.road), (inc.lat, inc.lon, "I-94"))
+
+    def test_an_incident_of_another_road_is_a_point(self):
+        # Wayzata Blvd 20 m and Co Rd 15 30 m from I-394, which the map file has as US 12.
+        i394 = road(1, [(500, 0), (-500, 0)], ref="US 12")
+        rs = roads_of(i394)
+        for name, north in (("Wayzata Blvd", 20), ("Co Rd 15", 30)):
+            with self.subTest(name):
+                inc = incident(0, north, "WB", lanes=(2,))._replace(road=name)
+                e = self.one(inc, rs)
+                self.assertEqual((e.segment, e.lanes, e.closes, e.detail), (None, (), False, "Debris"))
+        # I-394 itself: its segment and lanes.
+        e = self.one(incident(0, 3, "WB", lanes=(2, 1))._replace(road="I-394"), rs)
+        self.assertEqual((e.segment, e.lanes, e.closes), ((1, 0, 0), (2, 1), False))
+
+    def test_the_main_line_of_the_route_keeps_its_segment_and_lanes(self):
+        e = self.one(incident(100, 8, "WB", lanes=(1, 0)), roads_of(WESTBOUND, EASTBOUND))
+        self.assertEqual((e.segment, e.lanes, e.closes, e.detail), ((1, 0, 0), (1, 0), False, "Debris"))
+
+    def test_the_lane_code_in_words(self):
+        rs = roads_of(EASTBOUND)
+        for code, detail, words in (("Exit", "Crash", "Exit ramp: Crash"), ("Merge", "Stall", "Entrance ramp: Stall"),
+                                    ("CD Lane", "", "Collector road"), ("Shoulder", "Debris", "Shoulder: Debris"),
+                                    ("Wrong Way", "", "Exit ramp"),
+                                    ("Odd\x00 \u202eCode", "Debris", "Odd Code: Debris"),
+                                    ("", "Debris", "Debris"), ("Mainline", "Debris", "Debris")):
+            with self.subTest(code):
+                inc = incident(0, 2, "EB", lane_code=code, lanes=(2,))._replace(detail=detail)
+                e = self.one(inc, rs)
+                self.assertEqual(e.detail, words)
+                if code != "Mainline":
+                    self.assertEqual((e.segment, e.lanes), (None, ()))
+        # Unplaced too.
+        e = self.one(incident(0, 300, "EB", lane_code="Exit"), rs)
+        self.assertEqual((e.segment, e.detail), (None, "Exit ramp: Debris"))
 
 
 class FeedAgeTest(unittest.TestCase):

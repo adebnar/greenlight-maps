@@ -700,6 +700,32 @@ class IncidentsTest(CloudTestCase):
                 self.assertEqual((summary["ok"], summary["failed"], summary["incidents"], summary["incidents_error"]),
                                  (True, 0, None, error))
 
+    def test_a_missed_read_is_held_over_for_5_minutes(self):
+        summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=lambda: (T0, [closing_incident()]))
+        self.assertIsNone(summary["incidents_held_s"])
+        traffic, before = self.published(A), inf.decode(self.public.objects[INC_A])[1]
+
+        def down():
+            raise OSError("HTTP 503")
+
+        summary = self.run_once(T0 + 80, (T0 + 60, SPEEDS), read_incidents=down, level="WARNING")
+        self.assertEqual((summary["incidents"], summary["incidents_error"], summary["incidents_held_s"]),
+                         (1, "OSError", 80))
+        self.assertEqual((summary["incidents_placed"], summary["incidents_closing"]), (1, 1))
+        self.assertEqual(inf.decode(self.public.objects[INC_A]), (publisher.file_timestamp(T0 + 80), before))
+        self.assertEqual(self.published(A), traffic)
+        # Down for 6 minutes: nothing.
+        summary = self.run_once(T0 + 360, (T0 + 340, SPEEDS), read_incidents=down, level="WARNING")
+        self.assertEqual((summary["incidents"], summary["incidents_error"], summary["incidents_held_s"]),
+                         (None, "OSError", None))
+        self.assertEqual(inf.decode(self.public.objects[INC_A])[1], [])
+        self.assertEqual(self.published(A), JAM_A)
+        # A new instance has nothing to hold.
+        self.run_once(T0 + 380, (T0 + 360, SPEEDS), read_incidents=lambda: (T0 + 360, [closing_incident()]))
+        summary = self.run_once(T0 + 440, (T0 + 420, SPEEDS), read_incidents=down, cold=True, level="WARNING")
+        self.assertEqual((summary["incidents"], summary["incidents_held_s"]), (None, None))
+        self.assertEqual(inf.decode(self.public.objects[INC_A])[1], [])
+
     def test_without_incident_roads_no_incident_is_published_and_it_is_told(self):
         del self.private.objects[GEOMETRY_A]
         read = lambda: (T0, [closing_incident()])  # noqa: E731
