@@ -37,8 +37,10 @@ Sample = Tuple[int, Dict[str, float]]
 CrowdRuns = Dict[Tuple[int, str], List[tf.Run]]
 # The time of the incidents feed and its incidents: mndot.parse_incidents() of what was read. Raises if it cannot.
 IncidentsFeed = Callable[[], Tuple[int, List[mndot.Incident]]]
-# The roads incidents are placed on, of the regions asked for at a time: incident_roads.Cache.get.
-IncidentRoadsOf = Callable[[List[Tuple[int, str]], float], Dict[Tuple[int, str], incident_roads.Roads]]
+# The roads incidents are placed on, of the regions asked for at a time, and what is wrong with them, if anything:
+# incident_roads.Cache.get.
+IncidentRoadsOf = Callable[[List[Tuple[int, str]], float],
+                           Tuple[Dict[Tuple[int, str], incident_roads.Roads], Optional[str]]]
 # (map version, region name) -> the incidents of the region and its file.
 IncidentFiles = Dict[Tuple[int, str], Tuple[List[inf.Entry], bytes]]
 
@@ -64,21 +66,33 @@ def incident_files(
     """
     keys = list(keys)
     timestamp = file_timestamp(now)
+    # Before the try: what its except gives cannot fail.
+    empty = inf.encode([], timestamp)
     try:
         feed_time, feed = read()
         incidents.check_feed_time(feed_time, now)
-        by_region = incidents.for_regions(feed, roads_of(keys, now), keys)
+        roads, problem = roads_of(keys, now)
+        by_region = incidents.for_regions(feed, roads, keys)
         files = {key: (by_region[key], inf.encode(by_region[key], timestamp)) for key in keys}
         published = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries}
         placed = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries
                   if e.segment is not None}
         closing = sum(e.closes for entries, _ in files.values() for e in entries)
-        return Incidents(files, len(published), None, len(placed), closing)
+        return Incidents(files, len(published), problem, len(placed), closing)
     except Exception as e:
-        # The type only: the text may have what the feed sent in it.
-        log.warning("No incidents: %s", type(e).__name__, exc_info=not isinstance(e, (OSError, ValueError)))
-        empty = inf.encode([], timestamp)
+        # The type only, and no traceback: the text may have what the feed sent in it.
+        log.warning("No incidents: %s", type(e).__name__)
         return Incidents({key: ([], empty) for key in keys}, None, type(e).__name__, 0, 0)
+
+
+def closed_runs(runs: List[tf.Run], entries: List[inf.Entry], name: str) -> Tuple[List[tf.Run], Optional[str]]:
+    """with_closures(), or |runs| as they are and the type of the exception if it fails: a region's traffic is
+    written whatever happens to its closures."""
+    try:
+        return with_closures(runs, entries), None
+    except Exception as e:
+        log.warning("%s: no closures: %s", name, type(e).__name__)
+        return runs, type(e).__name__
 
 
 def with_closures(runs: List[tf.Run], entries: List[inf.Entry]) -> List[tf.Run]:
@@ -300,7 +314,7 @@ def write_files(
                 log.warning("%d/%s: %s", version, region, problem)
             incident = None if incident_files is None else incident_files.get((version, region))
             if incident is not None:
-                runs = with_closures(runs, incident[0])
+                runs = closed_runs(runs, incident[0], f"{version}/{region}")[0]
             data = tf.encode(runs, timestamp)
             version_dir = os.path.join(out_dir, str(version))
             os.makedirs(version_dir, exist_ok=True)
@@ -310,7 +324,7 @@ def write_files(
                     _write_file(os.path.join(version_dir, region + INCIDENTS_SUFFIX), incident[1], out_dir)
                 except OSError as e:
                     # Not a failure of the traffic.
-                    log.warning("Cannot write the incidents of %d/%s: %s", version, region, e)
+                    log.warning("Cannot write the incidents of %d/%s: %s", version, region, type(e).__name__)
         except Exception as e:
             failed += 1
             log.error("Cannot publish %d/%s: %s", version, region, e, exc_info=not isinstance(e, (OSError, ValueError)))

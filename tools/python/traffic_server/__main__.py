@@ -103,14 +103,67 @@ def sample_reader(source: str) -> Callable[[], Optional[publisher.Sample]]:
     return read
 
 
-def incidents_reader(source: str) -> publisher.IncidentsFeed:
-    """The function that reads the incidents feed, whole every time: it is a few kilobytes."""
+# The incidents are read after the speeds, in the same cycle: a server that answers slowly, or a byte at a time, must
+# not hold back the traffic files. The deadline is checked between blocks, and no block waits longer than the socket
+# timeout: the read takes at most about the sum of the two.
+INCIDENTS_DEADLINE_S = 5.0
+INCIDENTS_SOCKET_TIMEOUT_S = 2.0
+# The feed is a few kilobytes (833 bytes on 2026-11-29, 8 incidents).
+INCIDENTS_MAX_BYTES = 1 << 20
+INCIDENTS_MAX_INFLATED = 4 << 20
+_BLOCK = 1 << 14
+
+
+def _read_incidents(source: str, deadline_s: float, clock: Callable[[], float], opener) -> bytes:
+    started = clock()
+    if not source.startswith(("http://", "https://")):
+        with open(source, "rb") as f:
+            data = f.read(INCIDENTS_MAX_BYTES + 1)
+    else:
+        request = urllib.request.Request(source, headers={"User-Agent": USER_AGENT})
+        blocks = []
+        size = 0
+        try:
+            with opener(request, timeout=min(INCIDENTS_SOCKET_TIMEOUT_S, deadline_s)) as response:
+                while True:
+                    if clock() - started > deadline_s:
+                        raise TimeoutError(f"The incidents took more than {deadline_s} s")
+                    block = response.read(_BLOCK)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > INCIDENTS_MAX_BYTES:
+                        break
+                    blocks.append(block)
+        except http.client.HTTPException as e:
+            raise OSError(f"{source}: {type(e).__name__}") from None
+        data = b"".join(blocks) + (b"?" if size > INCIDENTS_MAX_BYTES else b"")
+    if len(data) > INCIDENTS_MAX_BYTES:
+        raise ValueError(f"The incidents are larger than {INCIDENTS_MAX_BYTES} bytes")
+    if data[:2] == b"\x1f\x8b":
+        inflater = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        try:
+            data = inflater.decompress(data, INCIDENTS_MAX_INFLATED + 1)
+        except zlib.error as e:
+            raise ValueError(f"The incidents are not gzip: {e}") from None
+        if len(data) > INCIDENTS_MAX_INFLATED:
+            raise ValueError(f"The incidents unpack to more than {INCIDENTS_MAX_INFLATED} bytes")
+        if not inflater.eof:
+            raise ValueError("The incidents are not a complete gzip file")
+    return data
+
+
+def incidents_reader(
+    source: str,
+    deadline_s: float = INCIDENTS_DEADLINE_S,
+    clock: Callable[[], float] = time.monotonic,
+    opener=urllib.request.urlopen,
+) -> publisher.IncidentsFeed:
+    """The function that reads the incidents feed, whole every time (it is a few kilobytes), within |deadline_s|:
+    TimeoutError after it."""
 
     def read() -> Tuple[int, List[mndot.Incident]]:
-        data, _ = _read(source)
-        if data is None:
-            raise ValueError(f"{source}: no body")
-        return mndot.parse_incidents(io.BytesIO(data))
+        return mndot.parse_incidents(io.BytesIO(_read_incidents(source, deadline_s, clock, opener)))
 
     return read
 

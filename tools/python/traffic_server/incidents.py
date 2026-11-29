@@ -6,11 +6,13 @@ The rules are those of docs/superpowers/specs/2026-11-29-traffic-project-2b-inci
   direction of travel is within MAX_ANGLE_DEG of the incident's dir. The feed's dir is the nominal direction of the
   route (US 10 "WB" runs north-north-west in places), not a compass heading, hence the wide angle. A one-way road is
   travelled along its points (direction 0), a two-way road in both directions.
+- The roads whose ref has the number of the incident's route (matcher.route_number() of its road, as the stations are
+  matched: 'I-94' to 'I 94;US 52', 'T.H.100' to 'MN 100') come first: if one of them is a candidate, only they are.
 - Two roads that are both within TIE_M of the nearest distance are a tie, and the incident is not placed: a frontage
   road, a ramp beside the main road. The next feature of the same road is no tie: a road whose nearest point is an
   end of it that lies on the nearest road (within SAME_PLACE_M) continues it.
-- An incident closes its segment if it was placed on a road that is not a link, within MAX_CLOSING_ANGLE_DEG of its
-  dir, is on the main line and blocks every travel lane.
+- An incident closes its segment if it was placed on a road of its route that is not a link, within
+  MAX_CLOSING_ANGLE_DEG of its dir, is on the main line and blocks every travel lane.
 - Every incident is in one region at most: the one whose roads place it (the nearest, then the region name that sorts
   first), else, as a point, the one with the nearest motorway or trunk road within MAX_POINT_DIST_M.
 """
@@ -19,7 +21,7 @@ import logging
 import math
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-from traffic_server import incident_roads, mndot
+from traffic_server import incident_roads, matcher, mndot
 from traffic_server import incidents_format as inf
 from traffic_server.incident_roads import Key, Roads
 
@@ -35,6 +37,8 @@ MAX_FEED_AGE_S = 900
 MAX_FEED_AHEAD_S = 120
 HEADINGS = {"NB": 0.0, "EB": 90.0, "SB": 180.0, "WB": 270.0}
 MAINLINE = "Mainline"
+# More than MnDOT has ever had at once by far; the most recently reported are placed, the rest dropped.
+MAX_FEED = 5000
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +54,8 @@ class Placement(NamedTuple):
     # Degrees between the direction of travel and the incident's dir.
     angle: float
     link: bool
+    # The road has the number of the incident's route.
+    route: bool
 
 
 class StaleFeed(ValueError):
@@ -92,6 +98,7 @@ class _Candidate(NamedTuple):
     px: float
     py: float
     at_end: bool
+    route: bool
 
 
 def _xy(roads: Roads, road: int, proj: Projection) -> List[Tuple[float, float]]:
@@ -114,9 +121,19 @@ def _here(inc: mndot.Incident) -> Tuple[Projection, float, float]:
     return proj, x, y
 
 
+_ALIASES = dict(matcher.Params().aliases)
+
+
+def _numbers(route: str) -> frozenset:
+    """The numbers a road of |route| may have in its ref: its own, and those of matcher.Params.aliases."""
+    number = matcher.route_number(route)
+    return frozenset() if number is None else frozenset((number,) + _ALIASES.get(number, ()))
+
+
 def _candidates(inc: mndot.Incident, roads: Roads) -> Tuple[List[_Candidate], Projection]:
     """Per road the nearest segment within MAX_DIST_M with a direction that agrees, nearest first."""
     proj, x, y = _here(inc)
+    numbers = _numbers(inc.road)
     heading = HEADINGS.get(inc.heading)
     if heading is None:
         return [], proj
@@ -139,7 +156,8 @@ def _candidates(inc: mndot.Incident, roads: Roads) -> Tuple[List[_Candidate], Pr
             else:
                 continue
             at_end = (i == 0 and t == 0.0) or (i == len(xy) - 2 and t == 1.0)
-            best = _Candidate(dist, road, i, direction, angle, px, py, at_end)
+            best = _Candidate(dist, road, i, direction, angle, px, py, at_end,
+                              bool(numbers & matcher.ref_numbers(roads.refs[road])))
         if best is not None:
             found.append(best)
     found.sort(key=lambda c: (c.dist, roads.fids[c.road], c.segment))
@@ -154,6 +172,8 @@ def _on(roads: Roads, road: int, px: float, py: float, proj: Projection) -> bool
 def locate(inc: mndot.Incident, roads: Roads) -> Optional[Placement]:
     """Where on |roads| the incident is, or None. See the rules above."""
     found, proj = _candidates(inc, roads)
+    if any(c.route for c in found):
+        found = [c for c in found if c.route]
     if not found:
         return None
     best = found[0]
@@ -167,7 +187,7 @@ def locate(inc: mndot.Incident, roads: Roads) -> Optional[Placement]:
             continue
         return None
     return Placement(best.dist, (roads.fids[best.road], best.segment, best.direction), best.angle,
-                     roads.link[best.road])
+                     roads.link[best.road], best.route)
 
 
 def place(inc: mndot.Incident, roads: Roads) -> Optional[Segment]:
@@ -177,7 +197,8 @@ def place(inc: mndot.Incident, roads: Roads) -> Optional[Segment]:
 
 
 def closes(inc: mndot.Incident, placement: Optional[Placement]) -> bool:
-    return (placement is not None and not placement.link and placement.angle <= MAX_CLOSING_ANGLE_DEG
+    return (placement is not None and placement.route and not placement.link
+            and placement.angle <= MAX_CLOSING_ANGLE_DEG
             and inc.lane_code == MAINLINE and len(inc.lanes) > 0 and all(v == 2 for v in inc.lanes))
 
 
@@ -220,10 +241,11 @@ def entries(feed: List[mndot.Incident], roads: Dict[str, Roads]) -> Dict[str, Li
         for name, rs in roads.items():
             placement = locate(inc, rs)
             if placement is not None:
-                # To the centimetre: what is equally far by the numbers of the file is a tie, decided by the name.
-                placed.append((round(placement.dist, 2), name, placement))
+                # A road of the route first. To the centimetre: what is equally far by the numbers of the file is a
+                # tie, decided by the name.
+                placed.append((not placement.route, round(placement.dist, 2), name, placement))
         if placed:
-            _, name, placement = min(placed, key=lambda p: (p[0], p[1]))
+            *_, name, placement = min(placed, key=lambda p: p[:3])
             result[name].append(_entry(inc, placement))
             continue
         near = [(round(d, 2), name) for name, rs in roads.items() for d in (nearest_road_m(inc, rs),) if d is not None]
@@ -236,6 +258,9 @@ def for_regions(feed: List[mndot.Incident], roads: Dict[Key, Roads], keys: Itera
     """entries() for every (map version, region) of |keys|, each map version apart. A region without roads has no
     incidents. Of more than inf.MAX_ENTRIES, the most recently reported are kept."""
     keys = list(keys)
+    if len(feed) > MAX_FEED:
+        log.warning("%d incidents in the feed, the %d most recent are placed", len(feed), MAX_FEED)
+        feed = sorted(feed, key=lambda i: -i.reported)[:MAX_FEED]
     result: Dict[Key, List[inf.Entry]] = {key: [] for key in keys}
     for version in sorted({v for v, _ in keys}):
         by_name = entries(feed, {r: roads[(v, r)] for v, r in keys if v == version and (v, r) in roads})

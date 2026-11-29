@@ -649,6 +649,9 @@ def put_geometry(store):
     # Feature 10 eastbound along 45 N, two segments; MATCHING_A has its segments 0 and 1.
     store.objects[GEOMETRY_A] = incident_roads.build([matcher.Road(10, True, "motorway", False, "I 94",
                                                                    [(45.0, -93.31), (45.0, -93.30), (45.0, -93.29)])])
+    # B has no motorway or trunk road near A.
+    store.objects[incident_roads.name(261110, "B")] = incident_roads.build([matcher.Road(
+        20, True, "motorway", False, "I 35", [(47.0, -93.31), (47.0, -93.30)])])
 
 
 def closing_incident(name="i1", lanes=(2, 2)):
@@ -697,12 +700,40 @@ class IncidentsTest(CloudTestCase):
                 self.assertEqual((summary["ok"], summary["failed"], summary["incidents"], summary["incidents_error"]),
                                  (True, 0, None, error))
 
-    def test_without_incident_roads_no_incident_is_published(self):
+    def test_without_incident_roads_no_incident_is_published_and_it_is_told(self):
         del self.private.objects[GEOMETRY_A]
-        summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=lambda: (T0, [closing_incident()]))
+        read = lambda: (T0, [closing_incident()])  # noqa: E731
+        summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=read)
         self.assertEqual(self.published(A), JAM_A)
         self.assertEqual(inf.decode(self.public.objects[INC_A])[1], [])
-        self.assertEqual((summary["ok"], summary["incidents"], summary["incidents_error"]), (True, 0, None))
+        self.assertEqual((summary["ok"], summary["incidents"], summary["incidents_error"]),
+                         (True, 0, "MissingIncidentRoads"))
+        # Asked again after the interval of the match files, not every cycle.
+        self.run_once(T0 + 80, (T0 + 60, SPEEDS), read_incidents=read)
+        self.assertEqual(self.private.reads.count(GEOMETRY_A), 1)
+
+    def test_a_corrupt_incident_roads_object_is_told_and_not_read_every_cycle(self):
+        self.private.objects[GEOMETRY_A] = b"\x1f\x8b broken"
+        read = lambda: (T0, [closing_incident()])  # noqa: E731
+        summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=read, level="WARNING")
+        self.assertEqual((summary["ok"], summary["incidents"], summary["incidents_error"]), (True, 0, "ValueError"))
+        summary = self.run_once(T0 + 80, (T0 + 60, SPEEDS), read_incidents=read)
+        self.assertEqual(summary["incidents_error"], "ValueError")
+        self.assertEqual(self.private.reads.count(GEOMETRY_A), 1)
+        put_geometry(self.private)
+        summary = self.run_once(T0 + 20 + cloud.REGIONS_TTL_S, (T0 + 120, SPEEDS), read_incidents=read)
+        self.assertEqual((summary["incidents"], summary["incidents_error"]), (1, None))
+
+    def test_closures_that_fail_leave_the_traffic_as_without(self):
+        self.run_once(T0 + 20, (T0, SPEEDS))
+        traffic = {n: self.public.objects[n] for n in (A, B)}
+        self.public = Store()
+        self.private.objects.pop(cloud.STATE_NAME)
+        with mock.patch.object(publisher, "with_closures", side_effect=RuntimeError("bug")):
+            summary = self.run_once(T0 + 20, (T0, SPEEDS), read_incidents=lambda: (T0, [closing_incident()]),
+                                    cold=True)
+        self.assertEqual({n: self.public.objects[n] for n in (A, B)}, traffic)
+        self.assertEqual((summary["ok"], summary["failed"], summary["incidents_error"]), (True, 0, "RuntimeError"))
 
     def test_incident_roads_are_read_once_per_interval(self):
         read = lambda: (T0, [closing_incident()])  # noqa: E731

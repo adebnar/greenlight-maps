@@ -147,13 +147,59 @@ def incidents_xml(timestamp: float) -> bytes:
 WESTBOUND = matcher.Road(10, True, "motorway", False, "I 94", [(44.9518, -93.10), (44.9518, -93.12), (44.9518, -93.14)])
 
 
+class SlowResponse(FakeResponse):
+    """A server that sends a byte a second, for ever, on a clock of the test."""
+
+    def __init__(self, clock):
+        super().__init__()
+        self.clock = clock
+        self.reads = 0
+
+    def read(self, amount=-1):
+        self.reads += 1
+        self.clock[0] += 1.0
+        return b"<"
+
+
 class IncidentsReaderTest(unittest.TestCase):
+    def test_a_slow_server_meets_a_deadline(self):
+        clock = [1000.0]
+        response = SlowResponse(clock)
+        opened = []
+
+        def opener(request, timeout=None):
+            opened.append(timeout)
+            return response
+
+        read = main.incidents_reader(URL, clock=lambda: clock[0], opener=opener)
+        with self.assertRaises(TimeoutError):
+            read()
+        self.assertLessEqual(opened[0], main.INCIDENTS_SOCKET_TIMEOUT_S)
+        self.assertLessEqual(main.INCIDENTS_DEADLINE_S + main.INCIDENTS_SOCKET_TIMEOUT_S, 7)
+        self.assertLessEqual(response.reads, main.INCIDENTS_DEADLINE_S + 1)
+        # As the publishers see it.
+        from traffic_server import publisher
+        with self.assertLogs("traffic_server", "WARNING"):
+            got = publisher.incident_files(read, lambda keys, now: ({}, None), [(1, "R")], 1795806010)
+        self.assertEqual(got.error, "TimeoutError")
+
+    def test_a_large_feed_is_refused(self):
+        for body in (gzip.compress(b" " * (main.INCIDENTS_MAX_INFLATED + 1)), b"x" * (main.INCIDENTS_MAX_BYTES + 1)):
+            read = main.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(body))
+            with self.assertRaises(ValueError):
+                read()
+
+    def test_a_feed_in_pieces(self):
+        body = gzip.compress(incidents_xml(1795806010))
+        made, found = main.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(body))()
+        self.assertEqual((made, [i.name for i in found]), (1795806010, ["L1"]))
+
     def test_reads_the_feed(self):
         path = os.path.join(os.path.dirname(__file__), "data", "incident.xml")
         made, found = main.incidents_reader(path)()
         self.assertEqual((made, len(found)), (mndot.parse_timestamp("Sun Nov 29 13:36:07 CST 2026"), 8))
-        with mock.patch.object(main, "_read", return_value=(b"<html/>", None)), self.assertRaises(ValueError):
-            main.incidents_reader(URL)()
+        with self.assertRaises(ValueError):
+            main.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(b"<html/>"))()
 
 
 class PublishCommandTest(unittest.TestCase):

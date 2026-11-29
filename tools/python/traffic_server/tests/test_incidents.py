@@ -2,9 +2,9 @@ import gzip
 import json
 import math
 import random
-import time
 import tracemalloc
 import unittest
+from unittest import mock
 
 from traffic_server import incident_roads, incidents, matcher, mndot
 from traffic_server import incidents_format as inf
@@ -71,13 +71,50 @@ class IncidentRoadsTest(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertEqual(roads_of(EASTBOUND, WESTBOUND).fids, [1, 2])
 
-    def test_box(self):
-        rs = roads_of(EASTBOUND, WESTBOUND)
-        self.assertTrue(rs.contains(*at(0, 10)))
-        self.assertFalse(rs.contains(*at(0, 30)))
-        self.assertFalse(rs.contains(*at(600, 10)))
-        self.assertIsNone(roads_of().box)
-        self.assertFalse(roads_of().contains(LAT0, LON0))
+    def test_parse_refuses_long_segments_and_far_points_without_the_cost(self):
+        def gz(coords) -> bytes:
+            return gzip.compress(json.dumps({"version": 1, "roads": [[1, 1, 0, "", coords]]}).encode())
+
+        # 74 bytes: one segment of 4 degrees, which a grid of its box would make ~10^8 cells of.
+        long_one = gz([4500000, -9330000, 4900000, -9330000])
+        self.assertLess(len(long_one), 100)
+        far_one = gz([4500000, -9330000, 4500100, -9330000, 4500200, -9330000] * 3 + [0, 0, 0, 100])
+        for bad in (long_one, far_one):
+            tracemalloc.start()
+            with self.assertRaises(ValueError):
+                incident_roads.parse(bad)
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(peak, 1 << 20)
+        # A segment of 10 km is a real one (the longest of Minnesota: 5.3 km); 25 km is not.
+        incident_roads.parse(incident_roads.build([road(1, [(0, 0), (10_000, 0)])]))
+        with self.assertRaises(ValueError):
+            incident_roads.parse(incident_roads.build([road(1, [(0, 0), (25_000, 0)])]))
+        # Points 900 km from the middle are kept, 1,100 km are not.
+        incident_roads.parse(incident_roads.build([road(1, [(0, 0), (100, 0)]), road(2, [(0, 900_000), (100, 900_000)]),
+                                                   road(3, [(0, 10), (100, 10)])]))
+        with self.assertRaises(ValueError):
+            incident_roads.parse(incident_roads.build([road(1, [(0, 0), (100, 0)]),
+                                                       road(2, [(0, 1_100_000), (100, 1_100_000)]),
+                                                       road(3, [(0, 10), (100, 10)])]))
+
+    def test_an_oversized_object_is_refused_within_its_bound(self):
+        self.assertEqual(incident_roads.MAX_INFLATED, 8 << 20)
+        big = gzip.compress(b'{"version": 1, "roads": [' + b" " * (incident_roads.MAX_INFLATED + 1) + b"]}")
+        tracemalloc.start()
+        with self.assertRaises(ValueError):
+            incident_roads.parse(big)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, incident_roads.MAX_INFLATED + (2 << 20))
+
+    def test_cells_grow_with_the_length_of_a_segment_not_its_box(self):
+        # A diagonal of 14 km: its box has 20 x 20 cells of 500 m, the segment touches some 60.
+        rs = roads_of(road(1, [(0, 0), (10_000, 10_000)], oneway=False))
+        self.assertLess(len(rs.grid), 120)
+        # Every point within 40 m of it is found.
+        for k in range(0, 10_001, 97):
+            self.assertEqual(incidents.place(incident(k + 20, k - 20, "NB"), rs)[0], 1, k)
 
     def test_parse_refuses_what_build_did_not_write(self):
         def gz(doc) -> bytes:
@@ -119,35 +156,43 @@ class CacheTest(unittest.TestCase):
 
         self.cache = incident_roads.Cache(read, 600)
 
+    def get(self, keys, now):
+        return self.cache.get(keys, now)[0]
+
     def test_read_once_per_interval_and_parsed_once_per_content(self):
-        first = self.cache.get([(1, "A"), (1, "B")], 0)
-        self.assertEqual(list(first), [(1, "A")])
-        self.assertIs(self.cache.get([(1, "A"), (1, "B")], 599)[(1, "A")], first[(1, "A")])
+        first, problem = self.cache.get([(1, "A"), (1, "B")], 0)
+        self.assertEqual((list(first), problem), ([(1, "A")], incident_roads.MISSING))
+        self.assertIs(self.get([(1, "A"), (1, "B")], 599)[(1, "A")], first[(1, "A")])
         self.assertEqual(len(self.reads), 2)
         # Read again after the interval, the same bytes are not parsed again.
-        self.assertIs(self.cache.get([(1, "A")], 600)[(1, "A")], first[(1, "A")])
+        self.assertIs(self.get([(1, "A")], 600)[(1, "A")], first[(1, "A")])
         self.assertEqual(len(self.reads), 3)
         self.objects[(1, "A")] = incident_roads.build([WESTBOUND])
-        self.assertEqual(self.cache.get([(1, "A")], 1200)[(1, "A")].fids, [1])
+        self.assertEqual(self.get([(1, "A")], 1200)[(1, "A")].fids, [1])
+        self.assertEqual(self.cache.get([(1, "A")], 1300)[1], None)
 
-    def test_failure_keeps_the_roads_and_is_tried_again_at_the_next_call(self):
-        kept = self.cache.get([(1, "A")], 0)[(1, "A")]
+    def test_failure_keeps_the_roads_is_told_and_is_tried_again_after_the_interval(self):
+        kept = self.get([(1, "A")], 0)[(1, "A")]
         self.fail = True
-        self.assertIs(self.cache.get([(1, "A")], 700)[(1, "A")], kept)
+        self.assertEqual(self.cache.get([(1, "A")], 700), ({(1, "A"): kept}, "OSError"))
         self.fail = False
         self.objects[(1, "A")] = b"broken"
-        self.assertIs(self.cache.get([(1, "A")], 701)[(1, "A")], kept)
+        # Not before the interval.
+        self.assertEqual(self.cache.get([(1, "A")], 701), ({(1, "A"): kept}, "OSError"))
+        self.assertEqual(len(self.reads), 2)
+        self.assertEqual(self.cache.get([(1, "A")], 1300), ({(1, "A"): kept}, "ValueError"))
         self.objects[(1, "A")] = incident_roads.build([WESTBOUND])
-        self.assertEqual(self.cache.get([(1, "A")], 702)[(1, "A")].fids, [1])
+        roads, problem = self.cache.get([(1, "A")], 1900)
+        self.assertEqual((roads[(1, "A")].fids, problem), ([1], None))
         self.assertEqual(len(self.reads), 4)
 
     def test_gone_object_and_region_drop_the_roads(self):
-        self.cache.get([(1, "A")], 0)
+        self.get([(1, "A")], 0)
         del self.objects[(1, "A")]
-        self.assertEqual(self.cache.get([(1, "A")], 600), {})
+        self.assertEqual(self.cache.get([(1, "A")], 600), ({}, incident_roads.MISSING))
         self.objects[(1, "A")] = incident_roads.build([EASTBOUND])
-        self.cache.get([(1, "A")], 1200)
-        self.assertEqual(self.cache.get([], 1300), {})
+        self.get([(1, "A")], 1200)
+        self.assertEqual(self.cache.get([], 1300), ({}, None))
 
 
 class PlaceTest(unittest.TestCase):
@@ -188,12 +233,13 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual(incidents.place(incident(*along(85, 150, 3), "EB"), rs), (4, 0, 0))
 
     def test_a_frontage_road_6_m_away_is_a_tie(self):
-        # Eastbound, 6 m south of the eastbound carriageway: the incident 2 m south of it is 4 m from the frontage.
-        frontage = road(9, [(-500, -6), (500, -6)], cls="trunk", ref="")
+        # Eastbound, 6 m south of the eastbound carriageway, with its number: the incident 2 m south of the
+        # carriageway is 4 m from the frontage road.
+        frontage = road(9, [(-500, -6), (500, -6)], cls="trunk", ref="I 94")
         rs = roads_of(EASTBOUND, frontage)
         self.assertIsNone(incidents.place(incident(0, -2, "EB"), rs))
         # Roads further apart are told apart: 10 m and 16 m.
-        far = road(9, [(-500, -26), (500, -26)], cls="trunk", ref="")
+        far = road(9, [(-500, -26), (500, -26)], cls="trunk", ref="I 94")
         self.assertEqual(incidents.place(incident(0, -10, "EB"), roads_of(EASTBOUND, far)), (2, 0, 0))
         # The other direction does not compete.
         self.assertEqual(incidents.place(incident(0, 8, "WB"), roads_of(WESTBOUND, EASTBOUND, frontage)), (1, 0, 0))
@@ -210,17 +256,28 @@ class PlaceTest(unittest.TestCase):
         # Where it has left, a tie.
         self.assertIsNone(incidents.place(incident(5, 1, "EB"), rs))
 
-    def test_ties_are_independent_of_the_order(self):
+    def test_the_road_of_the_route_comes_first(self):
+        # The same frontage road without the number of the route: the carriageway is chosen, even when it is farther.
         frontage = road(9, [(-500, -6), (500, -6)], cls="trunk", ref="")
+        rs = roads_of(EASTBOUND, frontage)
+        self.assertEqual(incidents.place(incident(0, -2, "EB"), rs), (2, 0, 0))
+        self.assertEqual(incidents.place(incident(0, -9, "EB"), rs), (2, 0, 0))
+        # Without a road of the route, the nearest: for the icon.
+        placement = incidents.locate(incident(0, -9, "EB")._replace(road="T.H.7"), rs)
+        self.assertEqual((placement.segment, placement.route), ((9, 0, 0), False))
+
+    def test_ties_are_independent_of_the_order(self):
+        frontage = road(9, [(-500, -6), (500, -6)], cls="trunk", ref="I 94")
         for rs in (roads_of(EASTBOUND, frontage), roads_of(frontage, EASTBOUND)):
             self.assertIsNone(incidents.place(incident(0, -3, "EB"), rs))
 
-    def test_placement_is_quick(self):
+    def test_placement_looks_at_the_roads_nearby_only(self):
+        # 200 roads of 200 segments: a placement looks at the few roads of its cell, not at the 40,000 segments.
         rs = roads_of(*[road(i, [(x, i * 100) for x in range(-5000, 5001, 50)]) for i in range(200)])
-        started = time.monotonic()
-        for k in range(500):
-            incidents.place(incident(k * 10 - 2500, 50 * (k % 40), "EB"), rs)
-        self.assertLess(time.monotonic() - started, 2.0)
+        with mock.patch.object(incidents, "_project", wraps=incidents._project) as project:
+            for k in range(100):
+                incidents.place(incident(k * 10 - 2500, 50 * (k % 40), "EB"), rs)
+        self.assertLess(project.call_count / 100, 6 * 201)
 
 
 class ClosesTest(unittest.TestCase):
@@ -238,6 +295,31 @@ class ClosesTest(unittest.TestCase):
         self.assertFalse(closes(lanes=(2, 2), lane_code="Exit"))
         self.assertFalse(closes(lanes=(2, 2), lane_code="mainline"))
         self.assertFalse(incidents.closes(incident(lanes=(2, 2)), None))
+
+    def test_only_a_road_of_the_route_is_closed(self):
+        # Westbound I-94, an NB incident of I-94 on it, 7-14 m from a trunk road that crosses at 45 degrees: placed on
+        # the trunk road for the icon (I-94 is 90 degrees off), never closing it.
+        freeway = road(1, [(500, 0), (-500, 0)], ref="I 94;US 52")
+        crossing = road(2, [(-100, -110), (100, 90)], cls="trunk", ref="MN 7")
+        rs = roads_of(freeway, crossing)
+        for east in (-9, -4, 0):
+            inc = incident(east, 0, "NB", lanes=(2, 2))
+            placement = incidents.locate(inc, rs)
+            self.assertEqual((placement.segment[0], placement.route), (2, False))
+            self.assertFalse(incidents.closes(inc, placement))
+        # An incident of a road beside the freeway that the map file has no motorway or trunk for, 12 m away.
+        for name in ("C.R.81", "Bass Lake Rd", ""):
+            inc = incident(0, 12, "WB", lanes=(2,))._replace(road=name)
+            placement = incidents.locate(inc, rs)
+            self.assertEqual((placement.segment[0], placement.route), (1, False))
+            self.assertFalse(incidents.closes(inc, placement))
+        # The road of the route: closed.
+        for name, ref in (("I-94", "I 94;US 52"), ("T.H.100", "MN 100"), ("U.S.10", "US 10;US 169"),
+                          ("I-394", "US 12")):
+            with self.subTest(name):
+                rs = roads_of(road(1, [(500, 0), (-500, 0)], ref=ref))
+                inc = incident(0, 3, "WB", lanes=(2, 2))._replace(road=name)
+                self.assertTrue(incidents.closes(inc, incidents.locate(inc, rs)))
 
     def test_a_road_74_degrees_off_is_placed_and_never_closed(self):
         rs = roads_of(at_bearing(74))
@@ -355,6 +437,21 @@ class ForRegionsTest(unittest.TestCase):
         feed = [incident(0, 1, "EB", name="b", reported=2), incident(0, 1, "EB", name="a", reported=1),
                 incident(0, 1, "EB", name="c", reported=3)]
         self.assertEqual([e.reported for e in self.regions(feed, {A: rs})[A]], [1, 2, 3])
+
+    def test_the_feed_is_cut_to_the_5000_most_recent_before_placing(self):
+        rs = roads_of(EASTBOUND)
+        feed = [incident(0, 1, "EB", name=f"n{i:05d}", reported=100_000 - i) for i in range(5010)]
+        seen = set()
+        real = incidents.locate
+
+        def locate(inc, roads):
+            seen.add(inc.name)
+            return real(inc, roads)
+
+        with mock.patch.object(incidents, "locate", side_effect=locate), self.assertLogs(incidents.log, "WARNING"):
+            incidents.for_regions(feed, {(1, "A"): rs}, [(1, "A")])
+        self.assertEqual(len(seen), 5000)
+        self.assertNotIn("n05000", seen)
 
     def test_more_than_1000_keeps_the_most_recent(self):
         rs = roads_of(EASTBOUND)

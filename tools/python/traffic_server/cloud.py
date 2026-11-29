@@ -284,7 +284,8 @@ def _write_files(
                 errors.append(f"{name}: {problem}")
             incident = None if incident_files is None else incident_files.get((version, region))
             if incident is not None:
-                runs = publisher.with_closures(runs, incident[0])
+                runs, problem = publisher.closed_runs(runs, incident[0], name)
+                incidents_error = incidents_error or problem
             data = tf.encode(runs, timestamp)
             digest = hashlib.sha256(data).hexdigest()
             if hashes.get(name) != digest:
@@ -302,7 +303,7 @@ def _write_files(
                     written[incidents_name] = incidents_digest
                 except OSError as e:
                     # Not a failure of the traffic.
-                    log.warning("Cannot publish %s: %s", incidents_name, e)
+                    log.warning("Cannot publish %s: %s", incidents_name, type(e).__name__)
                     errors.append(f"{incidents_name}: {_short(e)}")
                     incidents_error = incidents_error or type(e).__name__
         except Exception as e:

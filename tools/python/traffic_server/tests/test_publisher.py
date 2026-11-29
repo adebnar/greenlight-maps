@@ -255,7 +255,8 @@ INCIDENT_ROADS = incident_roads.parse(incident_roads.build([matcher.Road(
 class IncidentFilesTest(unittest.TestCase):
     def files(self, read, roads=None, keys=((261110, "R"), (261110, "Empty")), now=T_INC):
         roads = {(261110, "R"): INCIDENT_ROADS} if roads is None else roads
-        return publisher.incident_files(read, lambda ks, t: {k: roads[k] for k in ks if k in roads}, list(keys), now)
+        return publisher.incident_files(read, lambda ks, t: ({k: roads[k] for k in ks if k in roads}, None), list(keys),
+                                        now)
 
     def test_entries_and_dated_files_per_region(self):
         # Placed; a point 300 m from the road; nowhere, 3 km from every road.
@@ -298,6 +299,22 @@ class IncidentFilesTest(unittest.TestCase):
                 for entries, data in got.files.values():
                     self.assertEqual((entries, data), ([], empty))
 
+    def test_a_problem_with_the_roads_is_told(self):
+        got = publisher.incident_files(lambda: (T_INC, [feed_incident()]),
+                                       lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, "MissingIncidentRoads"),
+                                       [(261110, "R"), (261110, "Other")], T_INC)
+        self.assertEqual((got.count, got.placed, got.error), (1, 1, "MissingIncidentRoads"))
+
+    def test_a_failure_anywhere_is_caught_and_logged_by_its_type_only(self):
+        for target in ("for_regions", "check_feed_time"):
+            with self.subTest(target), mock.patch.object(publisher.incidents, target,
+                                                         side_effect=KeyError("text of the feed")):
+                with self.assertLogs("traffic_server", "WARNING") as logged:
+                    got = self.files(lambda: (T_INC, [feed_incident()]))
+                self.assertEqual((got.count, got.error), (None, "KeyError"))
+                self.assertNotIn("text of the feed", "\n".join(logged.output))
+                self.assertEqual(got.files[(261110, "R")], ([], inf.encode([], publisher.file_timestamp(T_INC))))
+
     def test_a_feed_with_more_than_1000_incidents_publishes_1000(self):
         feed = [feed_incident(f"n{i:05d}", reported=T_INC - i) for i in range(1200)]
         with self.assertLogs("traffic_server", "WARNING"):
@@ -310,7 +327,7 @@ class WriteFilesIncidentsTest(unittest.TestCase):
     def test_incidents_files_beside_the_traffic_files_and_closures_in_them(self):
         regions = {(261110, "R"): {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}}
         got = publisher.incident_files(lambda: (T_INC, [feed_incident()]),
-                                       lambda ks, t: {(261110, "R"): INCIDENT_ROADS}, list(regions), T_INC)
+                                       lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
         with tempfile.TemporaryDirectory() as out:
             self.assertEqual(publisher.write_files(regions, {"S1": 20.0}, out, T_INC, None, got.files), (1, 0))
             with open(os.path.join(out, "261110", "R.traffic"), "rb") as f:
@@ -319,6 +336,20 @@ class WriteFilesIncidentsTest(unittest.TestCase):
             with open(os.path.join(out, "261110", "R.incidents"), "rb") as f:
                 self.assertEqual(f.read(), got.files[(261110, "R")][1])
             self.assertEqual(sorted(os.listdir(os.path.join(out, "261110"))), ["R.incidents", "R.traffic"])
+
+    def test_closures_that_fail_leave_the_traffic_as_without(self):
+        regions = {(261110, "R"): {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}}
+        got = publisher.incident_files(lambda: (T_INC, [feed_incident()]),
+                                       lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
+        with tempfile.TemporaryDirectory() as without, tempfile.TemporaryDirectory() as out:
+            publisher.write_files(regions, {"S1": 20.0}, without, T_INC)
+            with mock.patch.object(publisher, "with_closures", side_effect=RuntimeError("bug")), \
+                    self.assertLogs(publisher.log, "WARNING") as logged:
+                self.assertEqual(publisher.write_files(regions, {"S1": 20.0}, out, T_INC, None, got.files), (1, 0))
+            self.assertIn("RuntimeError", logged.output[0])
+            with open(os.path.join(without, "261110", "R.traffic"), "rb") as a, \
+                    open(os.path.join(out, "261110", "R.traffic"), "rb") as b:
+                self.assertEqual(a.read(), b.read())
 
     def test_an_incidents_file_that_cannot_be_written_is_not_a_failure(self):
         regions = {(261110, "R"): {}}
@@ -580,7 +611,7 @@ class LoopTest(unittest.TestCase):
         return publisher.Publisher(
             self.regions, self.out, self.read, window_s=90, max_age_s=300, clock=lambda: self.wall,
             monotonic=lambda: self.mono, read_incidents=read_incidents,
-            incident_roads=lambda keys, now: {(261110, "R"): INCIDENT_ROADS},
+            incident_roads=lambda keys, now: ({(261110, "R"): INCIDENT_ROADS}, None),
         )
 
     def incidents_file(self, region="R"):

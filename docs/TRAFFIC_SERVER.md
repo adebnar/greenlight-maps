@@ -266,39 +266,62 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   of the map file, links included, within 40 m (point to segment, in a metric projection about the
   incident) whose direction of travel is within 80° of the feed's `dir` (`NB` 0°, `EB` 90°, `SB` 180°,
   `WB` 270°). The angle is wide because `dir` is the nominal direction of the route, not a compass
-  heading: US 10 "WB" runs at 344° north-west of Anoka. A
-  segment's direction 0 is the order of the feature's points; a one-way road has only direction 0, a
-  two-way road gives the direction that agrees. If a second road is within 5 m of the nearest
-  distance, it is a tie and the incident is not placed (a frontage road, the ramp where it leaves the
-  main road). A road whose nearest point is an end of it lying on the other road (within 1 m) is the
-  next feature of the same road, not a tie.
+  heading: US 10 "WB" runs at 344° north-west of Anoka. A segment's direction 0 is the order of the
+  feature's points; a one-way road has only direction 0, a two-way road gives the direction that
+  agrees. The map file stores a road tagged `oneway=-1` with its points reversed, in the direction of
+  travel (`generator/osm2type.cpp` sets `SetReversedGeometry`, `FeatureBuilder::SetLinear` reverses
+  them), and `traffic_tool --dump_roads` writes the points in the order of the map file, so direction 0
+  of a one-way road is its direction of travel.
+- **Route**: the roads whose ref has the number of the incident's `road` come first, by the rule of the
+  station matching (`matcher.route_number` and `matcher.ref_numbers`, with its aliases: `I-94` and
+  `I 94;US 52`, `T.H.100` and `MN 100`, `U.S.10` and `US 10`, `I-394` and `US 12`). If one of them is a
+  candidate, only they are; otherwise the plain rule places the incident for its icon, and it can never
+  close the road.
+- **Ties**: if a second candidate is within 5 m of the nearest distance, the incident is not placed (a
+  frontage road with the same number, the ramp where it leaves the main road). A road whose nearest
+  point is an end of it lying on the other road (within 1 m) is the next feature of the same road, not
+  a tie.
 - **Regions**: every incident is in one region of a map version at most. A placed one is in the region
   whose roads place it (if two do, as with a road across a border, the smaller distance, then the region
   name that sorts first). One that no region places is published as a point, without a segment, in the
   region whose nearest motorway or trunk road is nearest to it (the same tie rule), if that is within
-  2,000 m; farther from every road it is published nowhere. A region with more than 1,000 keeps the
-  1,000 most recently reported, with a warning.
+  2,000 m; farther from every road it is published nowhere. Of a feed of more than 5,000 incidents the
+  5,000 most recently reported are placed, and a region with more than 1,000 keeps the 1,000 most
+  recently reported, both with a warning.
 - **Closure** (`incidents.closes`): a placed incident with `lane_code` `Mainline` whose every travel
-  lane (shoulders not counted) is blocked, on a road that is not a link and whose direction is within
-  60° of `dir`, closes its segment (so US 10 "WB" at 344° is shown on its road but never closes it): the traffic file gets a one-segment
-  `TempBlock` run there, which wins over the feed's and the crowd's value (`publisher.with_closures`).
-  Nothing else of an incident changes the traffic.
+  lane (shoulders not counted) is blocked, on a road of its route that is not a link and whose
+  direction is within 60° of `dir`, closes its segment. So US 10 "WB" at 344° is shown on its road but
+  never closes it, nor does an incident of one road that lies on another. The traffic file gets a
+  one-segment `TempBlock` run there, which wins over the feed's and the crowd's value
+  (`publisher.with_closures`). Nothing else of an incident changes the traffic.
 - **Failures**: the incidents are optional and never change the traffic files otherwise. Whatever fails
-  (the feed cannot be read or parsed, its time is more than 15 minutes old or more than two minutes
-  ahead, the roads, the placing, the encoding) gives dated incidents files without incidents and no
-  closures, and the cycle goes on (`publisher.incident_files`, the one place that catches it). An
-  incidents file that cannot be written is logged and is not a failed file: `ok` and the heartbeat
-  are as without incidents. The log line of `serve` has `incidents` (the number published, `null`
-  after a failure), `incidents_error` (the exception's type only), `incidents_placed` and
-  `incidents_closing`. When `publish` stops, the incidents files are emptied with the traffic files.
+  (the feed cannot be read or parsed within 5 s, its time is more than 15 minutes old or more than two
+  minutes ahead, the placing, the encoding) gives dated incidents files without incidents and no
+  closures, and the cycle goes on (`publisher.incident_files`, the one place that catches it). The feed
+  is read with a socket timeout of 2 s and a deadline of 5 s checked between blocks, so a server that
+  is silent or sends a byte at a time costs the cycle about 7 s at most (`TimeoutError`); it may be at
+  most 1 MiB, 4 MiB unpacked. Closures that fail leave the region's traffic as without them
+  (`publisher.closed_runs`). An incidents file that cannot be written is logged and is not a failed
+  file: `ok` and the heartbeat are as without incidents. Nothing of the incidents path logs more than
+  the type of an exception, without a traceback: the text could carry the feed's. The log line of
+  `serve` has `incidents` (the number published, `null` after a failure), `incidents_error` (the
+  exception's type, or `MissingIncidentRoads` or the type of what is wrong with a region's roads
+  object), `incidents_placed` and `incidents_closing`. When `publish` stops, the incidents files are
+  emptied with the traffic files.
 - **Roads** (`incident_roads.py`): `rematch` writes `roads/<version>/<Region>.incident_roads.json.gz`,
   gzip of `{"version": 1, "roads": [[fid, oneway, link, ref, [lat, lon, ...]], ...]}` with the motorway
   and trunk roads (links included), ordered by feature id, the coordinates in integers of 1e-5 degrees.
   For map version 261110: Minneapolis 474,331 bytes (11,505 roads), North 183,029 (2,692), Rochester
-  245,384 (4,398), Saint Cloud 208,040 (3,271). Parsed, the four take 11.3 MiB (Minneapolis 4.1 MiB,
-  23 MiB at the peak of parsing it), against the 256 MiB of the Cloud Run service. The publisher reads
-  each object again every ten minutes, like the match files, and parses it only when its bytes
-  changed; one that cannot be read keeps the roads it had and is read again at the next cycle.
+  245,384 (4,398), Saint Cloud 208,040 (3,271). Parsed, the four take 11.0 MiB (Minneapolis 3.9 MiB,
+  21 MiB at the peak of parsing it, 1.6 s on a Mac), against the 256 MiB of the Cloud Run service. The
+  publisher reads each object again every ten minutes, like the match files, and parses it only when
+  its bytes changed; one that is missing or cannot be read or parsed keeps the roads it had, is told
+  in `incidents_error`, and is read again after the same ten minutes.
+- **Bounds of the roads object**: it is refused before it is parsed if it inflates to more than 8 MiB
+  (Minneapolis is 1.76 MB, so 4.8 times that), and before its grid is built if a segment is longer
+  than 20 km (the longest of Minnesota is 5.3 km, in Rochester) or a point is more than 1,000 km from
+  the median point (the farthest of Minnesota is 333 km, in North). The grid takes the cells of pieces
+  of 250 m of every segment, so its size grows with the length of the roads, not with their boxes.
 
 Measured on 2026-11-29 with two cycles of `publish` against the live feeds. With the first rules
 (60°, an unplaced incident in every region whose box contains it), 5 of 8 incidents were placed:
@@ -308,8 +331,13 @@ Measured on 2026-11-29 with two cycles of `publish` against the live feeds. With
 - MN 62 "EB" at MN 100 fell out as a tie: a ramp 0.3 m away and MN 62 1.5 m away, both eastbound.
 - The two unplaced points that remained showed up in three regions each.
 
-With the rules above, 6 of 8 are placed. US 10 is placed at 75°, so it can never close. The other two
-are points, each in one region. No incident was closing.
+With the 80° angle and one region per incident, 6 of 8 were placed: US 10 at 75°, so it can never
+close. The other two were points, each in one region.
+
+With the route rule as well (14:26 the same day, the feed then had 10 incidents), 9 of 10 were placed,
+all on a road of their route (MN 101, US 10, I 494, US 2, US 52, US 14, I 35, I 90, I 94). The I-94
+incident 529 m from any motorway or trunk road was a point in Saint Cloud only. No incident was
+closing, and none was in two regions.
 
 ## Crowd reports
 
