@@ -23,10 +23,13 @@ FIXTURE = [
 class BuildTest(unittest.TestCase):
     def test_name(self):
         self.assertEqual(roads_index.INDEX_VERSION, 1)
-        self.assertEqual(roads_index.name(1, "US_Minnesota_Minneapolis"), "roads/1/US_Minnesota_Minneapolis.reportable.json")
+        self.assertEqual(
+            roads_index.name(1, "US_Minnesota_Minneapolis"), "roads/1/US_Minnesota_Minneapolis.reportable.json"
+        )
 
     def test_motorways_and_trunk_roads_only_ordered_by_fid(self):
-        self.assertEqual(json.loads(roads_index.build(FIXTURE)), {"version": 1, "roads": [[10, 2, 0, 0], [30, 2, 1, 1]]})
+        built = json.loads(roads_index.build(FIXTURE))
+        self.assertEqual(built, {"version": 1, "roads": [[10, 2, 0, 0], [30, 2, 1, 1]]})
 
     def test_empty(self):
         self.assertEqual(json.loads(roads_index.build([])), {"version": 1, "roads": []})
@@ -65,6 +68,7 @@ class ParseTest(unittest.TestCase):
             b'{"version": 1, "roads": [[1, 0, 0, 0]]}',
             b'{"version": 1, "roads": [[1, 1.5, 0, 0]]}',
             b'{"version": 1, "roads": [[1, "2", 0, 0]]}',
+            b'{"version": 1, "roads": [[1, 2, 0, 0], [1, 3, 0, 0]]}',
         ):
             with self.assertRaises(ValueError, msg=data):
                 roads_index.RoadIndex.parse(data)

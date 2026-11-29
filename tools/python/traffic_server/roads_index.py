@@ -61,6 +61,8 @@ class RoadIndex(NamedTuple):
                 fid, segments = _int(row[0]), _int(row[1])
                 if fid < 0 or segments < 1:
                     raise ValueError("not a road")
+                if fid in roads:
+                    raise ValueError("a road is listed twice")
                 roads[fid] = (segments, _flag(row[2]), _flag(row[3]))
         except (ValueError, UnicodeDecodeError, RecursionError) as e:
             raise ValueError(f"Not a road index: {e}") from None

@@ -100,9 +100,9 @@ void ExtractSegments(std::string const & mwmPath, std::vector<TrafficInfo::RoadS
 // Whether the road is a motorway (or its link) rather than another road of the trunk class.
 bool IsMotorway(feature::TypesHolder const & types)
 {
-  auto const & c = classif();
-  return types.Has(c.GetTypeByPath({"highway", "motorway"})) ||
-         types.Has(c.GetTypeByPath({"highway", "motorway_link"}));
+  static uint32_t const motorway = classif().GetTypeByPath({"highway", "motorway"});
+  static uint32_t const motorwayLink = classif().GetTypeByPath({"highway", "motorway_link"});
+  return types.Has(motorway) || types.Has(motorwayLink);
 }
 
 // Writes the roads that traffic feeds report on. Returns false if the file cannot be written.
