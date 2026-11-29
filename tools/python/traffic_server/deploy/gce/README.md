@@ -246,11 +246,26 @@ curl -X POST -H "$A" -H "Content-Type: application/json" --data-binary @<policy 
 curl -X PUT -H "$A" -H "Content-Type: application/json" \
   --data-binary @tools/python/traffic_server/deploy/gcp/crowd-states-metric.json \
   https://logging.googleapis.com/v2/projects/greenlight-maps-traffic/metrics/traffic_crowd_states
+
+# 2026-11-29: the publisher with the incidents (Project 2b), publisher:v5, revision
+# traffic-publisher-00006-vfh. Its roads objects roads/261110/<Region>.incident_roads.json.gz were in
+# the private bucket already (rematch). The report VM was not touched.
+g builds submit tools/python/traffic_server --region us-central1 \
+  --config tools/python/traffic_server/deploy/gcp/cloudbuild.yaml \
+  --substitutions _IMAGE=us-central1-docker.pkg.dev/greenlight-maps-traffic/traffic/publisher:v5
+g run deploy traffic-publisher --region us-central1 \
+  --image us-central1-docker.pkg.dev/greenlight-maps-traffic/traffic/publisher:v5 --no-allow-unauthenticated \
+  --max-instances 1 --concurrency 1 --service-account traffic-publisher@greenlight-maps-traffic.iam.gserviceaccount.com \
+  --set-env-vars TRAFFIC_PUBLIC_BUCKET=greenlight-maps-traffic,TRAFFIC_PRIVATE_BUCKET=greenlight-maps-traffic-private \
+  --command python3 --args="-m,traffic_server,serve,--window,150"
+g logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="traffic-publisher" AND resource.labels.revision_name="traffic-publisher-00006-vfh"' \
+  --freshness=15m --limit 40
+g storage ls -L "gs://greenlight-maps-traffic/261110/US_Minnesota_Minneapolis.incidents"
 ```
 
 To roll the publisher back: `g run services update-traffic traffic-publisher --region us-central1
---to-revisions traffic-publisher-00004-89n=100` (revision `traffic-publisher-00005-xx2`, `publisher:v4`,
-serves since the final review; `00004-89n` is `publisher:v3`).
+--to-revisions traffic-publisher-00005-xx2=100` (revision `traffic-publisher-00006-vfh`, `publisher:v5`,
+serves since 2026-11-29; `00005-xx2` is `publisher:v4`, `00004-89n` is `publisher:v3`).
 
 ## Updating, stopping, removing
 

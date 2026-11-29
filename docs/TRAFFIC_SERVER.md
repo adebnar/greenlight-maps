@@ -298,8 +298,10 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   (the feed cannot be read or parsed within 5 s, its time is more than 15 minutes old or more than two
   minutes ahead, the placing, the encoding) gives dated incidents files without incidents and no
   closures, and the cycle goes on (`publisher.incident_files`, the one place that catches it). The feed
-  is read with a socket timeout of 2 s and a deadline of 5 s checked between blocks, so a server that
-  is silent or sends a byte at a time costs the cycle about 7 s at most (`TimeoutError`); it may be at
+  is read with a socket timeout of 2 s and a deadline of 5 s from the start of the request, checked
+  before every read of the socket, each of which waits at most the time left: once the headers are
+  in, a server that is silent or sends a byte at a time costs the cycle about 5 s at most
+  (`TimeoutError`; the connection and each read of the headers wait at most 2 s). It may be at
   most 1 MiB, 4 MiB unpacked. Closures that fail leave the region's traffic as without them
   (`publisher.closed_runs`). An incidents file that cannot be written is logged and is not a failed
   file: `ok` and the heartbeat are as without incidents. Nothing of the incidents path logs more than
@@ -440,7 +442,7 @@ and every command that was run are in
 | The server | `traffic-reports.service`: `python3 -m traffic_server reports --private-bucket greenlight-maps-traffic-private --trust-forwarded` as the user `traffic`, on `127.0.0.1:8081`, `Restart=always` |
 | Service account | `traffic-reports`, no project role. On the private bucket, by IAM conditions: `roles/storage.objectViewer` for objects under `roads/` and `deploy/`, `roles/storage.objectUser` for objects under `crowd/`. It cannot list the bucket, nor read `match/` or `state/` (checked: 403) |
 | Code | `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`, fetched by the startup script at every boot |
-| Publisher | `traffic-publisher` revision `traffic-publisher-00005-xx2`, image `publisher:v4` (since the final review; roll back to `traffic-publisher-00004-89n`, `publisher:v3`): merges `crowd/state.json` (its log line has `crowd_age` and `crowd_runs`) |
+| Publisher | `traffic-publisher` revision `traffic-publisher-00006-vfh`, image `publisher:v5`, since 2026-11-29 (roll back to `traffic-publisher-00005-xx2`, `publisher:v4`): merges `crowd/state.json` and writes the `.incidents` files (its log line has `crowd_age`, `crowd_runs`, `incidents`, `incidents_error`, `incidents_placed`, `incidents_closing`) |
 
 Rules for running it:
 
@@ -486,6 +488,10 @@ not exercised live; the run on the Mac above covers the rule):
 
 Cost by the pricing pages of that day: the VM and its disk are in the Free Tier; the address is
 $0.005 an hour (about $3.65 a month) and the state's writes about $0.22 a month: about $3.87 a month.
+The incidents files (since `publisher:v5`) add up to four Class A writes a minute to the public
+bucket (regional, $0.005 per 1,000): an unchanged file is not rewritten, so it is one per region
+every 5 minutes (a new date) while the incidents stay the same, about $0.18 a month, and at most
+one per region and minute, about $0.88 a month.
 
 ## Not there yet
 
