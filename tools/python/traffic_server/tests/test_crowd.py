@@ -356,6 +356,27 @@ class AggregatorTest(unittest.TestCase):
                 self.assertEqual(agg.add(sender, report(), T0), 204)
             self.assertEqual(runs(agg, T0), [[MOTORWAY, 0, 5, 0, G1]])
 
+    def test_totals(self):
+        empty = {"taken": 0, "used": 0, "limited": 0, "unknown": 0, "unused": 0, "entries": 0, "senders": 0,
+                 "rate_counted": 0}
+        self.assertEqual(self.agg.take_totals(), empty)
+        self.send("abc")
+        self.send("d", region="Nowhere")
+        self.send("d", version=V + 1)
+        self.send("d", fid=99)
+        self.send("d", time=T0 - 1000)
+        self.send("d", fid=TRUNK, group=G2)
+        for _ in range(crowd.RATE_LIMIT):
+            self.agg.add("e", report(fid=99), T0)
+        self.assertEqual(self.agg.add("e", report(), T0), 429)
+        totals = self.agg.take_totals()
+        self.assertEqual(totals, {"taken": 3 + 5 + crowd.RATE_LIMIT + 1, "used": 3, "limited": 1, "unknown": 2,
+                                  "unused": 3 + crowd.RATE_LIMIT, "entries": 15, "senders": 3, "rate_counted": 5})
+        self.assertEqual(self.agg.take_totals(), dict(empty, entries=15, senders=3, rate_counted=5))
+        self.agg.state(T0 + 901)
+        self.assertEqual(self.agg.take_totals(), dict(empty, rate_counted=5))
+        self.assertTrue(all(type(v) is int for v in totals.values()))
+
 
 class ParseStateTest(unittest.TestCase):
     def test_round_trip(self):

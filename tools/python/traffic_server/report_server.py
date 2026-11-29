@@ -28,6 +28,8 @@ from traffic_server.storage import Store
 
 STATE_NAME = "crowd/state.json"
 STATE_INTERVAL_S = 60
+# The totals line: long, so that on a quiet night a line does not time a single report.
+TOTALS_INTERVAL_S = 3600
 INDEX_RETRY_S = 600
 MAX_INDEX_ENTRIES = 1000
 # For a client that connects and says nothing, per read of the socket.
@@ -298,11 +300,21 @@ def write_state(aggregator: crowd.Aggregator, store: Store, now: float, lock: th
     log.debug("State written: %d regions with jams", len(state["regions"]))
 
 
+def log_totals(aggregator: crowd.Aggregator, lock: threading.Lock) -> None:
+    """One line of the totals of |aggregator| since the last one: numbers only."""
+    with lock:
+        t = aggregator.take_totals()
+    log.info("Totals since the last line: %d reports taken, %d used, %d answered 429, %d for an unknown region or map "
+             "version, %d unused for other reasons; now %d evidence entries, %d senders with evidence, %d senders "
+             "rate counted", t["taken"], t["used"], t["limited"], t["unknown"], t["unused"], t["entries"],
+             t["senders"], t["rate_counted"])
+
+
 def run(server: ReportServer, aggregator: crowd.Aggregator, store: Store, clock: Callable[[], float],
         stop: threading.Event) -> None:
-    """Serves and writes the state every STATE_INTERVAL_S until |stop| is set. Nothing is written on the way out: a
-    state written then would look like a sign of life of a server that is gone. For the same reason it ends, without
-    |stop|, when the serving thread is gone."""
+    """Serves, writes the state every STATE_INTERVAL_S and logs the totals every TOTALS_INTERVAL_S until |stop| is
+    set. Nothing is written on the way out: a state written then would look like a sign of life of a server that is
+    gone. For the same reason it ends, without |stop|, when the serving thread is gone."""
     failure: List[str] = []
 
     def serve() -> None:
@@ -314,12 +326,17 @@ def run(server: ReportServer, aggregator: crowd.Aggregator, store: Store, clock:
     thread = threading.Thread(target=serve, name="reports", daemon=True)
     thread.start()
     log.info("Taking reports on port %d", server.server_address[1])
+    totals_at = clock()
     try:
         while not stop.wait(STATE_INTERVAL_S):
             if not thread.is_alive():
                 log.error("The server stopped serving: %s; no more state is written", failure[0] if failure else "")
                 break
             write_state(aggregator, store, clock(), server.lock)
+            now = clock()
+            if not 0 <= now - totals_at < TOTALS_INTERVAL_S:
+                log_totals(aggregator, server.lock)
+                totals_at = now
     finally:
         if thread.is_alive():
             server.shutdown()  # waits for serve_forever, so only while it runs

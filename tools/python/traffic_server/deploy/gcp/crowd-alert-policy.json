@@ -1,0 +1,30 @@
+{
+  "displayName": "Traffic reports: no crowd state for 10 minutes",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "No cycle of `traffic-publisher` has found a usable `crowd/state.json` for 10 minutes (no log line with a non-null `crowd_age`): the report server on the VM `traffic-reports` is down, cannot write the state, or its clock is off; or the publisher is not running (then the publisher's own alert fires too). The feed's traffic is not affected; crowd jams are not shown. See docs/TRAFFIC_SERVER.md, *Crowd reports*."
+  },
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "No crowd states reported",
+      "conditionAbsent": {
+        "filter": "metric.type=\"logging.googleapis.com/user/traffic_crowd_states\" AND resource.type=\"cloud_run_revision\"",
+        "duration": "600s",
+        "aggregations": [{"alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM", "crossSeriesReducer": "REDUCE_SUM"}]
+      }
+    },
+    {
+      "displayName": "Crowd states at zero",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/traffic_crowd_states\" AND resource.type=\"cloud_run_revision\"",
+        "comparison": "COMPARISON_LT",
+        "thresholdValue": 1,
+        "duration": "300s",
+        "aggregations": [{"alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM", "crossSeriesReducer": "REDUCE_SUM"}]
+      }
+    }
+  ],
+  "alertStrategy": {"autoClose": "86400s"},
+  "severity": "WARNING"
+}

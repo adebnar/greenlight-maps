@@ -43,6 +43,7 @@ _KEYS = frozenset("rvfabdgt")
 _REGION = re.compile(r"[A-Za-z0-9 _-]{1,%d}" % MAX_REGION_LENGTH)
 _MAX_FID = (1 << 32) - 1
 _MAX_MADE = 1 << 40  # seconds; far beyond any clock, and small enough for any arithmetic
+_TOTALS = ("taken", "used", "limited", "unknown", "unused")
 
 
 class Report(NamedTuple):
@@ -107,6 +108,16 @@ class Aggregator:
         self._rates: "OrderedDict[bytes, List[float]]" = OrderedDict()
         # sender hash -> its entries in _evidence; a sender without entries has no counter.
         self._sender_evidence: Dict[bytes, int] = {}
+        # Reports since the last take_totals(), by what became of them: numbers only.
+        self._totals = dict.fromkeys(_TOTALS, 0)
+
+    def take_totals(self) -> Dict[str, int]:
+        """The reports since the last call (taken; used, answered 429, for an unknown region or map version, unused
+        otherwise) and the evidence entries, the senders with evidence and the rate-counted senders now."""
+        totals = dict(self._totals, entries=len(self._evidence), senders=len(self._sender_evidence),
+                      rate_counted=len(self._rates))
+        self._totals = dict.fromkeys(_TOTALS, 0)
+        return totals
 
     def _check_salt(self, now: float) -> None:
         period = int((now - SALT_HOUR_UTC * 3600) // _DAY_S)
@@ -154,22 +165,30 @@ class Aggregator:
     def add(self, address: str, report: Report, now: float) -> int:
         """Takes a report of the address at now; 204, or 429 when the sender sent too many."""
         self._check_salt(now)
+        self._totals["taken"] += 1
+        status, outcome = self._add(address, report, now)
+        self._totals[outcome] += 1
+        return status
+
+    def _add(self, address: str, report: Report, now: float) -> Tuple[int, str]:
         sender = hashlib.sha256(self._salt + address.encode("utf-8")).digest()[:_HASH_BYTES]
         within = self._count(sender, now)
         if within is False:
-            return 429
+            return 429, "limited"
         if within is None or not now - MAX_PAST_S <= report.time <= now + MAX_FUTURE_S:
-            return 204
+            return 204, "unused"
         index = self._roads(report.version, report.region)
-        road = index.get(report.fid) if index is not None else None
+        if index is None:
+            return 204, "unknown"
+        road = index.get(report.fid)
         if road is None:
-            return 204
+            return 204, "unused"
         segments, oneway, motorway = road
         if (report.last >= segments or (oneway and report.reverse)
                 or report.last - report.first + 1 > MAX_REPORT_SEGMENTS):
-            return 204
+            return 204, "unused"
         if not motorway and G2 <= report.group <= G3:
-            return 204  # on a road with traffic lights a wait at a red light looks like this: no evidence either way
+            return 204, "unused"  # on a road with traffic lights a wait at a red light looks like this: no evidence
         self._expire(now)
         region = sys.intern(report.region)
         for segment in range(report.first, report.last + 1):
@@ -188,7 +207,7 @@ class Aggregator:
                 continue  # no new entry; the sender's existing ones further on may still be updated
             self._sender_evidence[sender] = held + 1
             self._evidence[key] = (now, report.group)
-        return 204
+        return 204, "used"
 
     def state(self, now: float) -> dict:
         """The jams at now, and drops the evidence older than EXPIRY_S."""

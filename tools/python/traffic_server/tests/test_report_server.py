@@ -541,6 +541,38 @@ class StateTest(unittest.TestCase):
         self.assertEqual(store.writes, [])
         self.assertEqual(len([r for r in logs.records if r.levelno >= logging.ERROR]), 1)
 
+    def test_totals_once_an_interval(self):
+        aggregator = crowd.Aggregator(lambda v, r: None, random_bytes=lambda n: b"\0" * n)
+        aggregator.add("203.0.113.7", crowd.parse_report(REPORT), T0)
+        now = [T0]
+
+        def ticking():
+            now[0] += 1
+            return now[0]
+
+        server = report_server.make_server("127.0.0.1", 0, aggregator, ticking, False)
+        stop = threading.Event()
+        writes = []
+
+        def counted(*args):
+            writes.append(1)
+            if len(writes) >= 25:
+                stop.set()
+
+        with mock.patch.object(report_server, "STATE_INTERVAL_S", 0.001), \
+                mock.patch.object(report_server, "TOTALS_INTERVAL_S", 20), \
+                mock.patch.object(report_server, "write_state", side_effect=counted), \
+                self.assertLogs("traffic_server", "INFO") as logs:
+            report_server.run(server, aggregator, storage.MemoryStore(), ticking, stop)
+        lines = [r.getMessage() for r in logs.records if r.getMessage().startswith("Totals")]
+        self.assertEqual(len(lines), 2, lines)  # 25 cycles of two clock ticks: after the 10th and the 20th
+        self.assertEqual(lines[0], "Totals since the last line: 1 reports taken, 0 used, 0 answered 429, 1 for an "
+                                   "unknown region or map version, 0 unused for other reasons; now 0 evidence "
+                                   "entries, 0 senders with evidence, 1 senders rate counted")
+        self.assertTrue(lines[1].startswith("Totals since the last line: 0 reports taken, "), lines[1])
+        self.assertNotIn("203.0.113.7", "\n".join(logs.output))
+        self.assertEqual(report_server.TOTALS_INTERVAL_S, 3600)
+
     def test_nothing_written_on_stop(self):
         aggregator = crowd.Aggregator(lambda v, r: None)
         server = report_server.make_server("127.0.0.1", 0, aggregator, clock, False)

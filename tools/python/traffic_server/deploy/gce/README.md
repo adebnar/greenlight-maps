@@ -65,7 +65,7 @@ source list is written by `startup.sh`, not downloaded.
 
 | Where | What | Client addresses? |
 | --- | --- | --- |
-| `journalctl -u traffic-reports` | start, stop, failures by exception type only | no |
+| `journalctl -u traffic-reports` | start, stop, failures by exception type only, the state of the road manifest when it changes, and once an hour a line of totals (reports taken, used, `429`, unknown region, unused otherwise; evidence entries and senders now): numbers only | no |
 | `journalctl --namespace caddy -u caddy` | Caddy's own log, only its `tls` loggers at `INFO` and above (certificate maintenance, obtaining, renewing, failures), and the environment Caddy prints at start (`--environ`). Kept in memory only (`Storage=volatile` for the journal namespace `caddy`), so gone at a reboot | no: neither a phone's nor anyone else's. (Before the allowlist, the `http` logger wrote the addresses of Let's Encrypt's validators at issuance; those lines were removed with `journalctl --namespace caddy --rotate --vacuum-time=1s`) |
 | `journalctl -u caddy` (default namespace, and `/var/log/syslog` through rsyslog) | systemd's start/stop lines of the unit | no |
 | `journalctl -u ssh`, `/var/log/auth.log` | sshd: the address of whoever connects. Since port 22 is open to IAP only, that is Google's IAP range (`35.235.240.0/20`); before, the Mac and an internet scanner | not phones' |

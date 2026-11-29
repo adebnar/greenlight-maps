@@ -225,6 +225,23 @@ Then create a notification channel and the policy, in the console (Monitoring â†
 with `"notificationChannels": ["<channel name>"]` added. The alert tells that something is wrong;
 it does not remove the files.
 
+The report server ([Crowd reports](#crowd-reports)) has its own: `deploy/gcp/crowd-states-metric.json`
+(`traffic_crowd_states`) counts the publisher's cycles whose log line has a non-null `crowd_age`,
+that is that found a usable `crowd/state.json`, and `deploy/gcp/crowd-alert-policy.json` opens an
+incident when there was none for ten minutes: the report server is down or cannot write the state.
+The publisher's own alert does not see this, since a cycle without a crowd state is still `ok`.
+Both were created through the REST API on 2026-11-28 (`gcloud alpha` and `beta` were not installed;
+`g` as in the GCE README):
+
+```bash
+curl -X POST -H "Authorization: Bearer $(g auth print-access-token)" -H "Content-Type: application/json" \
+  --data-binary @tools/python/traffic_server/deploy/gcp/crowd-states-metric.json \
+  https://logging.googleapis.com/v2/projects/greenlight-maps-traffic/metrics
+# The policy file with "notificationChannels": ["<the channel "Traffic alerts">"] added:
+curl -X POST -H "Authorization: Bearer $(g auth print-access-token)" -H "Content-Type: application/json" \
+  --data-binary @policy.json https://monitoring.googleapis.com/v3/projects/greenlight-maps-traffic/alertPolicies
+```
+
 ## Crowd reports
 
 `python3 -m traffic_server reports` takes the speed reports of the phones
@@ -336,7 +353,10 @@ Rules for running it:
 - The process exits 0 if its serving thread dies; the unit restarts it always.
 - A restart of the report server loses all evidence, by design.
 
-What is logged on the VM: the report server's journal (start, stop, failures by exception type);
+What is logged on the VM: the report server's journal (start, stop, failures by exception type, a
+line when the road manifest is read for the first time or its condition changes, and once an hour
+one line of totals: reports taken, used, answered `429`, for an unknown region or map version,
+unused for other reasons, and the evidence entries and senders at that moment; numbers only);
 Caddy's own log, only its `tls` loggers (the certificate), in a journal namespace kept in memory
 only. Left out are among others `http.log.error` and `http.handlers.reverse_proxy`, where a failed
 proxying would have the client's address, the `http` logger, which names the certificate
