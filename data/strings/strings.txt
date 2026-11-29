@@ -23119,6 +23119,16 @@ comment = When a traffic incident was reported: less than a minute ago
 tags = android-app,apple-maps,qt
 en = Reported just now
 
+[traffic_incident_ahead]
+comment = During navigation: a traffic incident on the route ahead (%1$@, e.g. "Crash") and how far away it is (%2$@, e.g. "2.1 km")
+tags = android-app
+en = %1$@ in %2$@
+
+[traffic_incident_road_closed]
+comment = During navigation, after the traffic incident ahead: the incident closes the road
+tags = android-app
+en = Road closed
+
 [enable_logging]
 tags = android-app,apple-maps
 en = Enable logging
