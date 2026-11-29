@@ -20,10 +20,9 @@ import logging
 import math
 from typing import Callable, Dict, List, Optional, Tuple
 
-from traffic_server import crowd, incident_roads, incidents, matcher, publisher, runs
+from traffic_server import crowd, incident_roads, incidents, matcher, runs
 from traffic_server.storage import Store
 
-MATCH_PREFIX = "match/"
 STATE_NAME = "state/samples.json"
 STATE_VERSION = 1
 
@@ -80,10 +79,10 @@ def _short(e: BaseException) -> str:
 def _region_of(name: str) -> Optional[Tuple[int, str]]:
     """(map version, region) of match/<map version>/<Region>.match.json, None for any other name."""
     parts = name.split("/")
-    if len(parts) != 3 or parts[0] + "/" != MATCH_PREFIX or not parts[1].isdigit():
+    if len(parts) != 3 or parts[0] + "/" != runs.MATCH_PREFIX or not parts[1].isdigit():
         return None
-    region = parts[2][: -len(publisher.MATCH_SUFFIX)]
-    if not parts[2].endswith(publisher.MATCH_SUFFIX) or not region:
+    region = parts[2][: -len(runs.MATCH_SUFFIX)]
+    if not parts[2].endswith(runs.MATCH_SUFFIX) or not region:
         return None
     return int(parts[1]), region
 
@@ -92,7 +91,7 @@ def _read_regions(memory: Memory, store: Store) -> None:
     """Like publisher.load_regions(), but a file that cannot be read does not stop the others."""
     regions: runs.Regions = {}
     errors: List[str] = []
-    for name in sorted(store.list(MATCH_PREFIX)):
+    for name in sorted(store.list(runs.MATCH_PREFIX)):
         key = _region_of(name)
         if key is None:
             continue
@@ -109,7 +108,7 @@ def _read_regions(memory: Memory, store: Store) -> None:
             if key in memory.regions:
                 regions[key] = memory.regions[key]
     if not regions and not errors:
-        log.error("No %s<map version>/<Region>%s in the private store", MATCH_PREFIX, publisher.MATCH_SUFFIX)
+        log.error("No %s<map version>/<Region>%s in the private store", runs.MATCH_PREFIX, runs.MATCH_SUFFIX)
         errors.append("No match files")
     memory.regions, memory.region_errors = regions, errors
     log.info("%d regions: %s", len(regions), ", ".join(f"{v}/{r}" for v, r in regions))
@@ -233,7 +232,7 @@ def _write_files(
         return wrote
 
     for (version, region), matching in regions.items():
-        name = f"{version}/{region}{publisher.TRAFFIC_SUFFIX}"
+        name = f"{version}/{region}{runs.TRAFFIC_SUFFIX}"
         # A region that cannot be written must not keep the others from being written.
         try:
             incident = None if incident_files is None else incident_files.get((version, region))
@@ -246,7 +245,7 @@ def _write_files(
             changed += put(name, traffic.data)
             merged += sum(r.crowd for r in traffic.runs)
             if incident is not None:
-                incidents_name = f"{version}/{region}{publisher.INCIDENTS_SUFFIX}"
+                incidents_name = f"{version}/{region}{runs.INCIDENTS_SUFFIX}"
                 try:
                     put(incidents_name, incident[1])
                 except OSError as e:

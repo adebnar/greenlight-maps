@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from traffic_server import cloud, incident_roads, matcher, mndot, publisher, roads_index, sources
+from traffic_server import incident_roads, matcher, mndot, roads_index, runs, sources
 from traffic_server.storage import Store
 
 UPLOADED = "uploaded"
@@ -81,17 +81,17 @@ def map_version(countries_path: str) -> int:
 def _names(store: Store) -> List[Tuple[int, str]]:
     """(map version, region) of the match files of the store."""
     found = []
-    for name in store.list(cloud.MATCH_PREFIX):
+    for name in store.list(runs.MATCH_PREFIX):
         parts = name.split("/")
-        if len(parts) == 3 and parts[1].isdigit() and parts[2].endswith(publisher.MATCH_SUFFIX):
-            region = parts[2][: -len(publisher.MATCH_SUFFIX)]
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].endswith(runs.MATCH_SUFFIX):
+            region = parts[2][: -len(runs.MATCH_SUFFIX)]
             if region:
                 found.append((int(parts[1]), region))
     return found
 
 
 def _name(version: int, region: str) -> str:
-    return f"{cloud.MATCH_PREFIX}{version}/{region}{publisher.MATCH_SUFFIX}"
+    return f"{runs.MATCH_PREFIX}{version}/{region}{runs.MATCH_SUFFIX}"
 
 
 def served_regions(store: Store) -> List[str]:

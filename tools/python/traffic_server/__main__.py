@@ -20,7 +20,7 @@ import threading
 import time
 
 from traffic_server import (cloud, crowd, gcs, incident_roads, matcher, mndot, publisher, rematch, report_server,
-                            roads_index, service, sources, storage)
+                            roads_index, runs, service, sources, storage)
 
 # tools/python/traffic_server/__main__.py
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -42,7 +42,7 @@ def cmd_match(args) -> int:
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(matcher.to_json(matching))
     # Beside it, what publish places incidents on.
-    base = args.out[: -len(publisher.MATCH_SUFFIX)] if args.out.endswith(publisher.MATCH_SUFFIX) else args.out
+    base = args.out[: -len(runs.MATCH_SUFFIX)] if args.out.endswith(runs.MATCH_SUFFIX) else args.out
     with open(base + incident_roads.SUFFIX, "wb") as f:
         f.write(incident_roads.build(roads))
     return 0
@@ -59,7 +59,7 @@ def _stop(signum, frame) -> None:
 def cmd_publish(args) -> int:
     regions = publisher.load_regions(args.match)
     if not regions:
-        print(f"No <map version>/<Region>{publisher.MATCH_SUFFIX} in {args.match}", file=sys.stderr)
+        print(f"No <map version>/<Region>{runs.MATCH_SUFFIX} in {args.match}", file=sys.stderr)
         return 1
     log.info("Publishing %d regions: %s", len(regions), ", ".join(f"{v}/{r}" for v, r in regions))
 
@@ -188,7 +188,7 @@ def main() -> int:
     m = sub.add_parser("match", help="find the road segments of the stations of the feed, once per map file")
     m.add_argument("--roads", required=True, help="output of traffic_tool --dump_roads for the map file")
     m.add_argument("--config", default=config_url, help="metro_config.xml(.gz), a file or a URL")
-    m.add_argument("--out", required=True, help=f"<dir>/<map version>/<Region>{publisher.MATCH_SUFFIX}")
+    m.add_argument("--out", required=True, help=f"<dir>/<map version>/<Region>{runs.MATCH_SUFFIX}")
     m.set_defaults(func=cmd_match)
 
     p = sub.add_parser("publish", help="write the traffic files, every --interval seconds")

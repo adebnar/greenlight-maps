@@ -12,9 +12,6 @@ from typing import Callable, Dict, Optional, Tuple
 
 from traffic_server import crowd, incident_roads, incidents, matcher, runs
 
-MATCH_SUFFIX = ".match.json"
-TRAFFIC_SUFFIX = ".traffic"
-INCIDENTS_SUFFIX = ".incidents"
 # Touched by every cycle that left all files as they should be. The traffic files cannot tell a monitor
 # that the publisher is alive: one that did not change keeps its time.
 HEARTBEAT_FILE = ".heartbeat"
@@ -31,9 +28,9 @@ def load_regions(match_dir: str) -> runs.Regions:
         if not version.isdigit() or not os.path.isdir(version_dir):
             continue
         for name in sorted(os.listdir(version_dir)):
-            if name.endswith(MATCH_SUFFIX):
+            if name.endswith(runs.MATCH_SUFFIX):
                 with open(os.path.join(version_dir, name), encoding="utf-8") as f:
-                    regions[(int(version), name[: -len(MATCH_SUFFIX)])] = matcher.from_json(f.read())
+                    regions[(int(version), name[: -len(runs.MATCH_SUFFIX)])] = matcher.from_json(f.read())
     return regions
 
 
@@ -117,10 +114,10 @@ def write_files(
                                         None if incident is None else incident[0], timestamp, f"{version}/{region}")
             version_dir = os.path.join(out_dir, str(version))
             os.makedirs(version_dir, exist_ok=True)
-            changed += _write_file(os.path.join(version_dir, region + TRAFFIC_SUFFIX), traffic.data, out_dir)
+            changed += _write_file(os.path.join(version_dir, region + runs.TRAFFIC_SUFFIX), traffic.data, out_dir)
             if incident is not None:
                 try:
-                    _write_file(os.path.join(version_dir, region + INCIDENTS_SUFFIX), incident[1], out_dir)
+                    _write_file(os.path.join(version_dir, region + runs.INCIDENTS_SUFFIX), incident[1], out_dir)
                 except OSError as e:
                     # Not a failure of the traffic.
                     log.warning("Cannot write the incidents of %d/%s: %s", version, region, type(e).__name__)

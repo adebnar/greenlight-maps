@@ -28,6 +28,13 @@ MAX_AHEAD_S = 120
 # so three steps may be missed before it does.
 REFRESH_S = 300
 
+# The names of the files, the same in a directory and in a store: <map version>/<Region> and one of these.
+MATCH_SUFFIX = ".match.json"
+TRAFFIC_SUFFIX = ".traffic"
+INCIDENTS_SUFFIX = ".incidents"
+# Where the match files are in the private store of the serverless publisher (cloud), which rematch writes.
+MATCH_PREFIX = "match/"
+
 log = logging.getLogger(__name__)
 
 # (map version, region name) -> the road segments of the stations.
