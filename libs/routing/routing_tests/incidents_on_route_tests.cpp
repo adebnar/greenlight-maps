@@ -27,6 +27,9 @@ Segment S(uint32_t featureId, uint32_t segmentIdx, bool forward)
   return {kMwm, featureId, segmentIdx, forward};
 }
 
+// Where every test route starts.
+m2::PointD const kStart(0.0, 0.0);
+
 // After a fake start segment of no length, one route segment per |segments|, each 1 km long, along the x axis:
 // route segment k starts at x = k - 1 (1000 (k - 1) m from the beginning) and ends at x = k.
 std::vector<RouteSegment> MakeRoute(std::vector<Segment> const & segments)
@@ -46,9 +49,8 @@ std::vector<RouteSegment> MakeRoute(std::vector<Segment> const & segments)
 }
 
 // 7 km: feature 7 forwards, feature 8 against its direction, feature 9 forwards.
-std::vector<RouteSegment> const kRoute =
-    MakeRoute({S(7, 0, true), S(7, 1, true), S(7, 2, true), S(8, 4, false), S(8, 3, false), S(8, 2, false),
-               S(9, 0, true)});
+std::vector<RouteSegment> const kRoute = MakeRoute(
+    {S(7, 0, true), S(7, 1, true), S(7, 2, true), S(8, 4, false), S(8, 3, false), S(8, 2, false), S(9, 0, true)});
 
 Incident MakeIncident(uint32_t featureId, uint16_t segmentIdx, bool forward, double x,
                       IncidentKind kind = IncidentKind::Crash)
@@ -71,7 +73,7 @@ IncidentsBySegment Table(std::vector<Incident> const & incidents)
 
 double DistanceAhead(IncidentsBySegment const & table, double passedM)
 {
-  auto const ahead = FindIncidentAhead(kRoute, passedM, table);
+  auto const ahead = FindIncidentAhead(kRoute, kStart, passedM, table);
   TEST(ahead, (passedM));
   return ahead->m_distanceM;
 }
@@ -80,7 +82,7 @@ UNIT_TEST(IncidentsOnRoute_Ahead)
 {
   auto incident = MakeIncident(7, 1, true /* forward */, 1.5, IncidentKind::Roadwork);
   incident.m_closesRoad = true;
-  auto const ahead = FindIncidentAhead(kRoute, 200.0, Table({incident}));
+  auto const ahead = FindIncidentAhead(kRoute, kStart, 200.0, Table({incident}));
   TEST(ahead, ());
   TEST_EQUAL(ahead->m_kind, IncidentKind::Roadwork, ());
   TEST_ALMOST_EQUAL_ABS(ahead->m_distanceM, 1300.0, kEpsM, ());
@@ -102,23 +104,23 @@ UNIT_TEST(IncidentsOnRoute_Passed)
   TEST_ALMOST_EQUAL_ABS(DistanceAhead(table, 1490.0), 10.0, kEpsM, ());
   // Within the margin after it, it is still there, at no distance.
   TEST_ALMOST_EQUAL_ABS(DistanceAhead(table, 1500.0 + kIncidentPassedMarginM - 1.0), 0.0, 1e-9, ());
-  TEST(!FindIncidentAhead(kRoute, 1500.0 + kIncidentPassedMarginM + 1.0, table), ());
-  TEST(!FindIncidentAhead(kRoute, 5000.0, table), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 1500.0 + kIncidentPassedMarginM + 1.0, table), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 5000.0, table), ());
 }
 
 UNIT_TEST(IncidentsOnRoute_OppositeDirection)
 {
-  TEST(!FindIncidentAhead(kRoute, 0.0, Table({MakeIncident(7, 1, false /* forward */, 1.5)})), ());
-  TEST(!FindIncidentAhead(kRoute, 0.0, Table({MakeIncident(8, 3, true /* forward */, 4.5)})), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 0.0, Table({MakeIncident(7, 1, false /* forward */, 1.5)})), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 0.0, Table({MakeIncident(8, 3, true /* forward */, 4.5)})), ());
 }
 
 UNIT_TEST(IncidentsOnRoute_BeyondLookAhead)
 {
   auto const table = Table({MakeIncident(9, 0, true, 6.5)});
-  TEST(!FindIncidentAhead(kRoute, 0.0, table), ());
-  TEST(!FindIncidentAhead(kRoute, 1400.0, table), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 0.0, table), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 1400.0, table), ());
   TEST_ALMOST_EQUAL_ABS(DistanceAhead(table, 1600.0), 4900.0, kEpsM, ());
-  TEST(!FindIncidentAhead(kRoute, 1600.0, table, 4000.0 /* lookAheadM */), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 1600.0, table, 4000.0 /* lookAheadM */), ());
 }
 
 UNIT_TEST(IncidentsOnRoute_TwoIncidents)
@@ -127,35 +129,55 @@ UNIT_TEST(IncidentsOnRoute_TwoIncidents)
   auto const farther = MakeIncident(8, 4, false, 3.2, IncidentKind::Hazard);
   for (auto const & table : {Table({nearer, farther}), Table({farther, nearer})})
   {
-    auto const ahead = FindIncidentAhead(kRoute, 0.0, table);
+    auto const ahead = FindIncidentAhead(kRoute, kStart, 0.0, table);
     TEST(ahead, ());
     TEST_EQUAL(ahead->m_kind, IncidentKind::Stall, ());
     TEST_ALMOST_EQUAL_ABS(ahead->m_distanceM, 1500.0, kEpsM, ());
 
     // Once the first is passed, the second.
-    auto const next = FindIncidentAhead(kRoute, 1600.0, table);
+    auto const next = FindIncidentAhead(kRoute, kStart, 1600.0, table);
     TEST(next, ());
     TEST_EQUAL(next->m_kind, IncidentKind::Hazard, ());
     TEST_ALMOST_EQUAL_ABS(next->m_distanceM, 1600.0, kEpsM, ());
   }
 
   // Two on one segment: the nearer of them.
-  auto const ahead =
-      FindIncidentAhead(kRoute, 0.0, Table({MakeIncident(7, 2, true, 2.8, IncidentKind::Crash),
-                                            MakeIncident(7, 2, true, 2.3, IncidentKind::Hazard)}));
+  auto const ahead = FindIncidentAhead(
+      kRoute, kStart, 0.0,
+      Table({MakeIncident(7, 2, true, 2.8, IncidentKind::Crash), MakeIncident(7, 2, true, 2.3, IncidentKind::Hazard)}));
   TEST(ahead, ());
   TEST_EQUAL(ahead->m_kind, IncidentKind::Hazard, ());
   TEST_ALMOST_EQUAL_ABS(ahead->m_distanceM, 2300.0, kEpsM, ());
 }
 
+// A route rebuilt from a position on a road may start with a part of a real segment. An incident on that part is
+// placed where it is, so it is gone once the car has passed it, not when the segment ends.
+UNIT_TEST(IncidentsOnRoute_OnTheFirstSegment)
+{
+  std::vector<RouteSegment> route;
+  route.emplace_back(S(7, 0, true), turns::TurnItem(), geometry::PointWithAltitude({1.0, 0.0}, 0),
+                     RouteSegment::RoadNameInfo());
+  route.back().SetDistancesAndTime(1000.0, 1.0, 0.0);
+  route.emplace_back(S(7, 1, true), turns::TurnItem(), geometry::PointWithAltitude({2.0, 0.0}, 0),
+                     RouteSegment::RoadNameInfo());
+  route.back().SetDistancesAndTime(2000.0, 2.0, 0.0);
+
+  auto const table = Table({MakeIncident(7, 0, true, 0.2)});
+  auto const ahead = FindIncidentAhead(route, kStart, 100.0, table);
+  TEST(ahead, ());
+  TEST_ALMOST_EQUAL_ABS(ahead->m_distanceM, 100.0, kEpsM, ());
+  TEST(!FindIncidentAhead(route, kStart, 600.0, table), ());
+}
+
 UNIT_TEST(IncidentsOnRoute_RouteWithoutTheSegment)
 {
   // Another feature, another segment of a feature on the route, the same segment in another map.
-  TEST(!FindIncidentAhead(kRoute, 0.0, Table({MakeIncident(99, 0, true, 1.5), MakeIncident(7, 5, true, 1.5)})), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 0.0, Table({MakeIncident(99, 0, true, 1.5), MakeIncident(7, 5, true, 1.5)})),
+       ());
   IncidentsBySegment otherMwm;
   SetIncidentsOfMwm(kMwm + 1, {MakeIncident(7, 1, true, 1.5)}, otherMwm);
-  TEST(!FindIncidentAhead(kRoute, 0.0, otherMwm), ());
-  TEST(!FindIncidentAhead({}, 0.0, Table({MakeIncident(7, 1, true, 1.5)})), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 0.0, otherMwm), ());
+  TEST(!FindIncidentAhead({}, kStart, 0.0, Table({MakeIncident(7, 1, true, 1.5)})), ());
 }
 
 UNIT_TEST(IncidentsOnRoute_WithoutASegmentIsNotOnTheRoute)
@@ -164,7 +186,7 @@ UNIT_TEST(IncidentsOnRoute_WithoutASegmentIsNotOnTheRoute)
   point.m_segment.reset();
   auto const table = Table({point});
   TEST(table.empty(), ());
-  TEST(!FindIncidentAhead(kRoute, 0.0, table), ());
+  TEST(!FindIncidentAhead(kRoute, kStart, 0.0, table), ());
 }
 
 UNIT_TEST(IncidentsOnRoute_SetIncidentsOfMwmReplacesThatMwm)

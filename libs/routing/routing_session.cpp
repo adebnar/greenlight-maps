@@ -502,8 +502,8 @@ void RoutingSession::GetRouteFollowingInfo(FollowingInfo & info) const
   info.m_pedestrianTurn =
       (distanceToTurnMeters < kShowPedestrianTurnInMeters) ? turn.m_pedestrianTurn : turns::PedestrianDirection::None;
 
-  info.m_incidentAhead =
-      FindIncidentAhead(m_route->GetRouteSegments(), m_route->GetCurrentDistanceFromBeginMeters(), m_incidents);
+  info.m_incidentAhead = FindIncidentAhead(m_route->GetRouteSegments(), m_route->GetPoly().Front(),
+                                          m_route->GetCurrentDistanceFromBeginMeters(), m_incidents);
 }
 
 void RoutingSession::SetTrafficIncidents(NumMwmId mwmId, std::vector<traffic::Incident> const & incidents)

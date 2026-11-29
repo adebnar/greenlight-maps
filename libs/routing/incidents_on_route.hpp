@@ -53,8 +53,10 @@ inline double constexpr kIncidentPassedMarginM = 15.0;
 
 // The nearest incident within |lookAheadM| ahead of |passedM| (the distance from the beginning of the route)
 // on a segment of the route, in the direction the route takes it. A route segment ends at its junction and
-// starts at the junction of the segment before it; the incident is put at its point projected on that line.
-std::optional<IncidentAhead> FindIncidentAhead(std::vector<RouteSegment> const & segments, double passedM,
+// starts at the junction of the segment before it, the first one at |routeStart|; the incident is put at its point
+// projected on that line.
+std::optional<IncidentAhead> FindIncidentAhead(std::vector<RouteSegment> const & segments,
+                                               m2::PointD const & routeStart, double passedM,
                                                IncidentsBySegment const & incidents,
                                                double lookAheadM = kIncidentLookAheadM);
 

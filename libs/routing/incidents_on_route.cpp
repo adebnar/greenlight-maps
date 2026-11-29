@@ -22,7 +22,8 @@ void SetIncidentsOfMwm(NumMwmId mwmId, std::vector<traffic::Incident> const & in
   }
 }
 
-std::optional<IncidentAhead> FindIncidentAhead(std::vector<RouteSegment> const & segments, double passedM,
+std::optional<IncidentAhead> FindIncidentAhead(std::vector<RouteSegment> const & segments,
+                                               m2::PointD const & routeStart, double passedM,
                                                IncidentsBySegment const & incidents, double lookAheadM)
 {
   if (incidents.empty())
@@ -38,8 +39,7 @@ std::optional<IncidentAhead> FindIncidentAhead(std::vector<RouteSegment> const &
   {
     bool const isFirst = it == segments.cbegin();
     double const endM = it->GetDistFromBeginningMeters();
-    // The first segment of a route has no junction before it; its incidents are put at its end.
-    double const startM = isFirst ? endM : std::prev(it)->GetDistFromBeginningMeters();
+    double const startM = isFirst ? 0.0 : std::prev(it)->GetDistFromBeginningMeters();
     if (startM - passedM > lookAheadM || (nearest && startM > nearestM))
       break;
 
@@ -47,14 +47,11 @@ std::optional<IncidentAhead> FindIncidentAhead(std::vector<RouteSegment> const &
     for (auto entry = begin; entry != end; ++entry)
     {
       double coef = 1.0;
-      if (!isFirst)
-      {
-        m2::PointD const & a = std::prev(it)->GetJunction().GetPoint();
-        m2::PointD const ab = it->GetJunction().GetPoint() - a;
-        double const squaredLength = ab.SquaredLength();
-        if (squaredLength > 0.0)
-          coef = std::clamp(m2::DotProduct(entry->second.m_point - a, ab) / squaredLength, 0.0, 1.0);
-      }
+      m2::PointD const & a = isFirst ? routeStart : std::prev(it)->GetJunction().GetPoint();
+      m2::PointD const ab = it->GetJunction().GetPoint() - a;
+      double const squaredLength = ab.SquaredLength();
+      if (squaredLength > 0.0)
+        coef = std::clamp(m2::DotProduct(entry->second.m_point - a, ab) / squaredLength, 0.0, 1.0);
       double const atM = startM + coef * (endM - startM);
       if (atM < passedM - kIncidentPassedMarginM || atM - passedM > lookAheadM)
         continue;
