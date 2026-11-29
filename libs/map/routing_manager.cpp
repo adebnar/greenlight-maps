@@ -576,6 +576,10 @@ void RoutingManager::Init(std::shared_ptr<routing::NumMwmIds> ptr)
   m_numMwmTree = MakeNumMwmTree(*m_numMwmIDs, m_callbacks.m_countryInfoGetter());
 
   SetRouterImpl(GetLastUsedRouter());
+
+  for (auto const & [mwmId, incidents] : m_incidentsBeforeInit)
+    SetTrafficIncidents(mwmId, incidents);
+  m_incidentsBeforeInit.clear();
 }
 
 void RoutingManager::SetRouterImpl(RouterType type)
@@ -790,6 +794,30 @@ void RoutingManager::CreateRouteAltMarks(routing::RoutesResult const & result)
       mark->SetPixelOffset({0.0f, sign * kAltMarkOffsetPx});
     }
   });
+}
+
+void RoutingManager::GetRouteFollowingInfo(routing::FollowingInfo & info) const
+{
+  m_routingSession.GetRouteFollowingInfo(info);
+  // Incidents are for car navigation only.
+  if (GetRenderRouterType() != RouterType::Vehicle)
+    info.m_incidentAhead.reset();
+}
+
+void RoutingManager::SetTrafficIncidents(MwmSet::MwmId const & mwmId, std::vector<traffic::Incident> const & incidents)
+{
+  if (!m_numMwmIDs)
+  {
+    m_incidentsBeforeInit[mwmId] = incidents;
+    return;
+  }
+  // A map that was deregistered still names its file: its empty call clears its incidents.
+  if (!mwmId.GetInfo())
+    return;
+  auto const & file = mwmId.GetInfo()->GetLocalFile().GetCountryFile();
+  if (!m_numMwmIDs->ContainsFile(file))
+    return;
+  m_routingSession.SetTrafficIncidents(m_numMwmIDs->GetId(file), incidents);
 }
 
 MwmSet::MwmId RoutingManager::GetMwmId(routing::NumMwmId numMwmId) const

@@ -9,8 +9,12 @@
 #include "routing/routing_session.hpp"
 #include "routing/ruler_router.hpp"
 
+#include "traffic/incidents.hpp"
+#include "traffic/traffic_info.hpp"
+
 #include "platform/duration.hpp"
 
+#include "geometry/mercator.hpp"
 #include "geometry/point2d.hpp"
 #include "geometry/point_with_altitude.hpp"
 
@@ -935,6 +939,71 @@ UNIT_CLASS_TEST(AsyncGuiThreadTestWithRoutingSession, TestFollowingInfoPreserves
         TEST(!m_session->IsFinished(), (test.m_timeSec));
       }
     }
+    signal.Signal();
+  });
+  TEST(signal.WaitUntil(steady_clock::now() + kRouteBuildingMaxDuration), ("Following info timeout."));
+}
+
+UNIT_CLASS_TEST(AsyncGuiThreadTestWithRoutingSession, TestFollowingInfoIncidentAhead)
+{
+  using RoadSegmentId = traffic::TrafficInfo::RoadSegmentId;
+  auto const incidentAt = [](uint16_t segmentIdx, uint8_t dir, m2::PointD const & point)
+  {
+    traffic::Incident incident;
+    incident.m_kind = traffic::IncidentKind::Stall;
+    incident.m_position = mercator::ToLatLon(point);
+    incident.m_segment = RoadSegmentId(0 /* fid */, segmentIdx, dir);
+    incident.m_lanes = {2, 0};
+    return incident;
+  };
+  // On the second segment of kTestRoute, (0, 1) to (0, 3), 0.5 % of its length after its start.
+  auto const onRoute = incidentAt(1, RoadSegmentId::kForwardDirection, {0.0, 1.01});
+  double const expectedM = 0.005 * mercator::DistanceOnEarth({0.0, 1.0}, {0.0, 3.0});
+
+  TimedSignal signal;
+  GetPlatform().RunTask(Platform::Thread::Gui, [&]()
+  {
+    InitRoutingSession();
+    // Incidents are kept before and across routes.
+    m_session->SetTrafficIncidents(0, {onRoute});
+    Route route;
+    route.SetGeometry(kTestRoute.begin(), kTestRoute.end());
+    FillSubroutesInfo(route);
+    m_session->AssignRouteForTesting(std::move(route), RouterResultCode::NoError);
+
+    FollowingInfo info;
+    m_session->GetRouteFollowingInfo(info);
+    TEST(info.m_incidentAhead, ());
+    TEST_EQUAL(info.m_incidentAhead->m_kind, traffic::IncidentKind::Stall, ());
+    TEST_ALMOST_EQUAL_ABS(info.m_incidentAhead->m_distanceM, expectedM, 1.0, ());
+    TEST_EQUAL(info.m_incidentAhead->m_lanes, std::vector<uint8_t>({2, 0}), ());
+
+    // The other direction, another map, beyond 5 km: none.
+    for (auto const & [mwm, incident] :
+         {std::pair<NumMwmId, traffic::Incident>{0, incidentAt(1, RoadSegmentId::kReverseDirection, {0.0, 1.01})},
+          {1, onRoute},
+          {0, incidentAt(1, RoadSegmentId::kForwardDirection, {0.0, 1.1})}})
+    {
+      m_session->SetTrafficIncidents(0, {});
+      m_session->SetTrafficIncidents(mwm, {incident});
+      m_session->GetRouteFollowingInfo(info);
+      TEST(!info.m_incidentAhead, (mwm, incident));
+    }
+
+    // Cleared (layer off or no more incidents): gone from the following info.
+    m_session->SetTrafficIncidents(1, {});
+    m_session->SetTrafficIncidents(0, {onRoute});
+    m_session->GetRouteFollowingInfo(info);
+    TEST(info.m_incidentAhead, ());
+    m_session->SetTrafficIncidents(0, {});
+    m_session->GetRouteFollowingInfo(info);
+    TEST(!info.m_incidentAhead, ());
+
+    // Not while the route is only previewed.
+    m_session->SetTrafficIncidents(0, {onRoute});
+    TEST(m_session->DisableFollowMode(), ());
+    m_session->GetRouteFollowingInfo(info);
+    TEST(!info.m_incidentAhead, ());
     signal.Signal();
   });
   TEST(signal.WaitUntil(steady_clock::now() + kRouteBuildingMaxDuration), ("Following info timeout."));

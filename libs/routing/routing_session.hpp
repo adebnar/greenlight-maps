@@ -2,6 +2,7 @@
 
 #include "routing/async_router.hpp"
 #include "routing/following_info.hpp"
+#include "routing/incidents_on_route.hpp"
 #include "routing/position_accumulator.hpp"
 #include "routing/route.hpp"
 #include "routing/router.hpp"
@@ -9,6 +10,7 @@
 #include "routing/speed_camera_manager.hpp"
 #include "routing/turns_notification_manager.hpp"
 
+#include "traffic/incidents.hpp"
 #include "traffic/speed_groups.hpp"
 #include "traffic/traffic_cache.hpp"
 #include "traffic/traffic_info.hpp"
@@ -24,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace location
 {
@@ -153,6 +156,9 @@ public:
   /// protected by mutex in TrafficCache class.
   void CopyTraffic(traffic::AllMwmTrafficInfo & trafficColoring) const override;
 
+  /// Replaces the traffic incidents of |mwmId|; empty |incidents| remove them. They stay across routes.
+  void SetTrafficIncidents(NumMwmId mwmId, std::vector<traffic::Incident> const & incidents);
+
   void AssignRouteForTesting(Route && route, RouterResultCode e);
 
   /// \brief Swap the currently active route to alternative |idx| inside m_lastResult.
@@ -220,6 +226,9 @@ private:
 
   SpeedCameraManager m_speedCameraManager;
   RoutingSettings m_routingSettings;
+
+  // Traffic incidents with a segment, of all maps.
+  IncidentsBySegment m_incidents;
 
   PositionAccumulator m_positionAccumulator;
 

@@ -1111,6 +1111,8 @@ void Framework::ShowTrafficIncidents(MwmSet::MwmId const & mwmId, std::vector<tr
   { return mark->GetMwmId() == mwmId; });
   for (auto const & incident : incidents)
     es.CreateUserMark<TrafficIncidentMark>(mercator::FromLatLon(incident.m_position))->SetIncident(mwmId, incident);
+
+  m_routingManager.SetTrafficIncidents(mwmId, incidents);
 }
 
 void Framework::FillTransitMarkInfo(TransitMark const & transitMark, place_page::Info & info) const

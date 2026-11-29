@@ -68,6 +68,8 @@ set(SRC
   guides_connections.hpp
   guides_graph.cpp
   guides_graph.hpp
+  incidents_on_route.cpp
+  incidents_on_route.hpp
   index_graph.cpp
   index_graph.hpp
   index_graph_loader.cpp

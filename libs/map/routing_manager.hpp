@@ -22,6 +22,8 @@
 
 #include "storage/storage_defines.hpp"
 
+#include "traffic/incidents.hpp"
+
 #include "drape_frontend/drape_engine_safe_ptr.hpp"
 
 #include "drape/pointers.hpp"
@@ -258,7 +260,9 @@ public:
   /// a tap-area threshold (kTapPixels * |mercatorPerPixel|), swaps it to active and returns true.
   /// No-op when navigation is active (alts aren't drawn then) or there are no alternatives.
   bool TryTapOnAlternativeRoute(m2::PointD const & mercator, double mercatorPerPixel);
-  void GetRouteFollowingInfo(routing::FollowingInfo & info) const { m_routingSession.GetRouteFollowingInfo(info); }
+  void GetRouteFollowingInfo(routing::FollowingInfo & info) const;
+  // Hands the incidents of a region on to navigation, from the GUI thread.
+  void SetTrafficIncidents(MwmSet::MwmId const & mwmId, std::vector<traffic::Incident> const & incidents);
 
   TransitRouteInfo GetTransitRouteInfo() const;
 
@@ -523,6 +527,8 @@ private:
 
   std::shared_ptr<routing::NumMwmIds> m_numMwmIDs;
   std::shared_ptr<m4::Tree<routing::NumMwmId>> m_numMwmTree;
+  // Incidents that came before Init(), when maps are loaded asynchronously.
+  std::map<MwmSet::MwmId, std::vector<traffic::Incident>> m_incidentsBeforeInit;
 
   TransitReadManager * m_transitReadManager = nullptr;
 

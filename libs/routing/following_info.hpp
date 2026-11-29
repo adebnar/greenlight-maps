@@ -4,9 +4,11 @@
 
 #include "indexer/road_shields_parser.hpp"
 
+#include "routing/incidents_on_route.hpp"
 #include "routing/lanes/lane_info.hpp"
 #include "routing/turns.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,5 +84,8 @@ public:
   // Current speed limit in meters per second.
   // If no info about speed limit then m_speedLimitMps < 0.
   double m_speedLimitMps = -1.0;
+
+  // The nearest traffic incident on the route ahead, if any within kIncidentLookAheadM.
+  std::optional<IncidentAhead> m_incidentAhead;
 };
 }  // namespace routing
