@@ -93,6 +93,10 @@ server must not rely on either.
   detector measures now.)
 - **Salt**: replaced once a day at 09:00 UTC, with all evidence dropped, so that no sender is counted
   twice across the change. (My call.)
+- **Built beyond the above** (Tasks 2–4): caps on memory — 2,000 evidence entries per sender and
+  200,000 in all, 50,000 rate-counted senders, at most 512 segments per report; the publisher
+  ignores a crowd state over 1 MiB or more than a minute ahead of its clock, and leaves the crowd runs
+  out of a file whenever they could make it fail. See TRAFFIC_REPORTS.md.
 - **Host name**: `<address>.sslip.io` with an automatic certificate for development; a domain before
   release. The development URL is not built into the app.
 

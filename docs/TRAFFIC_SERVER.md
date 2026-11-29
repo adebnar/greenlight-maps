@@ -221,6 +221,87 @@ Then create a notification channel and the policy, in the console (Monitoring â†
 with `"notificationChannels": ["<channel name>"]` added. The alert tells that something is wrong;
 it does not remove the files.
 
+## Crowd reports
+
+`python3 -m traffic_server reports` takes the speed reports of the phones
+([TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md) says what a phone sends, and what the server checks and
+keeps). It is a small HTTP server: `POST /report` takes one report, `GET /healthz` answers `200`.
+It keeps the reports in memory, and once a minute writes the jams that three senders agree on to
+`crowd/state.json`. `publish --crowd-state <file>` (and `serve`, from the private bucket) merges that
+file into the traffic files with the crowd flag, where the feed has no value; a state older than five
+minutes is ignored.
+
+| Option | |
+| --- | --- |
+| `--private-bucket B` | reads `roads/<version>/<Region>.reportable.json` from the bucket (written by `rematch`) and writes `crowd/state.json` there |
+| `--state-dir D` | the same in a directory, for a run on a desk |
+| `--host`, `--port` | where it listens; `127.0.0.1:8081` by default, for a proxy on the same machine |
+| `--trust-forwarded` | the sender is the last entry of `X-Forwarded-For` of a request from the loopback address |
+
+### On the Mac, with three simulated phones
+
+What was run on 2026-11-28 (`traffic_tool` and the app from the repository, the Python commands from
+`tools/python`; `D` a scratch directory):
+
+```bash
+# The roads, the road index and the matching.
+build/debug/traffic_tool --mwm data/261110/US_Minnesota_Minneapolis.mwm --resources_path data \
+  --dump_roads $D/work/US_Minnesota_Minneapolis.roads2.tsv
+mkdir -p $D/state/roads/261110
+python3 -c "import sys; from traffic_server import matcher, roads_index
+open(sys.argv[2], 'wb').write(roads_index.build(matcher.load_roads(open(sys.argv[1]))))" \
+  $D/work/US_Minnesota_Minneapolis.roads2.tsv $D/state/roads/261110/US_Minnesota_Minneapolis.reportable.json
+python3 -m traffic_server match --roads $D/work/US_Minnesota_Minneapolis.roads2.tsv \
+  --out $D/work/match/261110/US_Minnesota_Minneapolis.match.json
+
+# Three processes.
+python3 -m traffic_server reports --state-dir $D/state --port 8781 --trust-forwarded
+python3 -m traffic_server publish --match $D/work/match --out $D/www --crowd-state $D/state/crowd/state.json
+python3 -m http.server 8782 --bind 127.0.0.1 --directory $D/www
+
+# Three phones report G1 on segments 0-18 of feature 2192 (MN 7 westbound, no detector).
+python3 -m traffic_server.simulate_reports --url http://127.0.0.1:8781/ --region US_Minnesota_Minneapolis \
+  --map-version 261110 --feature 2192 --first 0 --last 18 --direction 0 --group 1 --senders 3
+```
+
+`simulate_reports` is a test tool. It sends one report, with the time rounded down to five minutes
+as the phone does, as `--senders` senders told apart by `X-Forwarded-For: 10.0.0.<i>`
+(`--first-sender`, `--sender-base`), and prints the status of each answer. That header counts only
+for a server started with `--trust-forwarded` and a request from the same machine, so it does not
+work against a server anywhere else.
+
+What happened (the traffic file decoded with `traffic_format.decode`):
+
+| Reports | Traffic file, feature 2192 or 2734 |
+| --- | --- |
+| `G1` on 2192 from two senders | no crowd run |
+| `G1` from a third | `Run(fid=2192, first=0, count=19, group=1, crowd=True)` 20 s later |
+| `G5` from the same three | the run gone 35 s later |
+| `G2` on 2734 (MN 55, trunk) from three senders | no crowd run: on a trunk road only `G0`, `G1` count |
+| `G1` on 2734 from the same three | `Run(fid=2734, first=0, count=4, group=1, crowd=True)` 20 s later |
+| report server stopped | the run gone 314 s later (the state then 330 s old); the feed's runs stay |
+
+The delay is up to a minute for the state and up to 30 seconds for the publisher; after a stop,
+five minutes from the last state plus up to 30 seconds. The desktop app
+showed the jam: put `EulaAccepted=true`, `TrafficEnabled=true` and
+`TrafficBaseUrl=http://127.0.0.1:8782/` into `settings.ini` of a writable directory with the map
+file in `261110/`, then
+
+```bash
+MWM_RESOURCES_DIR=$PWD/data/ MWM_WRITABLE_DIR=$D/omw/ build/debug/OrganicMaps.app/Contents/MacOS/OrganicMaps \
+  --points "44.9394,-93.3558,16" --dst_path $D/shots --width 1100 --height 800
+```
+
+A report body as the Android emulator sent it (Plan 3A, feature 3265 of I-94, segments 0-13, `G1`)
+was posted with `curl`, with only `t` changed to a current time: `204`, no jam; with two simulated
+senders more the state had `[3265,0,14,0,1]`. So it counted as one sender. The traffic file kept the
+feed's `G5` there: station S220 covers that feature, and the feed's value stands.
+
+### Running it as a service
+
+<!-- Task 6: the VM, the proxy in front (TLS, X-Forwarded-For), the unit file, the service account. -->
+*To be written with the deployment (Project 3B, Task 6).*
+
 ## Not there yet
 
 - Closures and incidents (`incident.xml.gz` has crashes and lane blockages as points).

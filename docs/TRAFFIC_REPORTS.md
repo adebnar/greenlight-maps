@@ -2,9 +2,11 @@
 
 With the user's consent, during car navigation the app tells a report server where a motorway is
 clearly slower than the map shows, and how fast traffic moves where the map shows a jam, which
-confirms or clears it. The server is not built yet (it is Project 3B); until it exists
-the report URL is empty and nothing is observed or sent. This page says what the app sends, when,
-and what it never sends, so that it can be checked against the code:
+confirms or clears it. The server is built (`tools/python/traffic_server`, see
+[What the server does with a report](#what-the-server-does-with-a-report)) but not running anywhere
+yet; until it is, the report URL is empty and nothing is observed or sent. This page says what the
+app sends, when, what it never sends and what the server does with it, so that it can be checked
+against the code:
 
 - `libs/traffic/crowd_report.{hpp,cpp}`: the report, its JSON and when a report is due.
 - `libs/traffic/stretch_tracker.{hpp,cpp}`: which positions count and how they become a report.
@@ -130,10 +132,113 @@ one direction, was slow at about that time. Reports from one IP address within a
 likely from one car; the random delay and the 5-minute time make it harder, not impossible, to put
 them back into the order of a drive.
 
-The design keeps nothing of this on the server beyond memory: no access log, no request log, and
-only the stretches that several senders reported leave it (see
-`docs/superpowers/specs/2026-11-28-traffic-project-3-addendum.md`). That is a promise about the
-server, which is not built yet; the phone cannot enforce it.
+The report server of this repository keeps nothing of this beyond memory: no access log, no request
+log, and only the stretches that several senders reported leave it. The next section says how, by
+function. It is a promise about the server: the phone cannot enforce it.
+
+## What the server does with a report
+
+The report server is `python3 -m traffic_server reports` (`tools/python/traffic_server`,
+`report_server.py` and `crowd.py`); how to run it is in
+[TRAFFIC_SERVER.md](TRAFFIC_SERVER.md#crowd-reports).
+
+### What is checked
+
+`POST /report` is answered with a status and nothing else: `204` for every report that parsed,
+whether it was used or not, `400` for what did not, `429` over the rate limit. So the answer does not
+say whether a report counted. A report is used only if all of these hold:
+
+- The body is one JSON object of at most 512 bytes, sent with one plain `Content-Length` (no chunked
+  body), with exactly the keys `r v f a b d g t` and each once; `r` is 1 to 64 letters, digits,
+  spaces, `_` or `-`; the others are whole numbers (not `true`, not `1.0`): `v` of six digits, `f`
+  below 2^32, `0 ≤ a ≤ b < 32768`, `d` 0 or 1, `g` 0 to 5 (`crowd.parse_report`). Otherwise `400`.
+- The sender sent at most 60 reports in the 5 minutes since its first one of that window; the 61st
+  and later get `429` (`Aggregator.add`, `_count`).
+- `t` is at most 900 seconds before and at most 300 seconds after the server's clock.
+- The feature is in the index of the reportable roads of that map version and region: motorways
+  and trunk roads that are not links, with their number of segments, one-way and motorway flags
+  (`Roads`, made by `roads_index.build`). `b` is within the feature, a one-way road is not reported
+  in reverse, and the report covers at most 512 segments (a phone's stretch is at most 2 km).
+
+A report that fails one of the last three is answered `204` and dropped.
+
+### Who sent it
+
+The sender is the IP address the request came from. Behind a proxy on the same machine, and only
+with `--trust-forwarded` and a request from the loopback address, it is the last entry of
+`X-Forwarded-For`, the one that proxy appended (`report_server.sender_address`).
+
+The address is used for one thing: `Aggregator.add` makes a sender of it, the first 16 bytes of
+SHA-256 of a salt and the address. The salt is 16 random bytes (`os.urandom`), held in memory only,
+and replaced at the first report or state after 09:00 UTC every day; then all evidence and all rate
+counters are dropped too, so that nobody counts twice across the change. The address itself is not
+stored anywhere; it exists while the request is handled. The hash is in memory only: with the
+evidence until the state after 15 minutes drops it (16 minutes at most), with the rate counter until
+a report after its 5-minute window clears it, and never after the next salt change.
+
+### When a stretch becomes a jam
+
+For every segment and direction the server keeps the latest report of each sender: when it arrived
+and its group (`Aggregator.add`). On a road that is not a motorway, `G2` to `G5` are kept as `G5`:
+only the two slowest groups count as a jam there, because on trunk roads with traffic lights a wait
+at a red light looks like a moderate slowdown.
+
+`Aggregator.state` drops what arrived more than 15 minutes ago. A segment is a jam if at least three
+senders are left on it: of the three that reported most recently, the middle group, if it is slower
+than `G4`. So one sender can neither raise a jam nor clear one, and two senders that report `G1`
+and a third that reports `G5` make no jam.
+
+Caps on memory: at most 2,000 segment entries per sender and 200,000 in all; beyond them a sender's
+new segments are not kept (its existing ones are still refreshed). At most 50,000 senders are rate
+counted at a time; while that is full, a report of a new sender is answered `204` and not used.
+
+### What is written
+
+Once a minute `report_server.write_state` writes the jams as `crowd/state.json` to the private bucket
+(or to `--state-dir`), also when there are none: its time is the server's sign of life. Nothing is
+written when the server stops. The file has the stretches and their groups, and nothing about who
+reported them, how many did or when:
+
+```json
+{"version":1,"made":1795917185,"regions":{"261110/US_Minnesota_Minneapolis":[[2192,0,19,0,1]]}}
+```
+
+A row is feature id, first segment, number of segments, direction (0 forward, 1 reverse) and group.
+This one is from the run on the Mac on 2026-11-28 in [TRAFFIC_SERVER.md](TRAFFIC_SERVER.md#crowd-reports):
+three simulated senders reported `G1` on 19 segments of MN 7.
+
+The publisher reads it (`cloud.crowd_runs`): a state larger than 1 MiB, older than 5 minutes or more
+than a minute ahead of its clock is not used, so a stopped report server takes its jams with it
+within about five minutes. `publisher.merge_crowd` puts the jams into the traffic files with the
+crowd flag (see [TRAFFIC.md](TRAFFIC.md#the-file-regiontraffic)), only on segments the official feed
+says nothing about: where the feed has a value, it stands.
+
+### What is never kept or logged
+
+- No address, request line, header, path or body is logged, printed or answered: the HTTP server's
+  own messages, which name the peer, are silenced (`log_message`, `log_error`, `handle_error`), and
+  a failure that could hold something of a request is logged by the type of the exception only
+  (only a failed write of the state is logged with the store's text, which names `crowd/state.json`).
+  The server keeps no access log.
+- No report is stored: the evidence is in memory, per segment and sender hash, and goes with the
+  process. A restart starts empty.
+- The state in the bucket has no sender, no hash, no count and no time of a report.
+
+### Known limits
+
+- One person with several addresses is several senders, and can make a jam alone with three. The
+  rate limit and the caps bound how much, not whether.
+- Several phones behind one address (a carrier's shared address, one Wi-Fi) are one sender.
+- The server sees the address while it handles the request, and whatever runs in front of it (the
+  proxy, the host) sees it too. That nothing is kept is a property of this code and of how it is
+  run, not something the phone can check.
+- The salt is in the server's memory: someone with access to that memory could test addresses
+  against the hashes of the day.
+- A report for a region whose road index is not loaded yet is dropped while the index is read, once
+  per region after the server starts.
+
+<!-- Task 6: where the server runs (the VM), what is in front of it and what that keeps. -->
+**Where it runs:** *to be written with the deployment (Project 3B, Task 6).*
 
 ## Switching it on and off
 
@@ -178,9 +283,9 @@ roads traffic is matched for, which `traffic_tool` needs.
 - No indicator on Android Auto yet: reports are made during car-screen navigation as on the phone,
   but only the phone's navigation screen shows that sharing is on.
 - A car standing on the hard shoulder or parked within matching distance of the route looks like a
-  jam: it can give one `G0` report. The server design keeps a stretch only when several senders
-  report it, which bounds this.
-- No report server exists yet (Project 3B), so `TRAFFIC_REPORT_BASE_URL` is empty.
+  jam: it can give one `G0` report. The server keeps a stretch only when three senders report it,
+  which bounds this.
+- The report server is not running anywhere yet, so `TRAFFIC_REPORT_BASE_URL` is empty.
 
 ## Trying it with a local server
 

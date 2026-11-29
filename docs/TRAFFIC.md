@@ -59,7 +59,10 @@ The traffic on a road segment is one of eight values (`libs/traffic/speed_groups
 | `TempBlock` | The segment is closed |
 | `Unknown` | No information; routing uses the free-flow speed |
 
-Each value also says where it comes from: an official feed, or reports of the app users.
+Each value also says where it comes from: an official feed, or reports of the app users. The traffic
+server of this repository sets the crowd flag on the jams that three app users reported where the
+feed has no value (see [TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md#what-the-server-does-with-a-report));
+everything else is official.
 
 ## Server layout
 
