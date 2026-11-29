@@ -312,7 +312,7 @@ def run_once(
     stale = latest is None or state.accepted_at is None or now - state.accepted_at > max_age_s
     if stale and state.accepted_at is not None:
         log.warning("No new sample from the feed for more than %d s: publishing no traffic", max_age_s)
-    speeds = {} if stale or latest is None else smoother.speeds(latest)
+    speeds = {} if stale else smoother.speeds(latest)
 
     crowd_age, crowd_jams = load_crowd(private_store, now)
     found: Optional[incidents.Published] = None
