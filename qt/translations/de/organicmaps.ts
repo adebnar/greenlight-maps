@@ -509,6 +509,11 @@
 <source>%1 of %2 lanes affected</source>
 <translation>%1 of %2 lanes affected</translation>
 </message>
+<message id="traffic_incident_lanes_all_affected">
+<extracomment>Lanes of the road at a traffic incident: no lane is open, some are blocked or partly blocked</extracomment>
+<source>All lanes affected</source>
+<translation>All lanes affected</translation>
+</message>
 <message id="traffic_incident_reported_ago">
 <extracomment>When a traffic incident was reported: %1$@ is a duration like &quot;25 min&quot; or &quot;2 h 5 min&quot;</extracomment>
 <source>Reported %1 ago</source>

@@ -572,6 +572,8 @@
     <string name="traffic_incident_lanes_blocked">%1$s of %2$s lanes blocked</string>
     <!-- Lanes of the road at a traffic incident, none fully blocked: %1$@ is the number of partly blocked lanes, %2$@ the number of lanes -->
     <string name="traffic_incident_lanes_affected">%1$s of %2$s lanes affected</string>
+    <!-- Lanes of the road at a traffic incident: no lane is open, some are blocked or partly blocked -->
+    <string name="traffic_incident_lanes_all_affected">All lanes affected</string>
     <!-- When a traffic incident was reported: %1$@ is a duration like "25 min" or "2 h 5 min" -->
     <string name="traffic_incident_reported_ago">Reported %1$s ago</string>
     <!-- When a traffic incident was reported: less than a minute ago -->

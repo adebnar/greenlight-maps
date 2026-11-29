@@ -692,6 +692,9 @@
 /* Lanes of the road at a traffic incident, none fully blocked: %1$@ is the number of partly blocked lanes, %2$@ the number of lanes */
 "traffic_incident_lanes_affected" = "%1$@ of %2$@ lanes affected";
 
+/* Lanes of the road at a traffic incident: no lane is open, some are blocked or partly blocked */
+"traffic_incident_lanes_all_affected" = "All lanes affected";
+
 /* When a traffic incident was reported: %1$@ is a duration like "25 min" or "2 h 5 min" */
 "traffic_incident_reported_ago" = "Reported %1$@ ago";
 
