@@ -17,7 +17,6 @@
 #include "map/share.hpp"
 #include "map/track.hpp"
 #include "map/track_statistics.hpp"
-#include "map/traffic_incident_mark.hpp"
 #include "map/traffic_manager.hpp"
 #include "map/transit/transit_reader.hpp"
 
@@ -90,6 +89,7 @@ class Loader;
 // #define FIXED_LOCATION
 
 class RasterTileProvider;
+class TrafficIncidentMark;
 
 struct FrameworkParams
 {

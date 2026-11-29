@@ -6,6 +6,7 @@
 #include "map/raster_tile_provider.hpp"
 #include "map/relation_track.hpp"
 #include "map/track_mark.hpp"
+#include "map/traffic_incident_mark.hpp"
 #include "map/user_mark.hpp"
 
 #include "routing/route.hpp"
