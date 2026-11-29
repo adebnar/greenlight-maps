@@ -102,9 +102,11 @@ then the drive reports what it saw (`G4` or `G5`), which clears it.
 - No more than 32 reports wait at a time; more are dropped.
 - The request has a 10-second timeout. On Android it applies to each phase (connecting, sending,
   reading the answer), so a request can last up to about 30 seconds. The answer is ignored and the
-  app never sends a report again. On Android the request is also never resent by OkHttp on its own
-  (`retryOnConnectionFailure` is off for it) and nothing about it is logged: not its URL, its size
-  nor its answer (`HttpClient::SetNoRetryNoLog`). The Qt client (desktop) ignores that option: it
+  app never sends a report again. On Android OkHttp does not resend the request after a failed
+  connection either (`retryOnConnectionFailure` is off for it); it still does when the server asks
+  for it, with a 503 and `Retry-After: 0` or with a 421 on a shared HTTP/2 connection. Nothing about
+  the request is logged: not its URL, its size nor its answer (`HttpClient::SetNoRetryNoLog`). The
+  Qt client (desktop) ignores that option: it
   resends once a request an HTTP/2 server refused before any byte came back, and logs the URL at
   debug level when the network fails.
 - A server must still accept that a report arrives twice (the Qt client may resend one, and nothing
@@ -116,8 +118,8 @@ then the drive reports what it saw (`G4` or `G5`), which clears it.
 
 No position, coordinates or GPS track, no speed in km/h, no route, origin or destination, no
 account, device or install identifier, no cookie, no app version. Nothing from the first and the last
-kilometre of a trip, nor from the kilometre before and after an intermediate point. Each report stands alone: nothing in it links it to the other reports of the
-same drive.
+kilometre of a trip, nor from the kilometre before and after an intermediate point. Each report
+stands alone: nothing in it links it to the other reports of the same drive.
 
 ## What a report server can still see
 

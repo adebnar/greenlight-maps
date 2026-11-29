@@ -150,8 +150,8 @@ public final class HttpClient
         .writeTimeout(p.timeoutMillisec, TimeUnit.MILLISECONDS)
         .followRedirects(p.followRedirects)
         .followSslRedirects(p.followRedirects)
-        // By default OkHttp silently resends a request on a dead pooled connection, a 408 or a 503: a report
-        // could arrive twice.
+        // By default OkHttp silently resends a request on a dead pooled connection or a 408: a report could
+        // arrive twice. (It still resends on a 503 with Retry-After: 0 and on a 421, which the server asks for.)
         .retryOnConnectionFailure(!p.noRetryNoLog)
         .build();
   }
