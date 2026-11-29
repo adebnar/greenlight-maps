@@ -287,17 +287,13 @@ UNIT_TEST(Incidents_BadFieldsThrow)
 UNIT_TEST(Incidents_NumbersOutOfRangeThrow)
 {
   auto const point = [](uint64_t lat, uint64_t lon, uint64_t reported)
-  {
-    return Raw().Byte(1).Var(0).Var(1).Byte(0).Byte(0).Var(lat).Var(lon).Var(reported).Byte(0).Strings().Deflated();
-  };
+  { return Raw().Byte(1).Var(0).Var(1).Byte(0).Byte(0).Var(lat).Var(lon).Var(reported).Byte(0).Strings().Deflated(); };
   DeserializeIncidents(point(180 * 100000, 360 * 100000, UINT64_MAX));
   TEST(Throws(point(180 * 100000 + 1, 0, 0)), ("latitude"));
   TEST(Throws(point(0, 360 * 100000 + 1, 0)), ("longitude"));
 
   auto const segment = [](uint64_t fid, uint64_t idx)
-  {
-    return Raw().Byte(1).Var(0).Var(1).Byte(0).Byte(1).Var(0).Var(0).Var(fid).Var(idx).Var(0).Byte(0).Strings();
-  };
+  { return Raw().Byte(1).Var(0).Var(1).Byte(0).Byte(1).Var(0).Var(0).Var(fid).Var(idx).Var(0).Byte(0).Strings(); };
   DeserializeIncidents(segment(UINT32_MAX, (1 << 15) - 1).Deflated());
   TEST(Throws(segment(uint64_t{1} << 32, 0).Deflated()), ("feature id"));
   TEST(Throws(segment(0, 1 << 15).Deflated()), ("segment index"));
@@ -318,12 +314,24 @@ UNIT_TEST(Incidents_ControlCharactersAreRemoved)
   { return DeserializeIncidents(Raw().Byte(1).Var(0).Var(1).Point().Strings(s).Deflated()).m_items[0].m_detail; };
   TEST_EQUAL(detail("I-94 WB"), "I-94 WB", ());
   TEST_EQUAL(detail("a\tb\nc"), "a b c", ());
-  TEST_EQUAL(detail(std::string("a\0b\x07" "c\x7f", 6)), "abc", ());
+  TEST_EQUAL(detail(std::string("a\0b\x07"
+                                "c\x7f",
+                                6)),
+             "abc", ());
   // C1 controls, a right-to-left override and a zero width space.
-  TEST_EQUAL(detail("a\xc2\x85" "b\xe2\x80\xae" "c\xe2\x80\x8b" "d"), "abcd", ());
+  TEST_EQUAL(detail("a\xc2\x85"
+                    "b\xe2\x80\xae"
+                    "c\xe2\x80\x8b"
+                    "d"),
+             "abcd", ());
   // An Arabic letter mark is removed; a line or paragraph separator leaves a space, as on the server.
-  TEST_EQUAL(detail("a\xd8\x9c" "b"), "ab", ());
-  TEST_EQUAL(detail("a\xe2\x80\xa8" "b\xe2\x80\xa9" "c"), "a b c", ());
+  TEST_EQUAL(detail("a\xd8\x9c"
+                    "b"),
+             "ab", ());
+  TEST_EQUAL(detail("a\xe2\x80\xa8"
+                    "b\xe2\x80\xa9"
+                    "c"),
+             "a b c", ());
   TEST_EQUAL(detail("\n Dale St \r"), "Dale St", ());
   TEST_EQUAL(detail("é ☃ 😀"), "é ☃ 😀", ());
 }

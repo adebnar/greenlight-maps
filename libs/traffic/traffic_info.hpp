@@ -249,8 +249,8 @@ std::vector<uint8_t> InflateRegionFile(std::vector<uint8_t> const & data, size_t
 
 // Requests the file with |extension| of |mwmId| from GetBaseUrl(), with |etag| for "not modified".
 // *NOTE* This function must not be called on the UI thread.
-RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_view extension,
-                                     std::string const & etag, int64_t currentDataVersion);
+RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_view extension, std::string const & etag,
+                                     int64_t currentDataVersion);
 
 class TrafficObserver
 {
