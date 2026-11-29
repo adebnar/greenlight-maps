@@ -104,14 +104,21 @@ def sample_reader(source: str) -> Callable[[], Optional[publisher.Sample]]:
 
 
 # The incidents are read after the speeds, in the same cycle: a server that answers slowly, or a byte at a time, must
-# not hold back the traffic files. The deadline is checked between blocks, and no block waits longer than the socket
-# timeout: the read takes at most about the sum of the two.
+# not hold back the traffic files. The deadline is checked between reads of the socket, each of which waits at most
+# the time left (and never more than the socket timeout): past the connection, the read ends at the deadline.
 INCIDENTS_DEADLINE_S = 5.0
 INCIDENTS_SOCKET_TIMEOUT_S = 2.0
 # The feed is a few kilobytes (833 bytes on 2026-11-29, 8 incidents).
 INCIDENTS_MAX_BYTES = 1 << 20
 INCIDENTS_MAX_INFLATED = 4 << 20
 _BLOCK = 1 << 14
+
+
+def _set_timeout(response, timeout_s: float) -> None:
+    """The timeout of the socket under an http.client.HTTPResponse, which urllib does not offer to change."""
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    if sock is not None:
+        sock.settimeout(timeout_s)
 
 
 def _read_incidents(source: str, deadline_s: float, clock: Callable[[], float], opener) -> bytes:
@@ -125,10 +132,15 @@ def _read_incidents(source: str, deadline_s: float, clock: Callable[[], float], 
         size = 0
         try:
             with opener(request, timeout=min(INCIDENTS_SOCKET_TIMEOUT_S, deadline_s)) as response:
+                # read1(): what one read of the socket gives. read(n) waits for all n bytes, and a server that
+                # sends a byte at a time below the socket timeout would never let it look at the clock.
+                read = getattr(response, "read1", response.read)
                 while True:
-                    if clock() - started > deadline_s:
+                    left = deadline_s - (clock() - started)
+                    if left <= 0:
                         raise TimeoutError(f"The incidents took more than {deadline_s} s")
-                    block = response.read(_BLOCK)
+                    _set_timeout(response, min(INCIDENTS_SOCKET_TIMEOUT_S, left))
+                    block = read(_BLOCK)
                     if not block:
                         break
                     size += len(block)

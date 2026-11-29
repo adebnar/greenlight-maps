@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -162,6 +163,49 @@ class SlowResponse(FakeResponse):
 
 
 class IncidentsReaderTest(unittest.TestCase):
+    def dripping_server(self, interval_s):
+        """A real server on this machine: headers with a large Content-Length, then a byte every |interval_s|, or
+        nothing at all with None. Returns its URL."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        stop = threading.Event()
+
+        def serve():
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n"
+                                   b"Content-Length: 100000\r\n\r\n")
+                while not stop.wait(interval_s if interval_s is not None else 0.05):
+                    if interval_s is not None:
+                        try:
+                            connection.sendall(b"<")
+                        except OSError:
+                            return
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        # In the reverse order: stopped, closed, joined.
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(listener.close)
+        self.addCleanup(stop.set)
+        return f"http://127.0.0.1:{listener.getsockname()[1]}/incident.xml"
+
+    def test_a_dripping_server_meets_the_deadline_on_a_real_socket(self):
+        # A byte every 0.2 s keeps every socket read below its timeout: only the deadline stops it.
+        for interval_s in (0.2, None):
+            with self.subTest(interval_s=interval_s):
+                read = main.incidents_reader(self.dripping_server(interval_s), deadline_s=1.0)
+                started = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    read()
+                elapsed = time.monotonic() - started
+                # The deadline, and less than one socket timeout after it: the timeout is what is left.
+                self.assertGreater(elapsed, 0.9)
+                self.assertLess(elapsed, 1.0 + 0.5)
+
     def test_a_slow_server_meets_a_deadline(self):
         clock = [1000.0]
         response = SlowResponse(clock)
