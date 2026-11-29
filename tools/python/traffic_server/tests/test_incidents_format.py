@@ -201,6 +201,15 @@ class IncidentsFormatTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             inf.decode(zlib.compress(bytes(data)))
 
+    def test_clean_removes_what_the_phone_hides(self):
+        # IsHidden() of libs/traffic/incidents.cpp, among them U+180E, U+2066-U+2069, U+FFF9-U+FFFB, U+E0001 and
+        # the tags U+E0020-U+E007F: the server leaves none of them for the phone to strip.
+        hidden = [c for c in range(0x110000)
+                  if c < 0x20 or 0x7F <= c < 0xA0 or c in (0xAD, 0x061C, 0x180E, 0xFEFF, 0xE0001)
+                  or 0x200B <= c <= 0x200F or 0x202A <= c <= 0x202E or 0x2060 <= c <= 0x206F
+                  or 0xFFF9 <= c <= 0xFFFB or 0xE0020 <= c <= 0xE007F]
+        self.assertEqual([hex(c) for c in hidden if inf.clean(f"a{chr(c)}b") not in ("ab", "a b")], [])
+
     def test_clean(self):
         self.assertEqual(inf.clean("  a \t\n b\x00\x07c ​‮ d  "), "a bc d")
         self.assertEqual(inf.clean("I-94 WB"), "I-94 WB")
