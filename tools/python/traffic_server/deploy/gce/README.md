@@ -49,6 +49,11 @@ source list is written by `startup.sh`, not downloaded.
   which Caddy writes (it trusts no incoming one). Another proxy or a CDN in front would make that
   entry its own address, and all phones one sender again.
 - The server listens on `127.0.0.1` only.
+- The VM is IPv4-only on purpose (subnet and NIC `IPV4_ONLY`, no AAAA record for the `sslip.io`
+  name, and `startup.sh` refuses a non-IPv4 address). The server counts an IPv6 /64 as one sender
+  (`report_server.sender_address`), so IPv6 could be switched on; until it is, phones on IPv6-only
+  mobile networks arrive through their carrier's NAT64, many behind one IPv4 address, and share one
+  sender. Check that the /64 rule is still in the code before adding an AAAA record or an IPv6 NIC.
 - Caddy protects against slow clients: `read_header 5s`, `read_body 10s`, `write 10s`, `idle 30s`,
   and a body of at most 1 KB for `/report` (the server takes 512 bytes). HTTP/3 is off (the firewall
   opens TCP only).

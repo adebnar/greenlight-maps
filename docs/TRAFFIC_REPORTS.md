@@ -170,12 +170,16 @@ region while 1,000 regions are known (`MAX_INDEX_ENTRIES`).
 
 ### Who sent it
 
-The sender is the IP address the request came from. Behind a proxy on the same machine, and only
-with `--trust-forwarded` and a request from the loopback address, it is the last entry of
-`X-Forwarded-For`, the one that proxy appended (`report_server.sender_address`).
+The sender is the address the request came from: an IPv4 address, or the /64 network of an IPv6
+address, since a home or a phone has a whole /64 (or more) to itself: all addresses of one IPv6 /64
+are one sender. An IPv6 address that stands for an IPv4 address (`::ffff:1.2.3.4`) is that IPv4
+address, and two spellings of one address are one sender. Behind a proxy on the same machine, and
+only with `--trust-forwarded` and a request from the loopback address, the address is the last
+entry of `X-Forwarded-For`, the one that proxy appended; an entry that is not an address counts as
+the proxy's own (`report_server.sender_address`).
 
 The address is used for one thing: `Aggregator.add` makes a sender of it, the first 16 bytes of
-SHA-256 of a salt and the address. The salt is 16 random bytes (`os.urandom`), held in memory only,
+SHA-256 of a salt and the address in that form (`2001:db8:1:2::/64`, `203.0.113.7`). The salt is 16 random bytes (`os.urandom`), held in memory only,
 and replaced at the first report or state after 09:00 UTC every day; then all evidence and all rate
 counters are dropped too, so that nobody counts twice across the change. The address itself is not
 stored anywhere; it exists while the request is handled. The hash is in memory only: with the

@@ -103,14 +103,30 @@ def _is_loopback(address: str) -> bool:
     return ip == _LOOPBACK_V6
 
 
+def _canonical(address: str) -> Optional[str]:
+    """The text a sender is hashed by: an IPv4 address whole, also one mapped into IPv6; an IPv6 address as its /64,
+    without a zone, because a home or a phone has a /64 or more of its own. None if it is not an address."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.IPv6Network((ip, 64), strict=False))
+    return str(ip)
+
+
 def sender_address(peer: str, forwarded: List[str], trust_forwarded: bool) -> str:
     """Whom a report is from: the peer, or with |trust_forwarded| and a loopback peer (the proxy on this machine)
-    the last entry of the last X-Forwarded-For header, the one that proxy appended."""
+    the last entry of the last X-Forwarded-For header, the one that proxy appended; in the form of _canonical. An
+    entry that is not an address counts as the peer."""
     if trust_forwarded and forwarded and _is_loopback(peer):
-        last = forwarded[-1].split(",")[-1].strip()
-        if last:
-            return last
-    return peer
+        chosen = _canonical(forwarded[-1].split(",")[-1].strip())
+        if chosen is not None:
+            return chosen
+    canonical = _canonical(peer)
+    return canonical if canonical is not None else peer
 
 
 class ReportServer(http.server.ThreadingHTTPServer):

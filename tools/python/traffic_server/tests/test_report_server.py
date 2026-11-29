@@ -217,6 +217,17 @@ class TrustedTest(ServerTest):
             self.assertEqual(self.request("POST", "/report", REPORT, headers)[0], 204)
         self.assertEqual(self.jams(), {f"{V}/{R}": [[FID, 4, 6, 0, 1]]})
 
+    def test_one_ipv6_64_is_one_sender(self):
+        for sender in ["2001:db8:1:2::1", "2001:db8:1:2:aaaa::7", "2001:db8:1:2:ffff:ffff:ffff:ffff"]:
+            self.assertEqual(self.request("POST", "/report", REPORT, {"X-Forwarded-For": sender})[0], 204)
+        self.assertEqual(self.jams(), {})
+
+    def test_spellings_of_one_address_are_one_sender(self):
+        for sender in ["2001:db8::42", "2001:0db8:0000:0000:0000:0000:0000:0042", "198.51.100.23",
+                       "::ffff:198.51.100.23"]:
+            self.assertEqual(self.request("POST", "/report", REPORT, {"X-Forwarded-For": sender})[0], 204)
+        self.assertEqual(self.jams(), {})
+
     def test_without_header_the_peer(self):
         for _ in range(3):
             self.request("POST", "/report", REPORT)
@@ -229,7 +240,7 @@ class SenderAddressTest(unittest.TestCase):
         f = report_server.sender_address
         self.assertEqual(f("127.0.0.1", ["1.1.1.1, 203.0.113.7 "], True), "203.0.113.7")
         self.assertEqual(f("127.8.9.1", ["9.9.9.9", "1.1.1.1,203.0.113.7"], True), "203.0.113.7")
-        self.assertEqual(f("::1", ["2001:db8::42"], True), "2001:db8::42")
+        self.assertEqual(f("::1", ["2001:db8::42"], True), "2001:db8::/64")
         self.assertEqual(f("127.0.0.1", [], True), "127.0.0.1")
         self.assertEqual(f("127.0.0.1", [""], True), "127.0.0.1")
         self.assertEqual(f("127.0.0.1", ["1.1.1.1, "], True), "127.0.0.1")
@@ -237,10 +248,32 @@ class SenderAddressTest(unittest.TestCase):
     def test_ignored(self):
         f = report_server.sender_address
         self.assertEqual(f("198.51.100.1", ["203.0.113.7"], True), "198.51.100.1")
-        self.assertEqual(f("::ffff:127.0.0.1", ["203.0.113.7"], True), "::ffff:127.0.0.1")
+        self.assertEqual(f("::ffff:127.0.0.1", ["203.0.113.7"], True), "127.0.0.1")
         self.assertEqual(f("10.0.0.1", ["203.0.113.7"], True), "10.0.0.1")
         self.assertEqual(f("127.0.0.1", ["203.0.113.7"], False), "127.0.0.1")
         self.assertEqual(f("not an address", ["203.0.113.7"], True), "not an address")
+
+    def test_canonical(self):
+        f = report_server.sender_address
+        for entry, expected in [
+            ("203.0.113.7", "203.0.113.7"),
+            ("::ffff:1.2.3.4", "1.2.3.4"),
+            ("::FFFF:0102:0304", "1.2.3.4"),
+            ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+            ("2001:DB8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"),
+            ("2001:0db8:0001:0002:0000:0000:0000:0001", "2001:db8:1:2::/64"),
+            ("fe80::1%eth0", "fe80::/64"),
+        ]:
+            with self.subTest(entry=entry):
+                self.assertEqual(f("127.0.0.1", [entry], True), expected)
+
+    def test_garbage_falls_back_to_the_peer(self):
+        f = report_server.sender_address
+        for entry in ["unknown", "203.0.113.7:443", "[2001:db8::1]", "1.2.3", "2001:db8::1/64", "%eth0"]:
+            with self.subTest(entry=entry):
+                self.assertEqual(f("127.0.0.1", [entry], True), "127.0.0.1")
+        self.assertEqual(f("::1", ["garbage"], True), "::/64")
+        self.assertEqual(f("2001:db8:1:2::9", ["203.0.113.7"], True), "2001:db8:1:2::/64")
 
 
 class TimeoutTest(unittest.TestCase):
