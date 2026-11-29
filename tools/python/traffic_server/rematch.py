@@ -9,12 +9,17 @@ The roads of a map file are exported once (by traffic_tool, from a downloaded ma
 the work directory; the map file is not kept.
 """
 
+import http.client
 import json
 import os
+import shlex
+import subprocess
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from traffic_server import cloud, incident_roads, matcher, mndot, publisher, roads_index
+from traffic_server import cloud, incident_roads, matcher, mndot, publisher, roads_index, sources
 from traffic_server.storage import Store
 
 UPLOADED = "uploaded"
@@ -35,6 +40,12 @@ ROADS_SUFFIX = ".roads2.tsv"
 _MAX_ERROR_TEXT = 200
 # Classes every road export must have, not as links.
 CHECKED_CLASSES = ("motorway", "trunk")
+# Map files are tens to hundreds of megabytes.
+MAX_MAP_DOWNLOAD = 4 << 30
+MAP_TIMEOUT_S = 60
+TOOL_TIMEOUT_S = 900
+TOKEN_COMMAND_TIMEOUT_S = 60
+_MAX_TOOL_TEXT = 300
 
 RoadsOf = Callable[[int, str], List[matcher.Road]]
 
@@ -92,7 +103,8 @@ def served_regions(store: Store) -> List[str]:
     return sorted(region for version, region in names if version == newest)
 
 
-def _reference(store: Store, names: List[Tuple[int, str]], version: int, region: str) -> Tuple[Optional[bytes], Optional[int]]:
+def _reference(store: Store, names: List[Tuple[int, str]], version: int,
+               region: str) -> Tuple[Optional[bytes], Optional[int]]:
     """(the match file of this version, stations with roads of the matching to compare with).
 
     The matching to compare with is that of this version, or of the newest version before it.
@@ -222,3 +234,55 @@ def roads_source(
             return matcher.load_roads(f)
 
     return roads_of
+
+
+def download(url: str, path: str, max_size: int = MAX_MAP_DOWNLOAD) -> None:
+    """Writes the whole of |url| to |path|. Raises OSError, or ValueError if it is larger than |max_size|."""
+    request = urllib.request.Request(url, headers={"User-Agent": sources.USER_AGENT})
+    size = 0
+    try:
+        with urllib.request.urlopen(request, timeout=MAP_TIMEOUT_S) as response, open(path, "wb") as f:
+            while True:
+                block = response.read(1 << 20)
+                if not block:
+                    break
+                size += len(block)
+                if size > max_size:
+                    raise ValueError(f"{url} is larger than {max_size} bytes")
+                f.write(block)
+    except http.client.HTTPException as e:
+        raise OSError(f"{url}: {type(e).__name__}: {e}") from e
+    except urllib.error.HTTPError as e:
+        raise OSError(f"{url}: HTTP {e.code} {e.reason}") from e
+
+
+def roads_exporter(traffic_tool: str, resources: str) -> Callable[[str, str], None]:
+    """traffic_tool --dump_roads, as a function of the map file and the output path."""
+
+    def export(mwm: str, out: str) -> None:
+        argv = [traffic_tool, "--mwm", mwm, "--resources_path", resources, "--dump_roads", out]
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=TOOL_TIMEOUT_S)
+        except subprocess.SubprocessError as e:
+            raise OSError(f"{traffic_tool}: {type(e).__name__}") from None
+        if done.returncode != 0:
+            said = " ".join(done.stderr.split())[-_MAX_TOOL_TEXT:]
+            raise OSError(f"{traffic_tool}: exit code {done.returncode}: {said}")
+
+    return export
+
+
+def token_command(command: str) -> Callable[[], str]:
+    """An access token is what |command| prints. Its output is in no message: it may be the token."""
+    argv = shlex.split(command)
+
+    def token() -> str:
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=TOKEN_COMMAND_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise OSError(f"Token command: {type(e).__name__}") from None
+        if done.returncode != 0:
+            raise OSError(f"Token command: exit code {done.returncode}")
+        return done.stdout.strip()
+
+    return token

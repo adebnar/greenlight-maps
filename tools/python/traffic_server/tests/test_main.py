@@ -17,7 +17,7 @@ import urllib.request
 from unittest import mock
 
 from traffic_server import __main__ as main
-from traffic_server import incident_roads, matcher, mndot, publisher, roads_index, storage
+from traffic_server import incident_roads, matcher, mndot, publisher, rematch, roads_index, sources, storage
 from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
 
@@ -53,18 +53,18 @@ class FakeResponse:
 
 def urlopen(result):
     """Stands for urllib.request.urlopen: no test touches the network."""
-    return mock.patch.object(main.urllib.request, "urlopen", side_effect=result if isinstance(result, Exception) else [result])
+    return mock.patch.object(urllib.request, "urlopen", side_effect=result if isinstance(result, Exception) else [result])
 
 
 class ReadTest(unittest.TestCase):
     def test_download(self):
         with urlopen(FakeResponse(gzip.compress(b"<x/>"), etag='"1"')) as opened:
-            self.assertEqual(main._read(URL, '"0"'), (b"<x/>", '"1"'))
+            self.assertEqual(sources.read(URL, '"0"'), (b"<x/>", '"1"'))
         self.assertEqual(opened.call_args[0][0].get_header("If-none-match"), '"0"')
 
     def test_not_modified(self):
         with urlopen(urllib.error.HTTPError(URL, 304, "Not Modified", {}, None)):
-            self.assertEqual(main._read(URL, '"0"'), (None, '"0"'))
+            self.assertEqual(sources.read(URL, '"0"'), (None, '"0"'))
 
     def test_broken_connection_is_an_oserror(self):
         # None of these is an OSError in http.client, and each of them is an everyday failure of a feed.
@@ -76,20 +76,20 @@ class ReadTest(unittest.TestCase):
         ):
             with self.subTest(error=type(error).__name__):
                 with urlopen(FakeResponse(error=error)), self.assertRaises(OSError):
-                    main._read(URL)
+                    sources.read(URL)
                 with urlopen(error), self.assertRaises(OSError):
-                    main._read(URL)
+                    sources.read(URL)
 
     def test_truncated_gzip_is_a_valueerror(self):
         packed = gzip.compress(b"<traffic_sample>" + os.urandom(4096))
         with urlopen(FakeResponse(packed[: len(packed) // 2])), self.assertRaises(ValueError):
-            main._read(URL)
+            sources.read(URL)
 
     def test_corrupt_gzip_is_a_valueerror(self):
         packed = bytearray(gzip.compress(b"<traffic_sample>" * 500))
         packed[10:20] = b"\xff" * 10
         with urlopen(FakeResponse(bytes(packed))), self.assertRaises((ValueError, OSError)):
-            main._read(URL)
+            sources.read(URL)
 
     def test_truncated_gzip_file(self):
         with tempfile.TemporaryDirectory() as d:
@@ -97,24 +97,24 @@ class ReadTest(unittest.TestCase):
             with open(path, "wb") as f:
                 f.write(gzip.compress(os.urandom(4096))[:1000])
             with self.assertRaises(ValueError):
-                main._read(path)
+                sources.read(path)
 
     def test_too_large(self):
         # The feed is a few hundred kilobytes.
-        self.assertEqual(main.MAX_DOWNLOAD, 8 << 20)
-        with mock.patch.object(main, "MAX_DOWNLOAD", 100):
+        self.assertEqual(sources.MAX_DOWNLOAD, 8 << 20)
+        with mock.patch.object(sources, "MAX_DOWNLOAD", 100):
             with urlopen(FakeResponse(b"x" * 101)), self.assertRaises(ValueError):
-                main._read(URL)
+                sources.read(URL)
             with urlopen(FakeResponse(gzip.compress(b"x" * 101))), self.assertRaises(ValueError):
-                main._read(URL)
+                sources.read(URL)
 
 
 class SampleReaderTest(unittest.TestCase):
     def test_etag_is_adopted_only_after_the_body_parsed(self):
         good = samples_xml(1795806270, {"S1": 59})
         answers = [(b"<html>Bad gateway</html>", '"bad"'), (good, '"good"'), (None, '"good"')]
-        with mock.patch.object(main, "_read", side_effect=answers) as read:
-            reader = main.sample_reader(URL)
+        with mock.patch.object(sources, "read", side_effect=answers) as read:
+            reader = sources.sample_reader(URL)
             with self.assertRaises(ValueError):
                 reader()
             self.assertEqual(reader(), (1795806270, {"S1": 59.0}))
@@ -197,7 +197,7 @@ class IncidentsReaderTest(unittest.TestCase):
         # A byte every 0.2 s keeps every socket read below its timeout: only the deadline stops it.
         for interval_s in (0.2, None):
             with self.subTest(interval_s=interval_s):
-                read = main.incidents_reader(self.dripping_server(interval_s), deadline_s=1.0)
+                read = sources.incidents_reader(self.dripping_server(interval_s), deadline_s=1.0)
                 started = time.monotonic()
                 with self.assertRaises(TimeoutError):
                     read()
@@ -215,12 +215,12 @@ class IncidentsReaderTest(unittest.TestCase):
             opened.append(timeout)
             return response
 
-        read = main.incidents_reader(URL, clock=lambda: clock[0], opener=opener)
+        read = sources.incidents_reader(URL, clock=lambda: clock[0], opener=opener)
         with self.assertRaises(TimeoutError):
             read()
-        self.assertLessEqual(opened[0], main.INCIDENTS_SOCKET_TIMEOUT_S)
-        self.assertLessEqual(main.INCIDENTS_DEADLINE_S + main.INCIDENTS_SOCKET_TIMEOUT_S, 7)
-        self.assertLessEqual(response.reads, main.INCIDENTS_DEADLINE_S + 1)
+        self.assertLessEqual(opened[0], sources.INCIDENTS_SOCKET_TIMEOUT_S)
+        self.assertLessEqual(sources.INCIDENTS_DEADLINE_S + sources.INCIDENTS_SOCKET_TIMEOUT_S, 7)
+        self.assertLessEqual(response.reads, sources.INCIDENTS_DEADLINE_S + 1)
         # As the publishers see it.
         from traffic_server import incidents
         with self.assertLogs("traffic_server", "WARNING"):
@@ -228,22 +228,22 @@ class IncidentsReaderTest(unittest.TestCase):
         self.assertEqual(got.error, "TimeoutError")
 
     def test_a_large_feed_is_refused(self):
-        for body in (gzip.compress(b" " * (main.INCIDENTS_MAX_INFLATED + 1)), b"x" * (main.INCIDENTS_MAX_BYTES + 1)):
-            read = main.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(body))
+        for body in (gzip.compress(b" " * (sources.INCIDENTS_MAX_INFLATED + 1)), b"x" * (sources.INCIDENTS_MAX_BYTES + 1)):
+            read = sources.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(body))
             with self.assertRaises(ValueError):
                 read()
 
     def test_a_feed_in_pieces(self):
         body = gzip.compress(incidents_xml(1795806010))
-        made, found = main.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(body))()
+        made, found = sources.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(body))()
         self.assertEqual((made, [i.name for i in found]), (1795806010, ["L1"]))
 
     def test_reads_the_feed(self):
         path = os.path.join(os.path.dirname(__file__), "data", "incident.xml")
-        made, found = main.incidents_reader(path)()
+        made, found = sources.incidents_reader(path)()
         self.assertEqual((made, len(found)), (mndot.parse_timestamp("Sun Nov 29 13:36:07 CST 2026"), 8))
         with self.assertRaises(ValueError):
-            main.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(b"<html/>"))()
+            sources.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(b"<html/>"))()
 
 
 class PublishCommandTest(unittest.TestCase):
@@ -532,7 +532,7 @@ class MatchCommandTest(unittest.TestCase):
                 f.write("10\t1\tmotorway\t0\tI 94\t44.9518,-93.1;44.9518,-93.12\n")
             out = os.path.join(tmp, "match", "261110", "R.match.json")
             args = argparse.Namespace(config="config.xml", roads=roads, out=out)
-            with mock.patch.object(main, "_read", return_value=(b"<tms_config/>", None)), mock.patch("sys.stdout"):
+            with mock.patch.object(sources, "read", return_value=(b"<tms_config/>", None)), mock.patch("sys.stdout"):
                 self.assertEqual(main.cmd_match(args), 0)
             with open(os.path.join(tmp, "match", "261110", "R" + incident_roads.SUFFIX), "rb") as f:
                 self.assertEqual(incident_roads.parse(f.read()).fids, [10])
@@ -581,7 +581,7 @@ class RematchCommandTest(unittest.TestCase):
         self.urls = []
         with (
             mock.patch.object(main.storage, "GcsStore", side_effect=lambda client, bucket: self.store),
-            mock.patch.object(main.urllib.request, "urlopen", side_effect=opened),
+            mock.patch.object(urllib.request, "urlopen", side_effect=opened),
             mock.patch("sys.stdout", new_callable=io.StringIO) as out,
             mock.patch("sys.stderr", new_callable=io.StringIO) as err,
         ):
@@ -657,21 +657,21 @@ class RematchCommandTest(unittest.TestCase):
         self.assertNotIn("match/261201/R.match.json", self.store.objects)
 
     def test_token_command(self):
-        self.assertEqual(main.token_command("echo abc")(), "abc")
+        self.assertEqual(rematch.token_command("echo abc")(), "abc")
         with self.assertRaises(OSError) as raised:
-            main.token_command("sh -c 'echo secret; exit 3'")()
+            rematch.token_command("sh -c 'echo secret; exit 3'")()
         self.assertNotIn("secret", str(raised.exception))
 
     def test_download_is_whole_or_an_error(self):
         path = os.path.join(self.dir, "x.mwm")
         with urlopen(StreamResponse(b"abc")):
-            main.download("https://maps.invalid/x.mwm", path)
+            rematch.download("https://maps.invalid/x.mwm", path)
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"abc")
         with urlopen(StreamResponse(error=http.client.IncompleteRead(b"half"))), self.assertRaises(OSError):
-            main.download("https://maps.invalid/x.mwm", path)
+            rematch.download("https://maps.invalid/x.mwm", path)
         with urlopen(StreamResponse(b"abc")), self.assertRaises(ValueError):
-            main.download("https://maps.invalid/x.mwm", path, max_size=2)
+            rematch.download("https://maps.invalid/x.mwm", path, max_size=2)
 
 
 if __name__ == "__main__":

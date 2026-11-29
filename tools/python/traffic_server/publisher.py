@@ -1,7 +1,7 @@
 """The publisher of a directory: writes the traffic files the app downloads, cycle after cycle, for a web server.
 
 The runs of a file are those of runs.traffic_file(); this module reads its inputs from files and URLs (crowd_reader,
-local_incident_roads, the feed readers) and writes <out>/<map version>/<Region>.traffic and .incidents.
+local_incident_roads, the readers of sources.py) and writes <out>/<map version>/<Region>.traffic and .incidents.
 """
 
 import logging
