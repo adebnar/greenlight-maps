@@ -203,8 +203,12 @@ class _BoundedReader(io.RawIOBase):
             raise TimeoutError("the request took too long")
         if self._left <= 0:
             raise http.client.HTTPException("the request is too large")
+        timeout = self._sock.gettimeout()
         self._sock.settimeout(remaining)
-        n = self._sock.recv_into(buffer, min(len(buffer), self._left))
+        try:
+            n = self._sock.recv_into(buffer, min(len(buffer), self._left))
+        finally:
+            self._sock.settimeout(timeout)  # the answer is written with the handler's own timeout
         self._left -= n
         return n
 
@@ -261,6 +265,8 @@ def make_server(host: str, port: int, aggregator: crowd.Aggregator, clock: Calla
         timeout = timeout_s
 
         def setup(self) -> None:
+            # The stdlib has no hook for its reads but setup(), where StreamRequestHandler makes rfile: replaced here
+            # by one that bounds the time and the bytes of the whole request (its own timeout is per recv only).
             super().setup()
             self.rfile.close()
             self.rfile = io.BufferedReader(_BoundedReader(self.connection, time.monotonic() + timeout_s, max_bytes),
@@ -287,7 +293,6 @@ def make_server(host: str, port: int, aggregator: crowd.Aggregator, clock: Calla
                 self._answer(code)
 
         def _answer(self, status: int, allow: Optional[str] = None) -> None:
-            self.connection.settimeout(timeout_s)  # the reads leave the time that was left of the deadline
             self.send_response(status)
             if status != 204:  # RFC 9110: no Content-Length in a 204
                 self.send_header("Content-Length", "0")

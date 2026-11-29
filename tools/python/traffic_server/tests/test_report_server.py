@@ -324,6 +324,17 @@ class LimitsTest(unittest.TestCase):
 
         self.addCleanup(stop)
 
+    def test_the_reads_leave_the_socket_timeout_as_they_found_it(self):
+        # The answer is written with the handler's timeout, not with what was left of the request's deadline.
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        a.settimeout(5)
+        reader = report_server._BoundedReader(a, time.monotonic() + 1, 100)
+        b.sendall(b"abc")
+        self.assertEqual(reader.read(10), b"abc")
+        self.assertEqual(a.gettimeout(), 5)
+
     def test_more_workers_than_caddy_opens_connections(self):
         # A worker is free only after its socket is closed, and Caddy may open its next connection as soon as it has
         # the answer: with as many workers as Caddy's connections, that one would be answered 503 under full load.
