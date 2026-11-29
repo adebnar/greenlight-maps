@@ -655,6 +655,48 @@
 
 /* "traffic" as in "road congestion" */
 "traffic_data_unavailable" = "Datele privind traficul nu sunt disponibile";
+
+/* Place page title of a crash shown on the map by the traffic layer */
+"traffic_incident_crash" = "Crash";
+
+/* Place page title of a stalled vehicle shown on the map by the traffic layer */
+"traffic_incident_stall" = "Stalled vehicle";
+
+/* Place page title of roadwork shown on the map by the traffic layer */
+"traffic_incident_roadwork" = "Roadwork";
+
+/* Place page title of a hazard on the road (debris, an animal, …) shown on the map by the traffic layer */
+"traffic_incident_hazard" = "Hazard";
+
+/* Where a traffic incident is: %1$@ is the road and direction ("I-94 WB"), %2$@ the cross street ("Dale St") */
+"traffic_incident_at" = "%1$@ at %2$@";
+
+/* Lanes of the road at a traffic incident */
+"traffic_incident_lanes_all_blocked" = "All lanes blocked";
+
+/* Lanes of the road at a traffic incident: the leftmost lane in the direction of travel */
+"traffic_incident_lane_left_blocked" = "Left lane blocked";
+
+/* Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, counted from the left in the direction of travel */
+"traffic_incident_lanes_left_blocked" = "Left %1$@ lanes blocked";
+
+/* Lanes of the road at a traffic incident: the rightmost lane in the direction of travel */
+"traffic_incident_lane_right_blocked" = "Right lane blocked";
+
+/* Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, counted from the right in the direction of travel */
+"traffic_incident_lanes_right_blocked" = "Right %1$@ lanes blocked";
+
+/* Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, %2$@ the number of lanes */
+"traffic_incident_lanes_blocked" = "%1$@ of %2$@ lanes blocked";
+
+/* Lanes of the road at a traffic incident, none fully blocked: %1$@ is the number of partly blocked lanes, %2$@ the number of lanes */
+"traffic_incident_lanes_affected" = "%1$@ of %2$@ lanes affected";
+
+/* When a traffic incident was reported: %1$@ is a duration like "25 min" or "2 h 5 min" */
+"traffic_incident_reported_ago" = "Reported %1$@ ago";
+
+/* When a traffic incident was reported: less than a minute ago */
+"traffic_incident_reported_just_now" = "Reported just now";
 "enable_logging" = "Activează jurnalizarea";
 "transliteration_title" = "Transcrie în alfabet latin";
 "placepage_remove_stop" = "Scoateți opritorul";

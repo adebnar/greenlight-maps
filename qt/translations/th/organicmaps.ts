@@ -449,6 +449,76 @@
 <source>Increase size for map labels</source>
 <translation>เพิ่มขนาดฟอนต์บนแผนที่</translation>
 </message>
+<message id="traffic_incident_crash">
+<extracomment>Place page title of a crash shown on the map by the traffic layer</extracomment>
+<source>Crash</source>
+<translation>Crash</translation>
+</message>
+<message id="traffic_incident_stall">
+<extracomment>Place page title of a stalled vehicle shown on the map by the traffic layer</extracomment>
+<source>Stalled vehicle</source>
+<translation>Stalled vehicle</translation>
+</message>
+<message id="traffic_incident_roadwork">
+<extracomment>Place page title of roadwork shown on the map by the traffic layer</extracomment>
+<source>Roadwork</source>
+<translation>Roadwork</translation>
+</message>
+<message id="traffic_incident_hazard">
+<extracomment>Place page title of a hazard on the road (debris, an animal, …) shown on the map by the traffic layer</extracomment>
+<source>Hazard</source>
+<translation>Hazard</translation>
+</message>
+<message id="traffic_incident_at">
+<extracomment>Where a traffic incident is: %1$@ is the road and direction (&quot;I-94 WB&quot;), %2$@ the cross street (&quot;Dale St&quot;)</extracomment>
+<source>%1 at %2</source>
+<translation>%1 at %2</translation>
+</message>
+<message id="traffic_incident_lanes_all_blocked">
+<extracomment>Lanes of the road at a traffic incident</extracomment>
+<source>All lanes blocked</source>
+<translation>All lanes blocked</translation>
+</message>
+<message id="traffic_incident_lane_left_blocked">
+<extracomment>Lanes of the road at a traffic incident: the leftmost lane in the direction of travel</extracomment>
+<source>Left lane blocked</source>
+<translation>Left lane blocked</translation>
+</message>
+<message id="traffic_incident_lanes_left_blocked">
+<extracomment>Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, counted from the left in the direction of travel</extracomment>
+<source>Left %1 lanes blocked</source>
+<translation>Left %1 lanes blocked</translation>
+</message>
+<message id="traffic_incident_lane_right_blocked">
+<extracomment>Lanes of the road at a traffic incident: the rightmost lane in the direction of travel</extracomment>
+<source>Right lane blocked</source>
+<translation>Right lane blocked</translation>
+</message>
+<message id="traffic_incident_lanes_right_blocked">
+<extracomment>Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, counted from the right in the direction of travel</extracomment>
+<source>Right %1 lanes blocked</source>
+<translation>Right %1 lanes blocked</translation>
+</message>
+<message id="traffic_incident_lanes_blocked">
+<extracomment>Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, %2$@ the number of lanes</extracomment>
+<source>%1 of %2 lanes blocked</source>
+<translation>%1 of %2 lanes blocked</translation>
+</message>
+<message id="traffic_incident_lanes_affected">
+<extracomment>Lanes of the road at a traffic incident, none fully blocked: %1$@ is the number of partly blocked lanes, %2$@ the number of lanes</extracomment>
+<source>%1 of %2 lanes affected</source>
+<translation>%1 of %2 lanes affected</translation>
+</message>
+<message id="traffic_incident_reported_ago">
+<extracomment>When a traffic incident was reported: %1$@ is a duration like &quot;25 min&quot; or &quot;2 h 5 min&quot;</extracomment>
+<source>Reported %1 ago</source>
+<translation>Reported %1 ago</translation>
+</message>
+<message id="traffic_incident_reported_just_now">
+<extracomment>When a traffic incident was reported: less than a minute ago</extracomment>
+<source>Reported just now</source>
+<translation>Reported just now</translation>
+</message>
 <message id="transliteration_title">
 <source>Transliterate into Latin alphabet</source>
 <translation>การทับศัพท์เป็นภาษาละติน</translation>

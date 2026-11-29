@@ -548,6 +548,34 @@
     <string name="traffic_sharing_indicator">Sharing anonymous speeds</string>
     <!-- Toast after tapping the sharing icon during navigation -->
     <string name="traffic_sharing_turned_off">Sharing turned off</string>
+    <!-- Place page title of a crash shown on the map by the traffic layer -->
+    <string name="traffic_incident_crash">Crash</string>
+    <!-- Place page title of a stalled vehicle shown on the map by the traffic layer -->
+    <string name="traffic_incident_stall">Stalled vehicle</string>
+    <!-- Place page title of roadwork shown on the map by the traffic layer -->
+    <string name="traffic_incident_roadwork">Roadwork</string>
+    <!-- Place page title of a hazard on the road (debris, an animal, …) shown on the map by the traffic layer -->
+    <string name="traffic_incident_hazard">Hazard</string>
+    <!-- Where a traffic incident is: %1$@ is the road and direction ("I-94 WB"), %2$@ the cross street ("Dale St") -->
+    <string name="traffic_incident_at">%1$s at %2$s</string>
+    <!-- Lanes of the road at a traffic incident -->
+    <string name="traffic_incident_lanes_all_blocked">All lanes blocked</string>
+    <!-- Lanes of the road at a traffic incident: the leftmost lane in the direction of travel -->
+    <string name="traffic_incident_lane_left_blocked">Left lane blocked</string>
+    <!-- Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, counted from the left in the direction of travel -->
+    <string name="traffic_incident_lanes_left_blocked">Left %1$s lanes blocked</string>
+    <!-- Lanes of the road at a traffic incident: the rightmost lane in the direction of travel -->
+    <string name="traffic_incident_lane_right_blocked">Right lane blocked</string>
+    <!-- Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, counted from the right in the direction of travel -->
+    <string name="traffic_incident_lanes_right_blocked">Right %1$s lanes blocked</string>
+    <!-- Lanes of the road at a traffic incident: %1$@ is the number of blocked lanes, %2$@ the number of lanes -->
+    <string name="traffic_incident_lanes_blocked">%1$s of %2$s lanes blocked</string>
+    <!-- Lanes of the road at a traffic incident, none fully blocked: %1$@ is the number of partly blocked lanes, %2$@ the number of lanes -->
+    <string name="traffic_incident_lanes_affected">%1$s of %2$s lanes affected</string>
+    <!-- When a traffic incident was reported: %1$@ is a duration like "25 min" or "2 h 5 min" -->
+    <string name="traffic_incident_reported_ago">Reported %1$s ago</string>
+    <!-- When a traffic incident was reported: less than a minute ago -->
+    <string name="traffic_incident_reported_just_now">Reported just now</string>
     <string name="enable_logging">Enable logging</string>
     <!-- Settings: "Send general feedback" button -->
     <string name="feedback_general">General Feedback</string>
