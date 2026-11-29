@@ -164,6 +164,9 @@ public:
 
   static TrafficInfo BuildForTesting(Coloring && coloring);
 
+  // The memory that a Coloring of |numSegments| entries takes.
+  static size_t ColoringMemorySize(size_t numSegments);
+
   // Returns true if traffic made at |timestamp| is too old at |now|, both in seconds since the epoch.
   // A zero timestamp means that the traffic is not dated, and it is never too old.
   static bool IsOutdated(uint64_t timestamp, uint64_t now);

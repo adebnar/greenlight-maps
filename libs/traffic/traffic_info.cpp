@@ -184,6 +184,20 @@ void SetBaseUrl(std::string const & url)
     settings::Set(kBaseUrlSettingsKey, url);
 }
 
+// static
+size_t TrafficInfo::ColoringMemorySize(size_t numSegments)
+{
+  // A node of a red-black tree: three links and a colour, then the value; malloc gives a multiple of 16 bytes.
+  struct Node
+  {
+    void * m_links[3];
+    int m_color;
+    Coloring::value_type m_value;
+  };
+  size_t constexpr kNodeSize = (sizeof(Node) + 15) / 16 * 16;
+  return numSegments * kNodeSize;
+}
+
 // TrafficInfo::RoadSegmentId -----------------------------------------------------------------
 TrafficInfo::RoadSegmentId::RoadSegmentId() : m_fid(0), m_idx(0), m_dir(0) {}
 

@@ -591,10 +591,13 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
     if (action == ResponseAction::Update || action == ResponseAction::Clear)
     {
       // Update cache.
-      size_t constexpr kElementSize = sizeof(traffic::TrafficInfo::RoadSegmentId) + sizeof(traffic::SpeedGroup);
       // Nothing is kept of traffic that is not used. Its timestamp is dropped with it, so that
       // "not modified" after it does not remove the traffic, and rebuild the route, again and again.
-      size_t const dataSize = action == ResponseAction::Update ? info.GetColoring().size() * kElementSize : 0;
+      // Drape and routing keep a copy of the coloring each.
+      size_t constexpr kColoringCopies = 2;
+      size_t const dataSize = action == ResponseAction::Update
+                                ? kColoringCopies * traffic::TrafficInfo::ColoringMemorySize(info.GetColoring().size())
+                                : 0;
       uint64_t const dataHash = action == ResponseAction::Update ? info.GetContentHash() : 0;
       changesTraffic = ChangesTraffic(action, it->second.m_dataSize != 0, dataHash == it->second.m_dataHash);
       it->second.m_dataHash = dataHash;

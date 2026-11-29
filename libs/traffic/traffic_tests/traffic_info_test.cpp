@@ -9,6 +9,7 @@
 #include "indexer/mwm_set.hpp"
 
 #include "base/base.hpp"
+#include "base/logging.hpp"
 
 #include "coding/bit_streams.hpp"
 #include "coding/elias_coder.hpp"
@@ -21,6 +22,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -310,6 +312,57 @@ UNIT_TEST(TrafficInfo_Values_StretchIsStoredAsOneRun)
   uint64_t timestamp = 0;
   TrafficInfo::DeserializeTrafficValues(Deflated(raw), out, timestamp);
   TEST_EQUAL(values, out, ());
+}
+
+namespace
+{
+// Counts the bytes that a container asks for.
+template <typename T>
+struct CountingAllocator
+{
+  using value_type = T;
+
+  explicit CountingAllocator(size_t & bytes) : m_bytes(&bytes) {}
+  template <typename U>
+  CountingAllocator(CountingAllocator<U> const & other) : m_bytes(other.m_bytes)
+  {}
+
+  T * allocate(size_t n)
+  {
+    *m_bytes += n * sizeof(T);
+    return std::allocator<T>().allocate(n);
+  }
+  void deallocate(T * p, size_t n) { std::allocator<T>().deallocate(p, n); }
+
+  template <typename U>
+  bool operator==(CountingAllocator<U> const & other) const
+  {
+    return m_bytes == other.m_bytes;
+  }
+
+  size_t * m_bytes;
+};
+}  // namespace
+
+// The cache of traffic counts what the coloring really takes, so that its limit means what it says.
+UNIT_TEST(TrafficInfo_ColoringMemorySize)
+{
+  using Coloring = TrafficInfo::Coloring;
+  size_t bytes = 0;
+  CountingAllocator<Coloring::value_type> allocator(bytes);
+  std::map<Coloring::key_type, Coloring::mapped_type, Coloring::key_compare, decltype(allocator)> coloring(allocator);
+  size_t constexpr kSegments = 100000;
+  for (uint32_t fid = 0; fid < kSegments; ++fid)
+    coloring.emplace(TrafficInfo::RoadSegmentId(fid, 0, 0), SpeedGroup::G3);
+
+  // An allocation of malloc takes a multiple of 16 bytes, at least.
+  size_t const asked = bytes / kSegments;
+  size_t const allocated = (asked + 15) / 16 * 16;
+  size_t const estimate = TrafficInfo::ColoringMemorySize(kSegments) / kSegments;
+  LOG(LINFO, ("Bytes per segment: asked", asked, "allocated", allocated, "estimated", estimate));
+  TEST_GREATER_OR_EQUAL(estimate, allocated, ());
+  TEST_LESS_OR_EQUAL(estimate, allocated + 16, ());
+  TEST_EQUAL(TrafficInfo::ColoringMemorySize(0), 0, ());
 }
 
 UNIT_TEST(TrafficInfo_UpdateTrafficData)
