@@ -225,6 +225,19 @@ jobjectArray CreateTransitStepInfoArray(JNIEnv * env, std::vector<TransitStepInf
   });
 }
 
+// The name of the IncidentAhead.Kind constant; spelled out here so that DebugPrint stays a debug string.
+char const * ToJavaIncidentKindName(traffic::IncidentKind kind)
+{
+  switch (kind)
+  {
+  case traffic::IncidentKind::Crash: return "Crash";
+  case traffic::IncidentKind::Stall: return "Stall";
+  case traffic::IncidentKind::Roadwork: return "Roadwork";
+  case traffic::IncidentKind::Hazard: return "Hazard";
+  }
+  UNREACHABLE();
+}
+
 // Null if there is no incident ahead. The lanes are summarized and localized as on the place page.
 jobject ToJavaIncidentAhead(JNIEnv * env, std::optional<routing::IncidentAhead> const & incident)
 {
@@ -245,7 +258,7 @@ jobject ToJavaIncidentAhead(JNIEnv * env, std::optional<routing::IncidentAhead> 
   auto const lanes = key.empty() ? std::string() : FormatLaneSummary(summary, platform::GetLocalizedString(key));
 
   TScopedLocalRef const kind(env, ToJavaEnum(env, kindClass, "Lapp/organicmaps/sdk/routing/IncidentAhead$Kind;",
-                                             DebugPrint(incident->m_kind).c_str()));
+                                             ToJavaIncidentKindName(incident->m_kind)));
   TScopedLocalRef const distance(env, ToJavaDistance(env, platform::Distance::CreateFormatted(incident->m_distanceM)));
   TScopedLocalRef const lanesRef(env, ToJavaString(env, lanes));
   return env->NewObject(klass, ctor, kind.get(), distance.get(), lanesRef.get(),
