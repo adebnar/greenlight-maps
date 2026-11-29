@@ -330,10 +330,10 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
 - **Failures**: the incidents are optional and never change the traffic files otherwise. Whatever fails
   (the feed cannot be read or parsed within 5 s, its time is more than 15 minutes old or more than two
   minutes ahead, the placing, the encoding) gives dated incidents files without incidents and no
-  closures, and the cycle goes on (`incidents.publish`, the one place that catches it). Except
-  one missed read: both publishers keep the last feed they read in memory (`incidents.HeldFeed`, in
+  closures, and the cycle goes on (`incident_files.publish`, the one place that catches it). Except
+  one missed read: both publishers keep the last feed they read in memory (`Published.feed`, in
   `Publisher` and `cloud.Memory`), and when the feed cannot be read or parsed they use that one, while
-  its own time is 300 s old at most by the cycle's clock (`incidents.HOLD_S`). So one failed read
+  its own time is 300 s old at most by the cycle's clock (`incident_files.HOLD_S`). So one failed read
   neither drops every incident for a minute nor opens a closed road and closes it again, which would
   rebuild every route through it twice. After the 300 s it fails as above; a feed that is read but is
   itself more than 15 minutes old or more than two minutes ahead fails at once, and a new instance

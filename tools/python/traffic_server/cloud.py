@@ -20,7 +20,7 @@ import logging
 import math
 from typing import Callable, Dict, List, Optional, Tuple
 
-from traffic_server import crowd, incident_roads, incidents, matcher, runs
+from traffic_server import crowd, incident_files, incident_roads, matcher, runs
 from traffic_server.storage import Store
 
 STATE_NAME = "state/samples.json"
@@ -53,8 +53,8 @@ class Memory:
         self.state_lost = False
         # The roads incidents are placed on, read from the private store the first time they are needed.
         self.incident_roads: Optional[incident_roads.Cache] = None
-        # The last incidents feed that was read, for a read that fails.
-        self.incidents_feed = incidents.HeldFeed()
+        # The last incidents feed that was read, for a read that fails (incident_files.Published.feed).
+        self.incidents_feed: Optional[incident_files.FeedRead] = None
 
 
 _MEMORY = Memory()
@@ -208,7 +208,7 @@ def _write_files(
     errors: List[str],
     now: float,
     crowd_jams: Optional[runs.CrowdRuns] = None,
-    incident_files: Optional[incidents.Files] = None,
+    incident_files: Optional[incident_files.Files] = None,
 ) -> Tuple[Dict[str, str], int, int, int, Optional[str]]:
     """Writes the files of runs.traffic_file() that are not what |hashes| says, with |crowd_jams| and the closures
     and incidents files of |incident_files|. Returns the hashes of what the store has now, the numbers of traffic
@@ -268,14 +268,14 @@ def run_once(
     window_s: int = 90,
     max_age_s: int = 300,
     memory: Optional[Memory] = None,
-    read_incidents: Optional[incidents.Feed] = None,
+    read_incidents: Optional[incident_files.Feed] = None,
 ) -> dict:
     """One cycle of the publisher: reads the feed, writes the traffic files that changed, saves the state.
 
     |read_feed| returns a sample, or None if the feed has nothing new, or raises. |now| is the time of
     the server, which here is trusted: with no process that lives from one sample to the next there is
     no monotonic clock to go by. The crowd jams of crowd.STATE_NAME are merged in, also when the feed is
-    stale. With |read_incidents| it writes the incidents files too, see incidents.publish(): the roads are
+    stale. With |read_incidents| it writes the incidents files too, see incident_files.publish(): the roads are
     those of incident_roads.name() in the private store. Returns a summary for the log; "ok" is false if a traffic
     file, the state or a match file failed, never for the crowd state or the incidents. Raises if there are no
     regions to publish for, because the store cannot be read.
@@ -314,12 +314,13 @@ def run_once(
     speeds = {} if stale else smoother.speeds(latest)
 
     crowd_age, crowd_jams = load_crowd(private_store, now)
-    found: Optional[incidents.Published] = None
+    found: Optional[incident_files.Published] = None
     if read_incidents is not None:
         if memory.incident_roads is None:
             memory.incident_roads = incident_roads.Cache(
                 lambda key: private_store.read(incident_roads.name(*key)), REGIONS_TTL_S)
-        found = incidents.publish(read_incidents, memory.incident_roads.get, regions, now, memory.incidents_feed)
+        found = incident_files.publish(read_incidents, memory.incident_roads.get, regions, now, memory.incidents_feed)
+        memory.incidents_feed = found.feed
     hashes = {} if memory.state_lost else state.hashes
     state.hashes, changed, failed, merged, incidents_error = _write_files(
         regions, speeds, public_store, hashes, errors, now, crowd_jams, None if found is None else found.files)

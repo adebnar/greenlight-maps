@@ -268,9 +268,9 @@ class IncidentsReaderTest(unittest.TestCase):
         self.assertLessEqual(sources.INCIDENTS_DEADLINE_S + sources.INCIDENTS_SOCKET_TIMEOUT_S, 7)
         self.assertLessEqual(response.reads, sources.INCIDENTS_DEADLINE_S + 1)
         # As the publishers see it.
-        from traffic_server import incidents
+        from traffic_server import incident_files
         with self.assertLogs("traffic_server", "WARNING"):
-            got = incidents.publish(read, lambda keys, now: ({}, None), [(1, "R")], 1795806010)
+            got = incident_files.publish(read, lambda keys, now: ({}, None), [(1, "R")], 1795806010)
         self.assertEqual(got.error, "TimeoutError")
 
     def test_a_large_feed_is_refused(self):

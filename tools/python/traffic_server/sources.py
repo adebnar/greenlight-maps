@@ -11,7 +11,7 @@ import urllib.request
 import zlib
 from typing import Callable, List, NamedTuple, Optional, Tuple
 
-from traffic_server import incidents, mndot, runs
+from traffic_server import incident_files, mndot, runs
 
 # Says what the client is; nothing about who runs it.
 USER_AGENT = "traffic-server/1"
@@ -196,7 +196,7 @@ def incidents_reader(
     deadline_s: float = INCIDENTS_DEADLINE_S,
     clock: Callable[[], float] = time.monotonic,
     opener=None,
-) -> incidents.Feed:
+) -> incident_files.Feed:
     """The function that reads the incidents feed, whole every time (it is a few kilobytes), within |deadline_s|:
     TimeoutError after it."""
     bounds = _INCIDENTS._replace(deadline_s=deadline_s)

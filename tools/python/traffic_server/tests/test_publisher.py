@@ -6,7 +6,7 @@ import unittest
 import zlib
 from unittest import mock
 
-from traffic_server import incident_roads, incidents, matcher, mndot, publisher
+from traffic_server import incident_files, incident_roads, incidents, matcher, mndot, publisher
 from traffic_server import runs as traffic_runs
 from traffic_server import incidents_format as inf
 from traffic_server import traffic_format as tf
@@ -256,7 +256,7 @@ INCIDENT_ROADS = incident_roads.parse(incident_roads.build([matcher.Road(
 class IncidentFilesTest(unittest.TestCase):
     def files(self, read, roads=None, keys=((261110, "R"), (261110, "Empty")), now=T_INC, held=None):
         roads = {(261110, "R"): INCIDENT_ROADS} if roads is None else roads
-        return incidents.publish(read, lambda ks, t: ({k: roads[k] for k in ks if k in roads}, None), list(keys),
+        return incident_files.publish(read, lambda ks, t: ({k: roads[k] for k in ks if k in roads}, None), list(keys),
                                  now, held)
 
     def test_entries_and_dated_files_per_region(self):
@@ -288,11 +288,11 @@ class IncidentFilesTest(unittest.TestCase):
             (lambda: (T_INC, [feed_incident(reported=-5)]), None, "ValueError"),
             (lambda: (T_INC, [feed_incident()]), "raise", "RuntimeError"),
         ):
-            with self.subTest(error), self.assertLogs(incidents.log, "WARNING"):
+            with self.subTest(error), self.assertLogs(incident_files.log, "WARNING"):
                 if roads_of == "raise":
                     def broken(keys, now):
                         raise RuntimeError("bug")
-                    got = incidents.publish(read, broken, [(261110, "R")], T_INC)
+                    got = incident_files.publish(read, broken, [(261110, "R")], T_INC)
                 else:
                     got = self.files(read)
                 self.assertEqual((got.count, got.error, got.placed, got.closing), (None, error, 0, 0))
@@ -301,7 +301,7 @@ class IncidentFilesTest(unittest.TestCase):
                     self.assertEqual((entries, data), ([], empty))
 
     def test_a_problem_with_the_roads_is_told(self):
-        got = incidents.publish(lambda: (T_INC, [feed_incident()]),
+        got = incident_files.publish(lambda: (T_INC, [feed_incident()]),
                                 lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, "MissingIncidentRoads"),
                                 [(261110, "R"), (261110, "Other")], T_INC)
         self.assertEqual((got.count, got.placed, got.error), (1, 1, "MissingIncidentRoads"))
@@ -317,9 +317,10 @@ class IncidentFilesTest(unittest.TestCase):
                 self.assertEqual(got.files[(261110, "R")], ([], inf.encode([], traffic_runs.file_timestamp(T_INC))))
 
     def test_a_missed_read_is_held_over_while_the_feed_is_300_s_old_at_most(self):
-        held = incidents.HeldFeed()
         feed = [feed_incident("a"), feed_incident("b", north_m=300)]
-        good = self.files(lambda: (T_INC - 30, feed), held=held)
+        good = self.files(lambda: (T_INC - 30, feed))
+        self.assertEqual(good.feed, (T_INC - 30, feed))
+        held = good.feed
 
         def down():
             raise OSError("down")
@@ -329,44 +330,51 @@ class IncidentFilesTest(unittest.TestCase):
 
         for read, now, error in ((down, T_INC + 60, "OSError"), (not_xml, T_INC + 120, "ValueError"),
                                  (down, T_INC - 30 + 300, "OSError")):
-            with self.subTest(now), self.assertLogs(incidents.log, "WARNING"):
+            with self.subTest(now), self.assertLogs(incident_files.log, "WARNING"):
                 got = self.files(read, held=held, now=now)
                 self.assertEqual((got.count, got.error, got.placed, got.closing, got.held_s),
                                  (2, error, 1, 1, now - (T_INC - 30)))
+                self.assertEqual(got.feed, held)
                 for key in good.files:
                     self.assertEqual(got.files[key][0], good.files[key][0])
                     made, entries = inf.decode(got.files[key][1])
                     self.assertEqual((made, entries),
                                      (traffic_runs.file_timestamp(now), inf.decode(good.files[key][1])[1]))
         empty = ([], inf.encode([], traffic_runs.file_timestamp(T_INC - 30 + 301)))
-        with self.assertLogs(incidents.log, "WARNING"):
+        with self.assertLogs(incident_files.log, "WARNING"):
             got = self.files(down, held=held, now=T_INC - 30 + 301)
         self.assertEqual((got.count, got.error, got.held_s, got.files[(261110, "R")]), (None, "OSError", None, empty))
+        self.assertEqual(got.feed, held)  # too old to use, still the last one read
         # A problem with the roads as well: both are told.
-        with self.assertLogs(incidents.log, "WARNING"):
-            got = incidents.publish(
+        with self.assertLogs(incident_files.log, "WARNING"):
+            got = incident_files.publish(
                 down, lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, "MissingIncidentRoads"),
                 [(261110, "R"), (261110, "Other")], T_INC, held)
         self.assertEqual((got.count, got.error, got.held_s), (2, "OSError; MissingIncidentRoads", 30))
         # Without a feed read before, as in a new instance: nothing.
-        with self.assertLogs(incidents.log, "WARNING"):
-            got = self.files(down, held=incidents.HeldFeed())
-        self.assertEqual((got.count, got.error, got.held_s), (None, "OSError", None))
-        # A feed that is read but too old fails, and is not made up for.
-        held = incidents.HeldFeed()
-        self.files(lambda: (T_INC - 30, feed), held=held)
-        with self.assertLogs(incidents.log, "WARNING"):
+        with self.assertLogs(incident_files.log, "WARNING"):
+            got = self.files(down)
+        self.assertEqual((got.count, got.error, got.held_s, got.feed), (None, "OSError", None, None))
+        # A feed that is read but too old fails, is not made up for, and is not held.
+        with self.assertLogs(incident_files.log, "WARNING"):
             got = self.files(lambda: (T_INC - 901, feed), held=held)
-        self.assertEqual((got.count, got.error, got.held_s), (None, "StaleFeed", None))
-        # Nor a failure after the read.
+        self.assertEqual((got.count, got.error, got.held_s, got.feed), (None, "StaleFeed", None, held))
+        # Nor a failure after the read, which is held all the same.
         with mock.patch.object(incidents, "for_regions", side_effect=KeyError("bug")), \
-                self.assertLogs(incidents.log, "WARNING"):
+                self.assertLogs(incident_files.log, "WARNING"):
+            got = self.files(lambda: (T_INC + 10, feed), held=held)
+        self.assertEqual((got.count, got.error, got.held_s, got.feed), (None, "KeyError", None, (T_INC + 10, feed)))
+        with mock.patch.object(incidents, "for_regions", side_effect=KeyError("bug")), \
+                self.assertLogs(incident_files.log, "WARNING"):
             got = self.files(down, held=held)
         self.assertEqual((got.count, got.error, got.held_s), (None, "KeyError", None))
-        # Without a HeldFeed, nothing is held.
-        self.files(lambda: (T_INC - 30, feed))
-        with self.assertLogs(incidents.log, "WARNING"):
-            self.assertIsNone(self.files(down).count)
+
+    def test_an_incident_in_several_map_versions_is_counted_once(self):
+        # Rule 6 gives an incident one region per map version: with two versions it is in the files of both.
+        keys = [(261110, "R"), (261111, "R")]
+        got = self.files(lambda: (T_INC, [feed_incident("a")]), roads={key: INCIDENT_ROADS for key in keys}, keys=keys)
+        self.assertEqual([len(got.files[key][0]) for key in keys], [1, 1])
+        self.assertEqual((got.count, got.placed, got.closing), (1, 1, 2))
 
     def test_a_feed_with_more_than_1000_incidents_publishes_1000(self):
         feed = [feed_incident(f"n{i:05d}", reported=T_INC - i) for i in range(1200)]
@@ -379,7 +387,7 @@ class IncidentFilesTest(unittest.TestCase):
 class WriteFilesIncidentsTest(unittest.TestCase):
     def test_incidents_files_beside_the_traffic_files_and_closures_in_them(self):
         regions = {(261110, "R"): {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}}
-        got = incidents.publish(lambda: (T_INC, [feed_incident()]),
+        got = incident_files.publish(lambda: (T_INC, [feed_incident()]),
                                 lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
         with tempfile.TemporaryDirectory() as out:
             self.assertEqual(publisher.write_files(regions, {"S1": 20.0}, out, T_INC, None, got.files), (1, 0))
@@ -392,7 +400,7 @@ class WriteFilesIncidentsTest(unittest.TestCase):
 
     def test_closures_that_fail_leave_the_traffic_as_without(self):
         regions = {(261110, "R"): {"S1": matcher.Station(60.0, [(10, 0, 2, False)])}}
-        got = incidents.publish(lambda: (T_INC, [feed_incident()]),
+        got = incident_files.publish(lambda: (T_INC, [feed_incident()]),
                                 lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, None), list(regions), T_INC)
         with tempfile.TemporaryDirectory() as without, tempfile.TemporaryDirectory() as out:
             publisher.write_files(regions, {"S1": 20.0}, without, T_INC)
@@ -714,7 +722,7 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.incidents_file(), (traffic_runs.file_timestamp(self.wall), before))
         self.assertIn(tf.TEMP_BLOCK, self.published())
         # Down for 6 minutes: nothing.
-        while self.wall - feed_time <= incidents.HOLD_S:
+        while self.wall - feed_time <= incident_files.HOLD_S:
             self.cycle((self.T0, {"S1": 20.0}))
         self.assertEqual(self.incidents_file()[1], [])
         self.assertNotIn(tf.TEMP_BLOCK, self.published())

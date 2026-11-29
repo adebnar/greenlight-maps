@@ -10,7 +10,7 @@ import tempfile
 import time
 from typing import Callable, Dict, Optional, Tuple
 
-from traffic_server import crowd, incident_roads, incidents, matcher, runs
+from traffic_server import crowd, incident_files, incident_roads, matcher, runs
 
 # Touched by every cycle that left all files as they should be. The traffic files cannot tell a monitor
 # that the publisher is alive: one that did not change keeps its time.
@@ -54,7 +54,7 @@ def crowd_reader(path: Optional[str]) -> Callable[[float], runs.CrowdRuns]:
     return read
 
 
-def local_incident_roads(match_dir: str) -> incidents.RoadsOf:
+def local_incident_roads(match_dir: str) -> incident_files.RoadsOf:
     """The roads incidents are placed on, of <match_dir>/<map version>/<Region>.incident_roads.json.gz (written by
     match), read again as the serverless publisher reads its objects."""
 
@@ -94,7 +94,7 @@ def write_files(
     out_dir: str,
     now: Optional[float] = None,
     crowd_runs: Optional[runs.CrowdRuns] = None,
-    incident_files: Optional[incidents.Files] = None,
+    incident_files: Optional[incident_files.Files] = None,
 ) -> Tuple[int, int]:
     """Writes <out_dir>/<map version>/<Region>.traffic (runs.traffic_file(), with |crowd_runs| and the closures of
     |incident_files|), and with these <Region>.incidents beside it. Returns the numbers of traffic files that changed
@@ -150,12 +150,12 @@ def _touch(path: str) -> None:
         log.error("Cannot touch %s: %s", path, e)
 
 
-def _incident_files(read: incidents.Feed, roads_of: incidents.RoadsOf, regions: runs.Regions, now: float,
-                    held: Optional[incidents.HeldFeed] = None) -> incidents.Files:
-    found = incidents.publish(read, roads_of, regions, now, held)
+def _incident_files(read: incident_files.Feed, roads_of: incident_files.RoadsOf, regions: runs.Regions, now: float,
+                    held: Optional[incident_files.FeedRead] = None) -> incident_files.Published:
+    found = incident_files.publish(read, roads_of, regions, now, held)
     if found.count is not None:
         log.info("%d incidents, %d on a segment, %d closing it", found.count, found.placed, found.closing)
-    return found.files
+    return found
 
 
 def publish_once(
@@ -163,8 +163,8 @@ def publish_once(
     read: Callable[[], Optional[runs.Sample]],
     out_dir: str,
     crowd_runs: Callable[[float], runs.CrowdRuns],
-    read_incidents: Optional[incidents.Feed] = None,
-    incident_roads: Optional[incidents.RoadsOf] = None,
+    read_incidents: Optional[incident_files.Feed] = None,
+    incident_roads: Optional[incident_files.RoadsOf] = None,
 ) -> int:
     """Publishes one sample as it is, whatever its age; the exit code. Without a sample the files stay as they are.
     The crowd state and the incidents are used only when they are recent, as in every cycle."""
@@ -181,7 +181,7 @@ def publish_once(
     now = time.time()
     files = None
     if read_incidents is not None and incident_roads is not None:
-        files = _incident_files(read_incidents, incident_roads, regions, now)
+        files = _incident_files(read_incidents, incident_roads, regions, now).files
     changed, failed = write_files(regions, speeds, out_dir, now, crowd_runs(now), files)
     log.info("%d of %d files changed", changed, len(regions))
     return 1 if failed else 0
@@ -204,12 +204,12 @@ class Publisher:
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
         crowd: Optional[Callable[[float], runs.CrowdRuns]] = None,
-        read_incidents: Optional[incidents.Feed] = None,
-        incident_roads: Optional[incidents.RoadsOf] = None,
+        read_incidents: Optional[incident_files.Feed] = None,
+        incident_roads: Optional[incident_files.RoadsOf] = None,
     ):
         """|read| returns a sample, or None if the feed has nothing new, or raises. |crowd| returns the crowd runs
         to merge in at the time it is given, every cycle; nothing of the crowd without it. With |read_incidents| and
-        |incident_roads| every cycle writes the incidents files too (see incidents.publish())."""
+        |incident_roads| every cycle writes the incidents files too (see incident_files.publish())."""
         self._regions = regions
         self._out_dir = out_dir
         self._read = read
@@ -219,7 +219,7 @@ class Publisher:
         self._crowd = crowd
         self._read_incidents = read_incidents
         self._incident_roads = incident_roads
-        self._held = incidents.HeldFeed()
+        self._held: Optional[incident_files.FeedRead] = None
         self._smoother = runs.Smoother(window_s)
         # Until the first sample, the start stands for it: a feed that never answers is stale too.
         self._news_at = monotonic()
@@ -276,7 +276,8 @@ class Publisher:
                 log.exception("No crowd runs")
         files = None
         if self._read_incidents is not None and self._incident_roads is not None:
-            files = _incident_files(self._read_incidents, self._incident_roads, self._regions, now, self._held)
+            found = _incident_files(self._read_incidents, self._incident_roads, self._regions, now, self._held)
+            files, self._held = found.files, found.feed
         changed, failed = write_files(self._regions, speeds, self._out_dir, now, crowd_runs, files)
         log.info("%d stations with a speed, %d of %d files changed", len(speeds), changed, len(self._regions))
         if not failed:
@@ -285,7 +286,7 @@ class Publisher:
     def clear(self) -> None:
         """Writes "no traffic" for every region, and no incidents if it publishes them."""
         now = self._clock()
-        files = None if self._read_incidents is None else incidents.empty_files(self._regions, now)
+        files = None if self._read_incidents is None else incident_files.empty_files(self._regions, now)
         changed, failed = write_files(self._regions, {}, self._out_dir, now, None, files)
         log.info("No traffic: %d of %d files changed, %d failed", changed, len(self._regions), failed)
 
