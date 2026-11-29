@@ -65,7 +65,7 @@ The source list is written by `startup.sh`, not downloaded.
   and a body of at most 1 KB for `/report` (the server takes 512 bytes), read whole before the
   server is contacted (`request_buffers 1KB`, which needs Caddy v2.7.0 or newer: check
   `caddy version` in `check-on-vm.sh`'s output) and at most 32 connections to the server
-  (`max_conns_per_host`, Caddy v2.5.0 or newer). The server has its own bounds as well: 32 requests
+  (`max_conns_per_host`, Caddy v2.5.0 or newer). The server has its own bounds as well: 40 requests
   at a time (`503` beyond), 5 s and 96 KiB for a whole request (`docs/TRAFFIC_SERVER.md`, *Crowd
   reports*). HTTP/3 is off (the firewall opens TCP only).
 - The process exits 0 if its serving thread dies; the unit has `Restart=always`.

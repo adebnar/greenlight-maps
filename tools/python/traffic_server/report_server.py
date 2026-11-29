@@ -40,8 +40,9 @@ REQUEST_TIMEOUT_S = 5
 # The stdlib's 64 KiB for the request line (414 beyond) and 32 KiB for the headers and the body (431 beyond).
 MAX_REQUEST_BYTES = 96 * 1024
 # Requests handled at a time, a thread each; a connection beyond them is answered 503 at once and closed. Caddy
-# opens at most as many (max_conns_per_host).
-MAX_WORKERS = 32
+# opens at most 32 (max_conns_per_host). More here because a worker is free only after it closed its socket, and
+# Caddy may open its next connection as soon as it has the answer: with 32 that one could be refused.
+MAX_WORKERS = 40
 _READ_BUFFER = 8192
 _REFUSED = (b"HTTP/1.1 503 Service Unavailable\r\nServer: traffic-reports\r\nContent-Length: 0\r\n"
             b"Connection: close\r\n\r\n")

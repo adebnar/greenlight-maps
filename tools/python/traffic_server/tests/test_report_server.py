@@ -4,11 +4,13 @@ import http.client
 import io
 import json
 import logging
+import re
 import select
 import socket
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from traffic_server import __main__ as main
@@ -321,6 +323,13 @@ class LimitsTest(unittest.TestCase):
             self.server.server_close()
 
         self.addCleanup(stop)
+
+    def test_more_workers_than_caddy_opens_connections(self):
+        # A worker is free only after its socket is closed, and Caddy may open its next connection as soon as it has
+        # the answer: with as many workers as Caddy's connections, that one would be answered 503 under full load.
+        caddyfile = (Path(report_server.__file__).parent / "deploy" / "gce" / "Caddyfile").read_text()
+        connections = int(re.search(r"^\s*max_conns_per_host (\d+)$", caddyfile, re.M).group(1))
+        self.assertGreaterEqual(report_server.MAX_WORKERS, connections + 8)
 
     def connect(self):
         s = socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=5)
