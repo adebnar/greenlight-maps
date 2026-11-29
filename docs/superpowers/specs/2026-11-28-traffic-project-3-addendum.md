@@ -76,6 +76,26 @@ server must not rely on either.
 
 3A comes first: it fixes what a report is in practice.
 
+## 3B decisions (2026-11-28)
+
+- **Trunk roads report** (Andrew). Many of them have traffic lights, and a wait at a light looks like
+  a moderate slowdown. So on roads that are not motorways the server takes only the two slowest
+  groups (`G0`, `G1`) as evidence of a jam; every other group counts there as "free". (Rule: my call,
+  chosen by Andrew with "just build it".) The road export tells motorways from trunk roads for this.
+- **What the server checks a report against**: an index of the reportable roads of the map file
+  (motorway and trunk, not links: feature id, number of segments, one-way, motorway), made from the
+  road export and kept in the private bucket. Stricter than item 1 above: links are not accepted.
+- **When a stretch is a jam**: per segment, the latest report of each sender; of the three most
+  recent senders within 15 minutes the middle value; `G4` and `G5` are no jam. So one sender can
+  neither raise nor clear a jam. (My call.)
+- **Merge**: where the official feed has a value for a segment, it stands; crowd jams fill the
+  segments the feed says nothing about. (My call; simpler than "the newer evidence wins", and a
+  detector measures now.)
+- **Salt**: replaced once a day at 09:00 UTC, with all evidence dropped, so that no sender is counted
+  twice across the change. (My call.)
+- **Host name**: `<address>.sslip.io` with an automatic certificate for development; a domain before
+  release. The development URL is not built into the app.
+
 ## Open, to be settled in 3B
 
 - The VM needs HTTPS and so a host name; there is no domain yet. A name of a free DNS service that
