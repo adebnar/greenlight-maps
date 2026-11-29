@@ -58,27 +58,14 @@ CrowdReportSender::CrowdReportSender(Post post, RunLater runLater, RandomDelay r
 
 CrowdReportSender::~CrowdReportSender()
 {
-  Invalidate();
+  DropPending();
 }
 
 CrowdReportSender::CrowdReportSender(CrowdReportSender &&) noexcept = default;
 
-CrowdReportSender & CrowdReportSender::operator=(CrowdReportSender && other) noexcept
-{
-  if (this != &other)
-  {
-    Invalidate();
-    m_post = std::move(other.m_post);
-    m_runLater = std::move(other.m_runLater);
-    m_randomDelay = std::move(other.m_randomDelay);
-    m_state = std::move(other.m_state);
-  }
-  return *this;
-}
-
 void CrowdReportSender::Send(std::string const & baseUrl, CrowdReport const & report)
 {
-  if (baseUrl.empty() || !m_state)
+  if (baseUrl.empty())
     return;
 
   uint64_t generation;
@@ -109,11 +96,6 @@ void CrowdReportSender::Send(std::string const & baseUrl, CrowdReport const & re
 }
 
 void CrowdReportSender::DropPending()
-{
-  Invalidate();
-}
-
-void CrowdReportSender::Invalidate()
 {
   if (!m_state)
     return;

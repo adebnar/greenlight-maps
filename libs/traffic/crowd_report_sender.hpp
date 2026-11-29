@@ -37,7 +37,6 @@ public:
   ~CrowdReportSender();
 
   CrowdReportSender(CrowdReportSender &&) noexcept;
-  CrowdReportSender & operator=(CrowdReportSender &&) noexcept;
 
   // |baseUrl| ends with a slash or not; the request goes to <baseUrl>/report.
   void Send(std::string const & baseUrl, CrowdReport const & report);
@@ -46,8 +45,6 @@ public:
 
 private:
   struct State;
-
-  void Invalidate();
 
   Post m_post;
   RunLater m_runLater;
