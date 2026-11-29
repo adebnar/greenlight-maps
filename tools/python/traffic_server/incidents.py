@@ -11,12 +11,14 @@ The rules are those of docs/superpowers/specs/2026-11-29-traffic-project-2b-inci
 - Two roads that are both within TIE_M of the nearest distance are a tie, and the incident is not placed: a frontage
   road, a ramp beside the main road. The next feature of the same road is no tie: a road whose nearest point is an
   end of it that lies on the nearest road (within SAME_PLACE_M) continues it.
-- Only an incident of the main line (lane_code Mainline) placed on a road of its route that is not a link is
-  published on its segment, with its lanes. Every other one is a point: no segment, no lanes, never closing, and a
-  lane code other than Mainline is named in its detail ("Exit ramp: Debris"). Its placement still chooses its region.
+- Only an incident of the main line (lane_code Mainline, and not of a corridor beside it: 'I-94 CD', 'I-394 Rev')
+  placed on a road of its route that is not a link is published on its segment, with its lanes. Every other one is a
+  point: no segment, no lanes, never closing, and a lane code other than Mainline is named in its detail ("Exit
+  ramp: Debris"). Its placement still chooses its region.
 - An incident on its segment closes it if it is within MAX_CLOSING_ANGLE_DEG of its dir and blocks every travel lane,
   unless a second road of its route that is not a link and runs the same way is within MAX_DIST_M too (a collector or
-  express carriageway beside the main line: which one is closed is not certain enough).
+  express carriageway beside the main line: which one is closed is not certain enough). The pieces of one road split
+  end to end are not a second road (_parallel).
 - Every incident is in one region at most: the one whose roads place it (the nearest, then the region name that sorts
   first), else, as a point, the one with the nearest motorway or trunk road within MAX_POINT_DIST_M.
 """
@@ -44,6 +46,8 @@ MAX_FEED_AHEAD_S = 120
 HOLD_S = 300
 HEADINGS = {"NB": 0.0, "EB": 90.0, "SB": 180.0, "WB": 270.0}
 MAINLINE = "Mainline"
+# The words of a lane code are cut to this, so that the detail after them stays.
+MAX_LANE_WORDS_BYTES = 24
 # The lane codes of IRIS (us.mn.state.dot.tms.LaneCode, as incident.xml writes them) that an incident may have, in
 # words. Others are shown as they are.
 LANE_WORDS = {
@@ -196,6 +200,35 @@ def _on(roads: Roads, road: int, px: float, py: float, proj: Projection) -> bool
     return any(_project(px, py, *a, *b)[0] <= SAME_PLACE_M for a, b in zip(xy, xy[1:]))
 
 
+def _parallel(best: _Candidate, found: List[_Candidate], roads: Roads, proj: Projection) -> bool:
+    """Whether a road of the route that is not a link, other than |best| and the features that continue it, runs the
+    same way within MAX_DIST_M (all of |found| do).
+
+    A feature continues |best| if a chain of features within reach joins them, each with an end on the one before
+    or the one before with an end on it, and each nearest to the incident at an end of it (or |best| is, for the
+    first): the pieces of a road split at a bridge. A road beside the incident is nearest at a point within it, even
+    if it ends on the main line further on (a collector road that merges): that one counts.
+    """
+    others = [c for c in found if c.road != best.road and c.route]
+
+    def ends(road: int) -> List[Tuple[float, float]]:
+        xy = _xy(roads, road, proj)
+        return [xy[0], xy[-1]]
+
+    def joined(a: int, b: int) -> bool:
+        return (any(_on(roads, b, *p, proj) for p in ends(a))
+                or any(_on(roads, a, *p, proj) for p in ends(b)))
+
+    chain = [best]
+    while True:
+        more = [c for c in others if c not in chain
+                and any((c.at_end or (link is best and best.at_end)) and joined(link.road, c.road) for link in chain)]
+        if not more:
+            break
+        chain += more
+    return any(not roads.link[c.road] for c in others if c not in chain)
+
+
 def locate(inc: mndot.Incident, roads: Roads) -> Optional[Placement]:
     """Where on |roads| the incident is, or None. See the rules above."""
     found, proj = _candidates(inc, roads)
@@ -213,11 +246,7 @@ def locate(inc: mndot.Incident, roads: Roads) -> Optional[Placement]:
         if best.at_end and _on(roads, other.road, best.px, best.py, proj):
             continue
         return None
-    parallel = best.route and any(
-        other.route and not roads.link[other.road]
-        and not (other.at_end and _on(roads, best.road, other.px, other.py, proj))
-        and not (best.at_end and _on(roads, other.road, best.px, best.py, proj))
-        for other in found[1:])
+    parallel = best.route and _parallel(best, found, roads, proj)
     return Placement(best.dist, (roads.fids[best.road], best.segment, best.direction), best.angle,
                      roads.link[best.road], best.route, parallel)
 
@@ -229,8 +258,10 @@ def place(inc: mndot.Incident, roads: Roads) -> Optional[Segment]:
 
 
 def on_main_line(inc: mndot.Incident, placement: Optional[Placement]) -> bool:
-    """Whether the incident is published on the segment of |placement|: the main line of a road of its route."""
-    return placement is not None and placement.route and not placement.link and inc.lane_code == MAINLINE
+    """Whether the incident is published on the segment of |placement|: the main line of a road of its route. Not one
+    of a corridor beside it with its number ('I-94 CD', 'I-394 Rev'): the map may not have it as a road of its own."""
+    return (placement is not None and placement.route and not placement.link and inc.lane_code == MAINLINE
+            and matcher.parse_route(inc.road)[1] == matcher.MAIN)
 
 
 def closes(inc: mndot.Incident, placement: Optional[Placement]) -> bool:
@@ -240,7 +271,8 @@ def closes(inc: mndot.Incident, placement: Optional[Placement]) -> bool:
 
 def detail(inc: mndot.Incident) -> str:
     """The detail of the feed, after the lane code in words if that is not the main line."""
-    lane = inf.clean(LANE_WORDS.get(inc.lane_code, inc.lane_code)) if inc.lane_code != MAINLINE else ""
+    lane = "" if inc.lane_code == MAINLINE else inf.clean(LANE_WORDS.get(inc.lane_code, inc.lane_code))
+    lane = lane.encode("utf-8")[:MAX_LANE_WORDS_BYTES].decode("utf-8", "ignore").rstrip()
     if not lane:
         return inc.detail
     return f"{lane}: {inc.detail}" if inf.clean(inc.detail) else lane

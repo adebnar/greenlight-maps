@@ -279,7 +279,10 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   the region: the incident is published as a point (below).
 - **Main line only** (`incidents.on_main_line`): an incident is published on its segment, with its
   lanes, only if all three hold: it was placed on a road of its route, its `lane_code` is `Mainline`,
-  and that road is not a link. Every other incident is a point: no segment, no lanes, never closing.
+  and that road is not a link. The road of the incident must be the main line too: MnDOT's corridors
+  beside it with its number (`I-94 CD`, `I-394 Rev`, `I-94 Byp`, `matcher.parse_route`) are points,
+  since the map may have no road of their own to put them on. Every other incident is a point: no
+  segment, no lanes, never closing.
   The app draws an incident's icon at the feed's point and uses the segment only for the navigation
   line and the closure, so a ramp incident, or one of a road beside the motorway (Wayzata Blvd beside
   I-394), is an icon on the map and nothing more; a driver on the main line is not told of lanes that
@@ -305,13 +308,19 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   closes that segment. So US 10 "WB" at 344° is shown on its road but never closes it, nor does an
   incident of one road that lies on another. Nor does one with a second road of its route that is not
   a link and runs the same way within 40 m (a collector or express carriageway beside the main line,
-  15 m away): which of the two is blocked is not certain enough, so it is published with its segment
-  and lanes but closes nothing. The traffic file gets a one-segment `TempBlock` run there, which wins
+  15 m away, or one that merges into it further on): which of the two is blocked is not certain
+  enough, so it is published with its segment and lanes but closes nothing. The pieces of one road
+  split into features end to end (a short piece at a bridge) are one road, however many lie within
+  40 m: a piece joined to the nearest one through a chain of shared ends, each nearest to the incident
+  at its end, is not a second road; a road beside the incident is nearest at a point within it. The
+  traffic file gets a one-segment `TempBlock` run there, which wins
   over the feed's and the crowd's value (`publisher.with_closures`). Nothing else of an incident
   changes the traffic. A closure is that one segment, between two points of the feature: tens to a
   few hundred metres, whatever the length of the real closure, which the feed does not give. It makes a
   route leave the road at the last exit before the segment, but a route that joins the road after the
-  segment is not kept off it, even inside a longer real closure.
+  segment is not kept off it, even inside a longer real closure. For the arrival time a closed
+  segment counts like standing traffic (G0); the route weight still avoids it
+  (`routing::CalcTrafficFactor`).
 - **Failures**: the incidents are optional and never change the traffic files otherwise. Whatever fails
   (the feed cannot be read or parsed within 5 s, its time is more than 15 minutes old or more than two
   minutes ahead, the placing, the encoding) gives dated incidents files without incidents and no
@@ -321,8 +330,9 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   its own time is 300 s old at most by the cycle's clock (`incidents.HOLD_S`). So one failed read
   neither drops every incident for a minute nor opens a closed road and closes it again, which would
   rebuild every route through it twice. After the 300 s it fails as above; a feed that is read but is
-  itself more than 15 minutes old fails at once, and a new instance has nothing to hold. The feed
-  is read with a socket timeout of 2 s and a deadline of 5 s from the start of the request, checked
+  itself more than 15 minutes old or more than two minutes ahead fails at once, and a new instance
+  has nothing to hold. The feed is read with a socket timeout of 2 s and a deadline of 5 s from the
+  start of the request, checked
   before every read of the socket, each of which waits at most the time left: once the headers are
   in, a server that is silent or sends a byte at a time costs the cycle about 5 s at most
   (`TimeoutError`; the connection and each read of the headers wait at most 2 s). It may be at

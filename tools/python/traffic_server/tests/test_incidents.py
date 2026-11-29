@@ -373,6 +373,31 @@ class ClosesTest(unittest.TestCase):
             inc = incident(east, 3.5, "WB", lanes=(2, 2))._replace(road="I-394")
             self.assertTrue(incidents.closes(inc, incidents.locate(inc, rs)), east)
 
+    def test_a_road_split_into_short_pieces_is_one_road(self):
+        # The main line in features that meet end to end, with pieces of 15 m or two of 10 m (a bridge): every piece
+        # within reach continues the nearest one, none is a second road.
+        def pieces(*xs):
+            return roads_of(*[road(10 + k, [(a, 0), (b, 0)]) for k, (a, b) in enumerate(zip(xs, xs[1:]))])
+
+        for rs, easts in ((pieces(-500, 0, 15, 500), (-10, 7, 25)), (pieces(-500, 0, 10, 20, 500), (-10, 5, 15, 30)),
+                          (pieces(-500, 0, 10, 20, 30, 500), (-25, 5, 15, 25, 45))):
+            for east in easts:
+                with self.subTest(east=east):
+                    inc = incident(east, 3.5, "EB", lanes=(2, 2))
+                    placement = incidents.locate(inc, rs)
+                    self.assertFalse(placement.parallel)
+                    self.assertTrue(incidents.closes(inc, placement))
+        # A road of the route that merges into the main line 30 m further on runs beside it at the incident: which
+        # of the two is blocked is not certain, as for any parallel carriageway. Whether the main line is split where
+        # it merges or not.
+        merging = road(20, [(-500, 15), (25, 15), (30, 0)])
+        for rs in (roads_of(EASTBOUND, merging), roads_of(road(10, [(-500, 0), (30, 0)]), road(11, [(30, 0), (500, 0)]),
+                                                          merging)):
+            inc = incident(0, 3.5, "EB", lanes=(2, 2))
+            placement = incidents.locate(inc, rs)
+            self.assertEqual((placement.segment[0] in (2, 10), placement.parallel), (True, True))
+            self.assertFalse(incidents.closes(inc, placement))
+
 
 A, B, C = (1, "A"), (1, "B"), (1, "C")
 
@@ -525,6 +550,14 @@ class MainLineTest(unittest.TestCase):
         e = self.one(incident(0, 3, "WB", lanes=(2, 1))._replace(road="I-394"), rs)
         self.assertEqual((e.segment, e.lanes, e.closes), ((1, 0, 0), (2, 1), False))
 
+    def test_an_incident_of_a_side_road_or_the_express_lanes_of_the_route_is_a_point(self):
+        # MnDOT's corridors 'I-94 CD', 'I-394 Rev', 'I-94 Byp' have the number of the main line but are not it.
+        rs = roads_of(EASTBOUND._replace(ref="I 94;I 394"))
+        for name in ("I-94 CD", "I-94 CD2", "I-394 Rev", "I-94 Byp"):
+            with self.subTest(name):
+                e = self.one(incident(0, 2, "EB", lanes=(2, 2))._replace(road=name), rs)
+                self.assertEqual((e.segment, e.lanes, e.closes, e.road), (None, (), False, name))
+
     def test_the_main_line_of_the_route_keeps_its_segment_and_lanes(self):
         e = self.one(incident(100, 8, "WB", lanes=(1, 0)), roads_of(WESTBOUND, EASTBOUND))
         self.assertEqual((e.segment, e.lanes, e.closes, e.detail), ((1, 0, 0), (1, 0), False, "Debris"))
@@ -542,6 +575,9 @@ class MainLineTest(unittest.TestCase):
                 self.assertEqual(e.detail, words)
                 if code != "Mainline":
                     self.assertEqual((e.segment, e.lanes), (None, ()))
+        # A long lane code does not push out the detail: its words are cut to 24 bytes.
+        e = self.one(incident(0, 2, "EB", lane_code="Q" * 100)._replace(detail="Crash"), rs)
+        self.assertEqual(e.detail, "Q" * 24 + ": Crash")
         # Unplaced too.
         e = self.one(incident(0, 300, "EB", lane_code="Exit"), rs)
         self.assertEqual((e.segment, e.detail), (None, "Exit ramp: Debris"))

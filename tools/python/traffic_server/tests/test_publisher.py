@@ -341,6 +341,12 @@ class IncidentFilesTest(unittest.TestCase):
         with self.assertLogs(publisher.log, "WARNING"):
             got = self.files(down, held=held, now=T_INC - 30 + 301)
         self.assertEqual((got.count, got.error, got.held_s, got.files[(261110, "R")]), (None, "OSError", None, empty))
+        # A problem with the roads as well: both are told.
+        with self.assertLogs(publisher.log, "WARNING"):
+            got = publisher.incident_files(
+                down, lambda ks, t: ({(261110, "R"): INCIDENT_ROADS}, "MissingIncidentRoads"),
+                [(261110, "R"), (261110, "Other")], T_INC, held)
+        self.assertEqual((got.count, got.error, got.held_s), (2, "OSError; MissingIncidentRoads", 30))
         # Without a feed read before, as in a new instance: nothing.
         with self.assertLogs(publisher.log, "WARNING"):
             got = self.files(down, held=publisher.HeldFeed())

@@ -408,7 +408,7 @@ def run_once(
     if found is not None:
         # The number of incidents, None if there were none to be had; the type of what went wrong, if anything did.
         summary["incidents"] = found.count
-        summary["incidents_error"] = found.error or incidents_error
+        summary["incidents_error"] = "; ".join(filter(None, (found.error, incidents_error))) or None
         summary["incidents_placed"] = found.placed
         summary["incidents_closing"] = found.closing
         # Seconds: the age of the feed used because the feed could not be read; None if it could.

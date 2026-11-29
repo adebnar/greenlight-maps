@@ -263,7 +263,7 @@ def _publish_once(
         found = publisher.incident_files(incidents[0], incidents[1], regions, now)
         files = found.files
         if found.count is not None:
-            log.info("%d incidents, %d placed on a road, %d closing it", found.count, found.placed, found.closing)
+            log.info("%d incidents, %d on a segment, %d closing it", found.count, found.placed, found.closing)
     changed, failed = publisher.write_files(regions, speeds, out_dir, now, crowd_runs(now), files)
     log.info("%d of %d files changed", changed, len(regions))
     return 1 if failed else 0

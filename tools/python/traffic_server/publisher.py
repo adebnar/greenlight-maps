@@ -49,8 +49,10 @@ class Incidents(NamedTuple):
     files: IncidentFiles
     # Incidents published, in all regions; None if the feed or anything after it failed.
     count: Optional[int]
-    # The type of the exception, None without one.
+    # The type of the exception, None without one; with a feed held over, that of the read and any problem of the
+    # roads, joined by "; ".
     error: Optional[str]
+    # Incidents published with a segment.
     placed: int
     closing: int
     # The age of the feed used instead of one that could not be read, seconds; None if none was.
@@ -102,7 +104,8 @@ def incident_files(
         placed = {(e.lat, e.lon, e.reported, e.road, e.heading) for entries, _ in files.values() for e in entries
                   if e.segment is not None}
         closing = sum(e.closes for entries, _ in files.values() for e in entries)
-        return Incidents(files, len(published), read_error or problem, len(placed), closing, held_s)
+        return Incidents(files, len(published), "; ".join(filter(None, (read_error, problem))) or None, len(placed),
+                         closing, held_s)
     except Exception as e:
         # The type only, and no traceback: the text may have what the feed sent in it.
         log.warning("No incidents: %s", type(e).__name__)
@@ -486,7 +489,7 @@ class Publisher:
             found = incident_files(self._read_incidents, self._incident_roads, self._regions, now, self._held)
             files = found.files
             if found.count is not None:
-                log.info("%d incidents, %d placed on a road, %d closing it", found.count, found.placed, found.closing)
+                log.info("%d incidents, %d on a segment, %d closing it", found.count, found.placed, found.closing)
         changed, failed = write_files(self._regions, speeds, self._out_dir, now, crowd, files)
         log.info("%d stations with a speed, %d of %d files changed", len(speeds), changed, len(self._regions))
         if not failed:
