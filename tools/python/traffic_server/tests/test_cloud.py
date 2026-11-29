@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -448,6 +449,58 @@ class CrowdTest(CloudTestCase):
         self.assertEqual(self.published(A), [CROWD_RUN_A])
         self.assertEqual(self.published(B), [])
         self.assertEqual(summary["crowd_runs"], 1)
+
+    def test_constants_of_the_size(self):
+        self.assertEqual(cloud.CROWD_MAX_BYTES, 1 << 20)
+
+    def test_hostile_states_change_nothing(self):
+        self.run_once(T0 + 20, (T0, SPEEDS))
+        whole = {"261110/A": [[i, 0, 32768, 0, tf.G1] for i in range(100)]}
+        big = crowd_state(T0 + 75, CROWD_A)
+        big = big[:-1] + b" " * (cloud.CROWD_MAX_BYTES + 1 - len(big)) + b"}"
+        self.assertEqual(len(big), cloud.CROWD_MAX_BYTES + 1)
+        cases = {
+            "100 whole features": crowd_state(T0 + 75, whole),
+            "made of 400 digits": b'{"version": 1, "made": ' + b"9" * 400 + b', "regions": {}}',
+            "1 MiB + 1 byte": big,
+        }
+        for case, data in cases.items():
+            with self.subTest(case=case):
+                self.private.objects[report_server.STATE_NAME] = data
+                self.public.writes.clear()
+                started = time.monotonic()
+                summary = self.run_once(T0 + 80, (T0 + 60, SPEEDS), cold=True)
+                self.assertLess(time.monotonic() - started, 1.0)
+                self.assertEqual(self.public.writes, [])
+                self.assertEqual(self.published(A), JAM_A)
+                self.assertEqual((summary["ok"], summary["crowd_age"], summary["crowd_runs"]), (True, None, 0))
+        # Just within the size: used.
+        ok = crowd_state(T0 + 75, CROWD_A)
+        self.private.objects[report_server.STATE_NAME] = ok[:-1] + b" " * (cloud.CROWD_MAX_BYTES - len(ok)) + b"}"
+        self.assertEqual(self.run_once(T0 + 80, (T0 + 60, SPEEDS), cold=True)["crowd_runs"], 1)
+
+    def test_any_failure_of_the_crowd_state_is_no_crowd(self):
+        self.put_crowd(T0 + 5)
+        with mock.patch.object(cloud.crowd, "parse_state", side_effect=RuntimeError("bug")):
+            summary = self.run_once(T0 + 20, (T0, SPEEDS), level="WARNING")
+        self.assertEqual(self.published(A), JAM_A)
+        self.assertEqual((summary["ok"], summary["crowd_age"], summary["failed"]), (True, None, 0))
+
+    def test_a_merge_that_fails_for_one_region_publishes_its_feed(self):
+        self.put_crowd(T0 + 5, {"261110/A": [[30, 0, 3, 0, tf.G1]], "261110/B": [[31, 0, 2, 0, tf.G1]]})
+        real = cloud.publisher.merge_crowd
+
+        def merge(feed, runs):
+            if any(r.fid == 30 for r in runs):
+                raise RuntimeError("bug")
+            return real(feed, runs)
+
+        with mock.patch.object(cloud.publisher, "merge_crowd", side_effect=merge):
+            summary = self.run_once(T0 + 20, (T0, SPEEDS), level="WARNING")
+        self.assertEqual(self.published(A), JAM_A)
+        self.assertEqual(self.published(B), FREE_B + [tf.Run(31, 0, 2, False, tf.G1, True)])
+        self.assertEqual((summary["ok"], summary["failed"], summary["changed"], summary["crowd_runs"]), (True, 0, 2, 1))
+        self.assertIn("RuntimeError", " ".join(summary["errors"]))
 
     def test_crowd_that_would_exceed_the_limit_of_the_app_is_left_out(self):
         self.put_crowd(T0 + 5)

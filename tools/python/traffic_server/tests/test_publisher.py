@@ -1,6 +1,7 @@
 import http.client
 import os
 import tempfile
+import time
 import unittest
 import zlib
 from unittest import mock
@@ -51,6 +52,15 @@ MATCHING = {
     "S2": matcher.Station(60.0, [(10, 2, 4, False)]),
     "S3": matcher.Station(0.0, [(10, 6, 2, False)]),
 }
+
+
+def segment_values(runs):
+    """What the app reads of decoded runs: per segment the value of the last run in the file."""
+    values = {}
+    for r in runs:
+        for segment in range(r.first, r.first + r.count):
+            values[(r.fid, r.reverse, segment)] = r.group
+    return values
 
 
 def crowd(fid, first, count, group, reverse=False):
@@ -132,6 +142,15 @@ class MergeCrowdTest(unittest.TestCase):
             ],
         )
 
+    def test_overlapping_feed_runs_are_resolved_as_in_the_file(self):
+        # encode() sorts by (fid, reverse, first), and in the file the later run counts: G2 on 2..3, not G5.
+        feed = [tf.Run(10, 2, 4, False, tf.G2), tf.Run(10, 0, 4, False, tf.G5)]
+        alone = segment_values(tf.decode(tf.encode(feed)))
+        merged = publisher.merge_crowd(feed, [crowd(20, 0, 2, tf.G1)])
+        with_crowd = segment_values(tf.decode(tf.encode(merged)))
+        self.assertEqual({k: v for k, v in with_crowd.items() if k[0] == 10}, alone)
+        self.assertEqual(alone[(10, False, 2)], tf.G2)
+
     def test_merge_is_deterministic(self):
         feed = [tf.Run(10, 3, 3, False, tf.G2)]
         runs = [crowd(11, 0, 2, tf.G1), crowd(10, 0, 10, tf.G1)]
@@ -152,13 +171,42 @@ class WriteFilesCrowdTest(unittest.TestCase):
     def test_crowd_runs_are_left_out_rather_than_exceed_the_limit_of_the_app(self):
         feed = [tf.Run(10, 0, 3, False, tf.G2)]
         with mock.patch.object(tf, "MAX_SEGMENTS", 4):
-            runs, left_out = publisher.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
-            self.assertEqual((runs, left_out), (feed, True))
-            runs, left_out = publisher.runs_with_crowd(feed, [crowd(11, 0, 1, tf.G1)])
-            self.assertEqual((runs, left_out), (feed + [crowd(11, 0, 1, tf.G1)], False))
+            runs, problem = publisher.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
+            self.assertEqual(runs, feed)
+            self.assertIn("4 segments", problem)
+            one = crowd(11, 0, 1, tf.G1)
+            self.assertEqual(publisher.runs_with_crowd(feed, [one]), (feed + [one], None))
+            # Crowd runs that are not used do not count.
+            self.assertEqual(publisher.runs_with_crowd(feed, [crowd(11, 0, 1, tf.G1), crowd(12, 0, 9, tf.G5)])[1], None)
         # Without crowd runs the runs of the feed are as they were.
-        self.assertEqual(publisher.runs_with_crowd(feed, []), (feed, False))
+        self.assertEqual(publisher.runs_with_crowd(feed, []), (feed, None))
 
+    def test_the_bound_comes_before_the_work(self):
+        # 100 runs of a whole feature each: refused without expanding a single segment.
+        runs = [crowd(i, 0, tf.MAX_SEGMENTS_IN_FEATURE, tf.G1) for i in range(100)]
+        started = time.monotonic()
+        with mock.patch.object(publisher, "merge_crowd", side_effect=AssertionError("merged")):
+            result, problem = publisher.runs_with_crowd([tf.Run(1, 0, 1, False, tf.G2)], runs)
+        self.assertEqual(result, [tf.Run(1, 0, 1, False, tf.G2)])
+        self.assertIsNotNone(problem)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_largest_merge_is_quick(self):
+        # Within MAX_SEGMENTS: whole features, and many short runs on top of each other.
+        runs = [crowd(i, 0, tf.MAX_SEGMENTS_IN_FEATURE, tf.G1) for i in range(29)]
+        runs += [crowd(99, i % 1000, 1 + i % 7, tf.G2) for i in range(20000)]
+        started = time.monotonic()
+        result, problem = publisher.runs_with_crowd([tf.Run(5, 100, 10, False, tf.G3)], runs)
+        self.assertIsNone(problem)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertIn(tf.Run(5, 100, 10, False, tf.G3), result)
+
+    def test_a_crowd_that_breaks_the_merge_leaves_the_feed_alone(self):
+        feed = [tf.Run(10, 0, 3, False, tf.G2)]
+        with mock.patch.object(publisher, "merge_crowd", side_effect=TypeError("bug")):
+            runs, problem = publisher.runs_with_crowd(feed, [crowd(11, 0, 2, tf.G1)])
+        self.assertEqual(runs, feed)
+        self.assertIn("TypeError", problem)
 
 class PublisherTest(unittest.TestCase):
     def test_runs(self):

@@ -31,6 +31,8 @@ STATE_VERSION = 1
 CROWD_STATE_NAME = report_server.STATE_NAME
 CROWD_MAX_AGE_S = 300
 CROWD_MAX_FUTURE_S = 60
+# Far more than the report server writes; a larger object is not read into a parser.
+CROWD_MAX_BYTES = 1 << 20
 
 # A warm instance asks for the match files this often: a new one needs no new deployment.
 REGIONS_TTL_S = 600
@@ -191,30 +193,37 @@ def save_state(store: Store, state: State) -> None:
 
 def crowd_runs(data: Optional[bytes], now: float) -> Tuple[Optional[int], publisher.CrowdRuns]:
     """The age in seconds and the runs of a crowd state |data| at |now|; (None, {}) for no state, or one that
-    cannot be used: not a state, too old, or too far ahead of the clock. Shared by the cloud and the local publisher.
+    cannot be used: too large, not a state, too old, or too far ahead of the clock. Shared by the cloud and the
+    local publisher. Never raises: the state is not to be trusted, and the feed is published without it.
     """
     if data is None:
         return None, {}
     try:
+        if len(data) > CROWD_MAX_BYTES:
+            log.warning("The crowd state has more than %d bytes: no crowd jams", CROWD_MAX_BYTES)
+            return None, {}
         made, runs = crowd.parse_state(data)
+        # In integers: parse_state() bounds |made|, but a float of a large one would not be exact.
+        age = int(now) - made
+        if age > CROWD_MAX_AGE_S:
+            log.warning("The crowd state is %d s old: no crowd jams", age)
+            return None, {}
+        if age < -CROWD_MAX_FUTURE_S:
+            log.warning("The crowd state is %d s ahead of the clock: no crowd jams", -age)
+            return None, {}
+        return age, runs
     except ValueError as e:
         log.warning("Cannot use the crowd state: %s", _short(e))
-        return None, {}
-    age = int(now - made)
-    if age > CROWD_MAX_AGE_S:
-        log.warning("The crowd state is %d s old: no crowd jams", age)
-        return None, {}
-    if age < -CROWD_MAX_FUTURE_S:
-        log.warning("The crowd state is %d s ahead of the clock: no crowd jams", -age)
-        return None, {}
-    return age, runs
+    except Exception as e:
+        log.error("Cannot use the crowd state: %s", type(e).__name__, exc_info=True)
+    return None, {}
 
 
 def load_crowd(store: Store, now: float) -> Tuple[Optional[int], publisher.CrowdRuns]:
     """crowd_runs() of CROWD_STATE_NAME. Nothing of it is a failure of the cycle: the feed is published without."""
     try:
         data = store.read(CROWD_STATE_NAME)
-    except OSError as e:
+    except Exception as e:
         log.warning("Cannot read %s: %s", CROWD_STATE_NAME, _short(e))
         return None, {}
     if data is None:
@@ -260,10 +269,11 @@ def _write_files(
         # A region that cannot be written must not keep the others from being written.
         try:
             feed = publisher.build_runs(matching, speeds)
-            runs, left_out = publisher.runs_with_crowd(feed, (crowd_jams or {}).get((version, region), []))
-            if left_out:
-                log.warning("%s: crowd runs left out, the file would have more than %d segments", name, tf.MAX_SEGMENTS)
-                errors.append(f"{name}: crowd runs left out, more than {tf.MAX_SEGMENTS} segments")
+            runs, problem = publisher.runs_with_crowd(feed, (crowd_jams or {}).get((version, region), []))
+            if problem:
+                # Not a failure: the file has the feed's traffic.
+                log.warning("%s: %s", name, problem)
+                errors.append(f"{name}: {problem}")
             data = tf.encode(runs, timestamp)
             digest = hashlib.sha256(data).hexdigest()
             if hashes.get(name) != digest:

@@ -125,7 +125,8 @@ def crowd_reader(path: Optional[str]) -> Callable[[float], publisher.CrowdRuns]:
             return {}
         try:
             with open(path, "rb") as f:
-                data: Optional[bytes] = f.read()
+                # One byte more than crowd_runs() takes: a larger file is refused there, not read whole.
+                data: Optional[bytes] = f.read(cloud.CROWD_MAX_BYTES + 1)
         except FileNotFoundError:
             data = None
         except OSError as e:

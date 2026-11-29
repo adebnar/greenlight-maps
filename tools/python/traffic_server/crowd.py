@@ -38,6 +38,7 @@ _HASH_BYTES = 16
 _KEYS = frozenset("rvfabdgt")
 _REGION = re.compile(r"[A-Za-z0-9 _-]{1,%d}" % MAX_REGION_LENGTH)
 _MAX_FID = (1 << 32) - 1
+_MAX_MADE = 1 << 40  # seconds; far beyond any clock, and small enough for any arithmetic
 
 
 class Report(NamedTuple):
@@ -211,16 +212,19 @@ class Aggregator:
 
 
 def parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_format.Run]]]:
-    """The time and the crowd runs of a state; ValueError on anything else."""
+    """The time and the crowd runs of a state; ValueError on anything else, also on more segments than
+    traffic_format.MAX_SEGMENTS in all."""
     try:
         doc = json.loads(data)
     except (ValueError, RecursionError) as e:
         raise ValueError(f"Not a crowd state: {e}") from None
     if type(doc) is not dict or doc.keys() != {"version", "made", "regions"} or doc["version"] != STATE_VERSION:
         raise ValueError("Not a crowd state of version 1")
-    if type(doc["version"]) is not int or not _is_int(doc["made"], 0) or type(doc["regions"]) is not dict:
+    if type(doc["version"]) is not int or not _is_int(doc["made"], 0, _MAX_MADE) or type(doc["regions"]) is not dict:
         raise ValueError("Not a crowd state of version 1")
     result: Dict[Tuple[int, str], List[traffic_format.Run]] = {}
+    # The publisher merges the runs into traffic files: together not more than one file can have.
+    segments = 0
     for name, rows in doc["regions"].items():
         version, _, region = name.partition("/")
         if not version.isascii() or not version.isdigit() or not _REGION.fullmatch(region):
@@ -235,6 +239,9 @@ def parse_state(data: bytes) -> Tuple[int, Dict[Tuple[int, str], List[traffic_fo
             if not (_is_int(fid, 0, _MAX_FID) and _is_int(first, 0) and _is_int(count, 1) and _is_int(reverse, 0, 1)
                     and _is_int(group, 0, G5) and first + count <= traffic_format.MAX_SEGMENTS_IN_FEATURE):
                 raise ValueError(f"Not a run: {row!r}")
+            segments += count
+            if segments > traffic_format.MAX_SEGMENTS:
+                raise ValueError(f"More than {traffic_format.MAX_SEGMENTS} segments")
             runs.append(traffic_format.Run(fid, first, count, reverse == 1, group, True))
         result[(int(version), region)] = runs
     return doc["made"], result

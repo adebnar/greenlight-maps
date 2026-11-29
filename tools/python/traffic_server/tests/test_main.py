@@ -207,6 +207,11 @@ class PublishCommandTest(unittest.TestCase):
         self.assertEqual(read(now), {(261110, "R"): [tf.Run(30, 0, 2, False, tf.G1, True)]})
         os.unlink(crowd_state)
         self.assertEqual(read(now), {})
+        # Too large to be a state of the report server.
+        with open(crowd_state, "wb") as f:
+            f.write(b" " * (1 << 20) + b'{"version": 1, "made": %d, "regions": {}}' % int(now))
+        with self.assertLogs("traffic_server", "WARNING"):
+            self.assertEqual(read(now), {})
 
     def test_leftover_temporary_files_are_removed_at_start(self):
         os.makedirs(self.out)

@@ -329,6 +329,30 @@ class ParseStateTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     crowd.parse_state(body)
 
+    def test_limits(self):
+        def state(made=T0, regions=None):
+            return json.dumps({"version": 1, "made": made, "regions": regions or {}}).encode()
+
+        # The publisher reads it: it is not to cost more than a full traffic file.
+        whole = [[i, 0, 32768, 0, G1] for i in range(16)]
+        full = {f"{V}/{R}": whole, f"{V}/Other": whole}
+        parsed = crowd.parse_state(state(regions=full))[1]
+        self.assertEqual(sum(r.count for runs in parsed.values() for r in runs), 1 << 20)
+        too_many = dict(full, **{f"{V}/Third": [[0, 0, 1, 0, G1]]})
+        bodies = [
+            state(regions=too_many),
+            state(regions={f"{V}/{R}": [[i, 0, 32768, 0, G1] for i in range(100)]}),
+            state(regions={f"{V}/{R}": [[1, 32768, 1, 0, G1]]}),
+            state(made=(1 << 40) + 1),
+            state(made=int("9" * 400)),
+            state(made=-1),
+        ]
+        for body in bodies:
+            with self.subTest(body=body[:60]):
+                with self.assertRaises(ValueError):
+                    crowd.parse_state(body)
+        self.assertEqual(crowd.parse_state(state(made=1 << 40))[0], 1 << 40)
+
     def test_g4_and_g5_are_allowed(self):
         doc = {"version": 1, "made": 0, "regions": {f"{V}/{R}": [[1, 0, 1, 0, G4], [1, 1, 1, 0, G5]]}}
         self.assertEqual(len(crowd.parse_state(json.dumps(doc).encode())[1][(V, R)]), 2)

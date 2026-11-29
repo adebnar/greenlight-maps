@@ -1,5 +1,6 @@
 """Turns the speeds of a traffic feed into the traffic files the app downloads."""
 
+import heapq
 import logging
 import os
 import statistics
@@ -88,51 +89,73 @@ def build_runs(matching: Dict[str, matcher.Station], speeds: Dict[str, float]) -
     return runs
 
 
+def _usable_crowd_run(r: tf.Run) -> bool:
+    """A jam within its feature: a crowd never closes a road, and "free" (G4 and above) is not published."""
+    return r.group < tf.G4 and r.first >= 0 and r.count >= 1 and r.first + r.count <= tf.MAX_SEGMENTS_IN_FEATURE
+
+
 def merge_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> List[tf.Run]:
     """The runs of the feed with the jams of the crowd where the feed has no value.
 
-    Per segment and direction the value of the feed wins, whatever it is; among runs of the feed that share a
-    segment the later one counts, as in the file. A crowd run that is no jam (G4 and above: a crowd never closes a
-    road, and "free" is not published) or that reaches beyond MAX_SEGMENTS_IN_FEATURE is dropped; among crowd runs
-    that share a segment the later one counts too. The result is ordered by feature, direction and segment, has no
-    segment in two runs, and joins consecutive equal segments. Raises ValueError for a run of the feed that
-    tf.encode() would refuse for its segments.
+    Per segment and direction the value of the feed wins, whatever it is. Runs of the feed that share a segment
+    are resolved as the app reads the file of tf.encode(): in its order, by (fid, reverse, first) and stable, the
+    later run counts. A crowd run that is not _usable_crowd_run() is dropped; among crowd runs that share a segment
+    the later one counts. The result is ordered by feature, direction and segment, has no segment in two runs, and
+    joins consecutive equal segments. It works on intervals: the time is O(n log n) in the number of runs, whatever
+    their lengths. Raises ValueError for a run of the feed that tf.encode() would refuse for its segments.
     """
-    values: Dict[Tuple[int, bool, int], Tuple[int, bool]] = {}
     for r in feed:
         if r.count < 1 or r.first < 0 or r.first + r.count > tf.MAX_SEGMENTS_IN_FEATURE:
             # As tf.encode() would: a broken matching is not left out without a word.
             raise ValueError(f"Segments out of range: {r}")
-        for segment in range(r.first, r.first + r.count):
-            values[(r.fid, r.reverse, segment)] = (r.group, False)
-    from_feed = set(values)
-    for r in crowd_runs:
-        if r.group >= tf.G4 or r.first < 0 or r.count < 1 or r.first + r.count > tf.MAX_SEGMENTS_IN_FEATURE:
-            continue
-        for segment in range(r.first, r.first + r.count):
-            key = (r.fid, r.reverse, segment)
-            if key not in from_feed:
-                values[key] = (r.group, True)
+    usable = [r for r in crowd_runs if _usable_crowd_run(r)]
+    ordered_feed = sorted(feed, key=lambda r: (r.fid, r.reverse, r.first))
+    # (fid, reverse) -> (first, end, priority, group, crowd); every feed run outranks every crowd run.
+    by_road: Dict[Tuple[int, bool], List[Tuple[int, int, int, int, bool]]] = {}
+    for priority, r in enumerate(usable + ordered_feed):
+        by_road.setdefault((r.fid, r.reverse), []).append((r.first, r.first + r.count, priority, r.group, r.crowd))
     merged: List[tf.Run] = []
-    for (fid, reverse, segment), (group, crowd) in sorted(values.items()):
-        last = merged[-1] if merged else None
-        if (last is not None and (last.fid, last.reverse, last.group, last.crowd) == (fid, reverse, group, crowd)
-                and last.first + last.count == segment):
-            merged[-1] = last._replace(count=last.count + 1)
-        else:
-            merged.append(tf.Run(fid, segment, 1, reverse, group, crowd))
+    for (fid, reverse), intervals in sorted(by_road.items()):
+        intervals.sort()
+        bounds = sorted({i[0] for i in intervals} | {i[1] for i in intervals})
+        active: List[Tuple[int, int, int, bool]] = []  # a heap of (-priority, end, group, crowd)
+        n = 0
+        for start, stop in zip(bounds, bounds[1:]):
+            while n < len(intervals) and intervals[n][0] <= start:
+                first, end, priority, group, crowd = intervals[n]
+                heapq.heappush(active, (-priority, end, group, crowd))
+                n += 1
+            while active and active[0][1] <= start:
+                heapq.heappop(active)
+            if not active:
+                continue
+            _, _, group, crowd = active[0]
+            last = merged[-1] if merged else None
+            if (last is not None and (last.fid, last.reverse, last.group, last.crowd) == (fid, reverse, group, crowd)
+                    and last.first + last.count == start):
+                merged[-1] = last._replace(count=stop - last.first)
+            else:
+                merged.append(tf.Run(fid, start, stop - start, reverse, group, crowd))
     return merged
 
 
-def runs_with_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> Tuple[List[tf.Run], bool]:
-    """The runs of a file, and whether the crowd runs were left out: the feed's traffic is never dropped to make
-    room for the crowd's within MAX_SEGMENTS. Without crowd runs the runs of the feed are as they were."""
+def runs_with_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> Tuple[List[tf.Run], Optional[str]]:
+    """The runs of a file, and why the crowd runs were left out, or None.
+
+    The crowd state is not to be trusted, and the feed's traffic is never worse off for it: crowd runs that, with
+    the feed's, could exceed MAX_SEGMENTS are left out before any work, and so are crowd runs for which the merge
+    fails in any way. Without crowd runs the runs of the feed are as they were.
+    """
     if not crowd_runs:
-        return feed, False
-    merged = merge_crowd(feed, crowd_runs)
-    if sum(r.count for r in merged) > tf.MAX_SEGMENTS:
-        return feed, True
-    return merged, False
+        return feed, None
+    try:
+        segments = sum(r.count for r in feed) + sum(r.count for r in crowd_runs if _usable_crowd_run(r))
+        if segments > tf.MAX_SEGMENTS:
+            return feed, f"crowd runs left out: with them more than {tf.MAX_SEGMENTS} segments"
+        return merge_crowd(feed, crowd_runs), None
+    except Exception as e:
+        # A feed run that tf.encode() refuses is refused there, as without the crowd.
+        return feed, f"crowd runs left out: {type(e).__name__}"
 
 
 def load_regions(match_dir: str) -> Regions:
@@ -200,10 +223,9 @@ def write_files(
     for (version, region), matching in regions.items():
         # A region that cannot be written must not keep the others from being written.
         try:
-            runs, left_out = runs_with_crowd(build_runs(matching, speeds), (crowd or {}).get((version, region), []))
-            if left_out:
-                log.warning("%d/%s: crowd runs left out, the file would have more than %d segments", version, region,
-                            tf.MAX_SEGMENTS)
+            runs, problem = runs_with_crowd(build_runs(matching, speeds), (crowd or {}).get((version, region), []))
+            if problem:
+                log.warning("%d/%s: %s", version, region, problem)
             data = tf.encode(runs, timestamp)
             version_dir = os.path.join(out_dir, str(version))
             os.makedirs(version_dir, exist_ok=True)
