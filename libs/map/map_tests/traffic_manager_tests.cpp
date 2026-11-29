@@ -3,6 +3,8 @@
 #include "map/framework.hpp"
 #include "map/traffic_manager.hpp"
 
+#include "traffic/incidents.hpp"
+
 #include "platform/settings.hpp"
 
 #include <chrono>
@@ -133,5 +135,134 @@ UNIT_TEST(TrafficManager_SameTrafficAgainChangesNothing)
 
   TEST(!TrafficManager::ChangesTraffic(Action::Keep, true, true), ());
   TEST(!TrafficManager::ChangesTraffic(Action::RequestAgain, false, false), ());
+}
+namespace
+{
+using Clock = std::chrono::steady_clock;
+using A = traffic::TrafficInfo::Availability;
+uint64_t constexpr kNow = 1795825650;
+
+std::vector<traffic::Incident> SomeIncidents(std::string const & detail = "Debris")
+{
+  traffic::Incident incident;
+  incident.m_kind = traffic::IncidentKind::Hazard;
+  incident.m_position = ms::LatLon(44.9, -93.25);
+  incident.m_detail = detail;
+  return {incident};
+}
+
+traffic::IncidentsResponse File(std::vector<traffic::Incident> const & items, uint64_t madeAt = kNow - 60)
+{
+  traffic::IncidentsResponse response;
+  response.m_availability = A::IsAvailable;
+  response.m_isNewData = true;
+  response.m_incidents = {madeAt, items};
+  response.m_serverTime = kNow;
+  return response;
+}
+
+traffic::IncidentsResponse NotModified()
+{
+  traffic::IncidentsResponse response;
+  response.m_availability = A::IsAvailable;
+  response.m_serverTime = kNow;
+  return response;
+}
+}  // namespace
+
+// Incidents are handed on when they change, and only then: a server writes its files again every few minutes.
+UNIT_TEST(TrafficManager_IncidentsAreHandedOnOncePerChange)
+{
+  TrafficManager::IncidentsEntry entry;
+  auto const t = Clock::now();
+  auto change = TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents()), kNow, t);
+  TEST(change.m_handOn, ());
+  TEST_EQUAL(*change.m_handOn, SomeIncidents(), ());
+  TEST(!change.m_forgetETag, ());
+
+  TEST(!TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents(), kNow - 30), kNow, t).m_handOn, ());
+  TEST(!TrafficManager::ApplyIncidentsResponse(entry, NotModified(), kNow, t).m_handOn, ());
+
+  change = TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents("Gravel")), kNow, t);
+  TEST(change.m_handOn, ());
+  TEST_EQUAL(*change.m_handOn, SomeIncidents("Gravel"), ());
+}
+
+// A file without incidents removes those handed on before; none where there were none is not handed on.
+UNIT_TEST(TrafficManager_EmptyIncidentsFileClearsThem)
+{
+  TrafficManager::IncidentsEntry entry;
+  auto const t = Clock::now();
+  TEST(!TrafficManager::ApplyIncidentsResponse(entry, File({}), kNow, t).m_handOn, ());
+  TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents()), kNow, t);
+  auto const change = TrafficManager::ApplyIncidentsResponse(entry, File({}), kNow, t);
+  TEST(change.m_handOn && change.m_handOn->empty(), ());
+  TEST(entry.m_items.empty(), ());
+}
+
+// Older than 15 minutes by the clock of the server is no incidents, as a file or as "not modified".
+UNIT_TEST(TrafficManager_OutdatedIncidentsAreCleared)
+{
+  auto const t = Clock::now();
+  {
+    TrafficManager::IncidentsEntry entry;
+    TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents()), kNow, t);
+    auto const change = TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents(), kNow - 16 * 60), kNow, t);
+    TEST(change.m_handOn && change.m_handOn->empty(), ());
+  }
+  {
+    TrafficManager::IncidentsEntry entry;
+    TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents(), kNow - 14 * 60), kNow, t);
+    TEST(!TrafficManager::ApplyIncidentsResponse(entry, NotModified(), kNow, t).m_handOn, ());
+    auto const change = TrafficManager::ApplyIncidentsResponse(entry, NotModified(), kNow + 2 * 60, t);
+    TEST(change.m_handOn && change.m_handOn->empty(), ());
+    // What is gone stays gone: "not modified" after it changes nothing again.
+    TEST(!TrafficManager::ApplyIncidentsResponse(entry, NotModified(), kNow + 3 * 60, t).m_handOn, ());
+  }
+  {
+    // A file that is not dated is never too old.
+    TrafficManager::IncidentsEntry entry;
+    TEST(TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents(), 0), kNow, t).m_handOn, ());
+  }
+}
+
+// "Not modified" when nothing was read before (the layer went off and on meanwhile) asks for the file again.
+UNIT_TEST(TrafficManager_IncidentsNotModifiedWithoutAFileAreRequestedAgain)
+{
+  TrafficManager::IncidentsEntry entry;
+  auto const change = TrafficManager::ApplyIncidentsResponse(entry, NotModified(), kNow, Clock::now());
+  TEST(!change.m_handOn, ());
+  TEST(change.m_forgetETag, ());
+  TEST(!entry.m_isLoaded, ());
+}
+
+// A 404 is no incidents; without an answer the last ones are kept for six minutes.
+UNIT_TEST(TrafficManager_IncidentsAfterFailedRequests)
+{
+  using std::chrono::minutes;
+  auto const t = Clock::now();
+  {
+    TrafficManager::IncidentsEntry entry;
+    TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents()), kNow, t);
+    TEST(!TrafficManager::ApplyIncidentsFailure(entry, A::Unknown, t + minutes(5)).m_handOn, ());
+    TEST_EQUAL(entry.m_items, SomeIncidents(), ());
+    auto const change = TrafficManager::ApplyIncidentsFailure(entry, A::Unknown, t + minutes(6));
+    TEST(change.m_handOn && change.m_handOn->empty(), ());
+    TEST(change.m_forgetETag, ());
+    TEST(!TrafficManager::ApplyIncidentsFailure(entry, A::Unknown, t + minutes(7)).m_handOn, ());
+  }
+  for (auto const a : {A::NoData, A::ExpiredData, A::ExpiredApp})
+  {
+    TrafficManager::IncidentsEntry entry;
+    TrafficManager::ApplyIncidentsResponse(entry, File(SomeIncidents()), kNow, t);
+    auto const change = TrafficManager::ApplyIncidentsFailure(entry, a, t);
+    TEST(change.m_handOn && change.m_handOn->empty(), (a));
+    TEST(!entry.m_isLoaded, (a));
+  }
+  {
+    // Nothing to remove where there was nothing.
+    TrafficManager::IncidentsEntry entry;
+    TEST(!TrafficManager::ApplyIncidentsFailure(entry, A::NoData, t).m_handOn, ());
+  }
 }
 }  // namespace traffic_manager_tests

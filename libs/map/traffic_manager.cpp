@@ -14,6 +14,15 @@ namespace
 auto constexpr kUpdateInterval = minutes(1);
 auto constexpr kOutdatedDataTimeout = minutes(5) + kUpdateInterval;
 auto constexpr kNetworkErrorTimeout = minutes(20);
+
+// The time of the server if it says it, so that a device with a wrong clock sees the same data; in seconds since
+// the epoch.
+uint64_t NowByServer(uint64_t serverTime)
+{
+  if (serverTime != 0)
+    return serverTime;
+  return static_cast<uint64_t>(duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
+}
 }  // namespace
 
 TrafficManager::CacheEntry::CacheEntry()
@@ -85,6 +94,12 @@ void TrafficManager::SetEnabledListener(EnabledChangedFn const & onEnabledChange
   m_onEnabledChangedFn = onEnabledChangedFn;
 }
 
+void TrafficManager::SetIncidentsListener(IncidentsFn const & onIncidentsFn)
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  m_onIncidentsFn = onIncidentsFn;
+}
+
 void TrafficManager::SetEnabled(bool enabled)
 {
   {
@@ -116,6 +131,11 @@ void TrafficManager::Clear()
 
 void TrafficManager::ClearImpl()
 {
+  for (auto const & [mwmId, entry] : m_mwmCache)
+    ForgetIncidents(mwmId, entry);
+  if (!m_incidentsToClear.empty())
+    m_condition.notify_one();
+
   m_currentCacheSizeBytes = 0;
   m_mwmCache.clear();
   m_lastDrapeMwmsByRect.clear();
@@ -124,6 +144,7 @@ void TrafficManager::ClearImpl()
   m_activeRoutingMwms.clear();
   m_requestedMwms.clear();
   m_trafficETags.clear();
+  m_incidentsETags.clear();
 }
 
 void TrafficManager::SetDrapeEngine(ref_ptr<df::DrapeEngine> engine)
@@ -258,24 +279,163 @@ void TrafficManager::ThreadRoutine()
           if (m_mwmCache.find(mwm) != m_mwmCache.end())
             m_trafficETags[mwm] = tag;
         }
+        auto const availability = info.GetAvailability();
         OnTrafficDataResponse(std::move(info));
+        RequestIncidents(mwm, availability);
       }
       else
       {
         LOG(LWARNING, ("Traffic request failed. Mwm =", mwm));
+        auto const availability = info.GetAvailability();
         OnTrafficRequestFailed(std::move(info));
+        RequestIncidents(mwm, availability);
       }
     }
     mwms.clear();
+    // The regions that lost their incidents while there was nothing to request.
+    IncidentsCalls calls;
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      calls = TakeIncidentsCalls({}, {});
+    }
+    CallIncidentsListener(calls);
   }
+}
+
+void TrafficManager::RequestIncidents(MwmSet::MwmId const & mwmId,
+                                      traffic::TrafficInfo::Availability trafficAvailability)
+{
+  std::string tag;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_mwmCache.find(mwmId) == m_mwmCache.end())
+      return;
+    tag = m_incidentsETags[mwmId];
+  }
+
+  // A server or a network that did not answer the traffic request would only make this one wait as long.
+  traffic::IncidentsResponse response;
+  bool const isTrafficAnswered = trafficAvailability != traffic::TrafficInfo::Availability::Unknown;
+  bool const isAnswered = isTrafficAnswered && traffic::ReceiveIncidents(mwmId, m_currentDataVersion, tag, response);
+
+  IncidentsCalls calls;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto const it = m_mwmCache.find(mwmId);
+    if (it == m_mwmCache.end())
+      return;
+
+    IncidentsChange change;
+    if (isAnswered)
+    {
+      auto const now = NowByServer(response.m_serverTime);
+      bool const isNewData = response.m_isNewData;
+      change = ApplyIncidentsResponse(it->second.m_incidents, std::move(response), now, steady_clock::now());
+      if (isNewData)
+        m_incidentsETags[mwmId] = tag;
+    }
+    else
+    {
+      if (isTrafficAnswered)
+        LOG(LWARNING, ("Incidents request failed. Mwm =", mwmId));
+      change = ApplyIncidentsFailure(it->second.m_incidents, response.m_availability, steady_clock::now());
+    }
+    if (change.m_forgetETag)
+      m_incidentsETags.erase(mwmId);
+    calls = TakeIncidentsCalls(mwmId, std::move(change.m_handOn));
+  }
+  CallIncidentsListener(calls);
+}
+
+TrafficManager::IncidentsCalls TrafficManager::TakeIncidentsCalls(
+    MwmSet::MwmId const & mwmId, std::optional<std::vector<traffic::Incident>> && handOn)
+{
+  // The regions that lost their incidents before |handOn| was made come first: one of them may be |mwmId|,
+  // which came back meanwhile. A region that loses them later is told after it.
+  IncidentsCalls calls;
+  for (auto const & id : m_incidentsToClear)
+    calls.emplace_back(id, std::vector<traffic::Incident>());
+  m_incidentsToClear.clear();
+  if (handOn)
+    calls.emplace_back(mwmId, std::move(*handOn));
+  return calls;
+}
+
+void TrafficManager::CallIncidentsListener(IncidentsCalls const & calls)
+{
+  if (calls.empty())
+    return;
+  IncidentsFn fn;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    fn = m_onIncidentsFn;
+  }
+  if (!fn)
+    return;
+  for (auto const & [mwmId, incidents] : calls)
+    fn(mwmId, incidents);
+}
+
+void TrafficManager::ForgetIncidents(MwmSet::MwmId const & mwmId, CacheEntry const & entry)
+{
+  if (!entry.m_incidents.m_items.empty())
+    m_incidentsToClear.push_back(mwmId);
+}
+
+// static
+TrafficManager::IncidentsChange TrafficManager::ApplyIncidentsResponse(IncidentsEntry & entry,
+                                                                       traffic::IncidentsResponse && response,
+                                                                       uint64_t now, steady_clock::time_point steadyNow)
+{
+  auto & items = response.m_incidents.m_items;
+  auto const timestamp = response.m_isNewData ? response.m_incidents.m_timestamp : entry.m_timestamp;
+  bool const isOutdated = traffic::TrafficInfo::IsOutdated(timestamp, now);
+  auto const action = ActionForResponse(response.m_isNewData, !items.empty(), entry.m_isLoaded, isOutdated);
+
+  IncidentsChange change;
+  if (action == ResponseAction::RequestAgain)
+  {
+    change.m_forgetETag = true;
+    return change;
+  }
+  entry.m_isLoaded = true;
+  entry.m_lastResponseTime = steadyNow;
+  if (action == ResponseAction::Keep)
+    return change;
+
+  if (action == ResponseAction::Clear)
+    items.clear();
+  bool const hadIncidents = !entry.m_items.empty();
+  if (ChangesTraffic(action, hadIncidents, items == entry.m_items))
+    change.m_handOn = items;
+  // Nothing is kept of incidents that are not used, so that "not modified" after them does not clear them again.
+  entry.m_timestamp = action == ResponseAction::Update ? response.m_incidents.m_timestamp : 0;
+  entry.m_items = std::move(items);
+  return change;
+}
+
+// static
+TrafficManager::IncidentsChange TrafficManager::ApplyIncidentsFailure(IncidentsEntry & entry,
+                                                                      traffic::TrafficInfo::Availability availability,
+                                                                      steady_clock::time_point steadyNow)
+{
+  IncidentsChange change;
+  if (!entry.m_isLoaded || !ShouldDropData(availability, steadyNow - entry.m_lastResponseTime))
+    return change;
+
+  change.m_forgetETag = true;
+  if (!entry.m_items.empty())
+    change.m_handOn = std::vector<traffic::Incident>();
+  entry = {};
+  return change;
 }
 
 bool TrafficManager::WaitForRequest(std::vector<MwmSet::MwmId> & mwms)
 {
   std::unique_lock<std::mutex> lock(m_mutex);
 
-  bool const timeout =
-      !m_condition.wait_for(lock, kUpdateInterval, [this] { return !m_isRunning || !m_requestedMwms.empty(); });
+  auto const hasWork = [this] { return !m_isRunning || !m_requestedMwms.empty() || !m_incidentsToClear.empty(); };
+  bool const timeout = !m_condition.wait_for(lock, kUpdateInterval, hasWork);
 
   if (!m_isRunning)
     return false;
@@ -406,10 +566,7 @@ void TrafficManager::OnTrafficDataResponse(traffic::TrafficInfo && info)
       return;
 
     // The server answers but the traffic it has may be old: a publisher that stopped leaves its last files behind.
-    // By the clock of the server if it says the time, so that a device with a wrong clock sees the same traffic.
-    auto const now = info.GetServerTime() != 0
-                         ? info.GetServerTime()
-                         : static_cast<uint64_t>(duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
+    auto const now = NowByServer(info.GetServerTime());
     auto const timestamp = info.IsNewData() ? info.GetTimestamp() : it->second.m_dataTimestamp;
     bool const isOutdated = traffic::TrafficInfo::IsOutdated(timestamp, now);
     action = ActionForResponse(info.IsNewData(), !info.GetColoring().empty(), it->second.m_isLoaded, isOutdated);
@@ -514,8 +671,12 @@ void TrafficManager::ClearCache(MwmSet::MwmId const & mwmId)
 
     GetPlatform().RunTask(Platform::Thread::Gui, [this, mwmId]() { m_observer.OnTrafficInfoRemoved(mwmId); });
   }
+  ForgetIncidents(mwmId, it->second);
+  if (!m_incidentsToClear.empty())
+    m_condition.notify_one();
   m_mwmCache.erase(it);
   m_trafficETags.erase(mwmId);
+  m_incidentsETags.erase(mwmId);
   m_activeDrapeMwms.erase(mwmId);
   m_activeRoutingMwms.erase(mwmId);
   m_lastDrapeMwmsByRect.clear();
@@ -681,3 +842,4 @@ std::string DebugPrint(TrafficManager::TrafficState state)
   }
   return "Unknown";
 }
+

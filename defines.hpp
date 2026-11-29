@@ -114,6 +114,7 @@ auto constexpr TMP_OFFSETS_EXT = OFFSET_EXT EXTENSION_TMP;
 #define TEMP_ADDR_EXTENSION ".tempaddr"
 
 #define TRAFFIC_FILE_EXTENSION ".traffic"
+#define TRAFFIC_INCIDENTS_FILE_EXTENSION ".incidents"
 
 #define SKIPPED_ELEMENTS_FILE "skipped_elements.json"
 

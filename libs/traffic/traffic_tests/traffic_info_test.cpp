@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "defines.hpp"
 #include "private.h"
 
 // Needed to access private method TraffficInfo::UpdateTrafficData
@@ -451,11 +452,12 @@ UNIT_TEST(TrafficInfo_BadKeysThrow)
 
 UNIT_TEST(TrafficInfo_MakeRemoteURL)
 {
-  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "US_Minnesota_Minneapolis", 261115),
+  auto const kExt = TRAFFIC_FILE_EXTENSION;
+  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "US_Minnesota_Minneapolis", 261115, kExt),
              "http://h/t/261115/US_Minnesota_Minneapolis.traffic", ());
-  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "Cote d'Ivoire", 261115),
+  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "Cote d'Ivoire", 261115, kExt),
              "http://h/t/261115/Cote%20d%27Ivoire.traffic", ());
-  TEST_EQUAL(TrafficInfo::MakeRemoteURL("", "US_Minnesota_Minneapolis", 261115), "", ());
+  TEST_EQUAL(TrafficInfo::MakeRemoteURL("", "US_Minnesota_Minneapolis", 261115, kExt), "", ());
 }
 
 UNIT_TEST(TrafficInfo_BaseUrlOverride)

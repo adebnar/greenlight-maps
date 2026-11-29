@@ -12,11 +12,6 @@
 #include <utility>
 #include <vector>
 
-namespace platform
-{
-class HttpClient;
-}
-
 namespace traffic
 {
 inline constexpr std::string_view kBaseUrlSettingsKey = "TrafficBaseUrl";
@@ -26,6 +21,15 @@ inline constexpr std::string_view kBaseUrlSettingsKey = "TrafficBaseUrl";
 std::string GetBaseUrl();
 // Sets the runtime override of the traffic data URL. An empty |url| removes the override.
 void SetBaseUrl(std::string const & url);
+
+// How a request of a file of a region ended, see RequestRegionFile().
+enum class RegionFileStatus
+{
+  New,
+  NotChanged,
+  NotFound,
+  Error,
+};
 
 // Where the information about a road segment comes from.
 enum class Provenance : uint8_t
@@ -116,8 +120,10 @@ public:
 
   TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion);
 
+  // The URL of the file of region |name| with |extension|, such as TRAFFIC_FILE_EXTENSION.
   // Returns an empty string if |baseUrl| is empty.
-  static std::string MakeRemoteURL(std::string const & baseUrl, std::string const & name, uint64_t version);
+  static std::string MakeRemoteURL(std::string const & baseUrl, std::string const & name, uint64_t version,
+                                   std::string_view extension);
 
   // Interprets the body of a 404 response, which is expected to hold the map data version
   // the server has traffic for. Any other body means that there is no data.
@@ -197,26 +203,16 @@ public:
                                        uint64_t & timestamp);
 
 private:
-  enum class ServerDataStatus
-  {
-    New,
-    NotChanged,
-    NotFound,
-    Error,
-  };
-
   friend void UnitTest_TrafficInfo_UpdateTrafficData();
   friend void UnitTest_TrafficInfo_UpdateTrafficData_LastValueOfSegmentWins();
   friend void UnitTest_TrafficInfo_ContentHash();
 
   // Tries to read the traffic values from server into |values|.
   // |etag| is changed only if new values were read.
-  ServerDataStatus ReceiveTrafficValues(std::string & etag, SegmentValues & values);
+  RegionFileStatus ReceiveTrafficValues(std::string & etag, SegmentValues & values);
 
   // Replaces the coloring with |values|. If a segment is there twice, its last value is used.
   void UpdateTrafficData(SegmentValues const & values);
-
-  ServerDataStatus ProcessFailure(platform::HttpClient const & request, int64_t const mwmVersion);
 
   // The mapping from feature segments to speed groups (see speed_groups.hpp).
   Coloring m_coloring;
@@ -231,6 +227,30 @@ private:
   uint64_t m_serverTime = 0;
   int64_t m_currentDataVersion = 0;
 };
+
+// The answer to a request of a file of a region: the traffic file or the incidents file.
+struct RegionFileResponse
+{
+  RegionFileStatus m_status = RegionFileStatus::Error;
+  // What the server has for the region: IsAvailable for New and NotChanged, from the body for NotFound
+  // (see TrafficInfo::AvailabilityFor404()), Unknown for an error.
+  TrafficInfo::Availability m_availability = TrafficInfo::Availability::Unknown;
+  // The file and its ETag if New; the tag is empty if the server did not send one.
+  std::string m_contents;
+  std::string m_etag;
+  // The Date header of any answer, in seconds since the epoch; zero if the server did not say.
+  uint64_t m_serverTime = 0;
+};
+
+// Inflates the zlib stream |data| of a file from the server. Throws Reader::Exception if |data| is not one
+// complete stream with nothing after it, or if it inflates to more than |maxSize| bytes: a small download
+// must not take all the memory.
+std::vector<uint8_t> InflateRegionFile(std::vector<uint8_t> const & data, size_t maxSize);
+
+// Requests the file with |extension| of |mwmId| from GetBaseUrl(), with |etag| for "not modified".
+// *NOTE* This function must not be called on the UI thread.
+RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_view extension,
+                                     std::string const & etag, int64_t currentDataVersion);
 
 class TrafficObserver
 {

@@ -96,7 +96,7 @@ public:
   BoundedInserter & operator=(uint8_t value)
   {
     if (m_out->size() >= m_maxSize)
-      MYTHROW(Reader::Exception, ("Traffic values decompress to more than", m_maxSize, "bytes."));
+      MYTHROW(Reader::Exception, ("A traffic file decompresses to more than", m_maxSize, "bytes."));
     m_out->push_back(value);
     return *this;
   }
@@ -148,7 +148,8 @@ TrafficInfo::TrafficInfo(MwmSet::MwmId const & mwmId, int64_t currentDataVersion
 }
 
 // static
-std::string TrafficInfo::MakeRemoteURL(std::string const & baseUrl, std::string const & name, uint64_t version)
+std::string TrafficInfo::MakeRemoteURL(std::string const & baseUrl, std::string const & name, uint64_t version,
+                                       std::string_view extension)
 {
   if (baseUrl.empty())
     return {};
@@ -157,7 +158,7 @@ std::string TrafficInfo::MakeRemoteURL(std::string const & baseUrl, std::string 
   ss << baseUrl;
   if (version != 0)
     ss << version << "/";
-  ss << url::UrlEncode(name) << TRAFFIC_FILE_EXTENSION;
+  ss << url::UrlEncode(name) << extension;
   return ss.str();
 }
 
@@ -265,13 +266,13 @@ bool TrafficInfo::ReceiveTrafficData(std::string & etag)
   m_serverTime = 0;
   switch (ReceiveTrafficValues(etag, values))
   {
-  case ServerDataStatus::New:
+  case RegionFileStatus::New:
     UpdateTrafficData(values);
     m_isNewData = true;
     return true;
-  case ServerDataStatus::NotChanged: return true;
-  case ServerDataStatus::NotFound:
-  case ServerDataStatus::Error: return false;
+  case RegionFileStatus::NotChanged: return true;
+  case RegionFileStatus::NotFound:
+  case RegionFileStatus::Error: return false;
   }
   return false;
 }
@@ -544,18 +545,9 @@ void TrafficInfo::SerializeTrafficValues(SegmentValues const & values, uint64_t 
 void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result,
                                            uint64_t & timestamp)
 {
-  using Inflate = coding::ZLib::Inflate;
-
-  if (data.empty())
-    MYTHROW(Reader::Exception, ("Empty traffic values."));
-
-  std::vector<uint8_t> decompressedData;
-
   // A version byte, the timestamp, the number of runs and the runs themselves.
   size_t constexpr kMaxDecompressedSize = 1 + 10 + 10 + kMaxSegmentsCount * kMaxRunSize;
-  Inflate inflate(Inflate::Format::ZLib);
-  if (!inflate(data.data(), data.size(), BoundedInserter(decompressedData, kMaxDecompressedSize)))
-    MYTHROW(Reader::Exception, ("Traffic values are not a complete zlib stream."));
+  auto const decompressedData = InflateRegionFile(data, kMaxDecompressedSize);
 
   MemReaderWithExceptions memReader(decompressedData.data(), decompressedData.size());
   ReaderSource<decltype(memReader)> src(memReader);
@@ -608,56 +600,27 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, Se
   timestamp = madeAt;
 }
 
-TrafficInfo::ServerDataStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, SegmentValues & values)
+RegionFileStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, SegmentValues & values)
 {
-  if (!m_mwmId.IsAlive())
-    return ServerDataStatus::Error;
-
-  auto const & info = m_mwmId.GetInfo();
-  if (!info)
-    return ServerDataStatus::Error;
-
-  auto const version = info->GetVersion();
-  std::string const url = MakeRemoteURL(GetBaseUrl(), info->GetCountryName(), version);
-
-  if (url.empty())
-    return ServerDataStatus::Error;
-
-  platform::HttpClient request(url);
-  request.LoadHeaders(true);
-  request.SetRawHeader("If-None-Match", etag);
-
-  bool const isAnswered = request.RunHttpRequest();
-  if (isAnswered)
-  {
-    // Of any answer: "not modified" comes with the time of the server as well.
-    auto const & answerHeaders = request.GetHeaders();
-    if (auto const date = answerHeaders.find(kDate); date != answerHeaders.end())
-      m_serverTime = ParseHttpDate(date->second);
-  }
-  if (!isAnswered || request.ErrorCode() != 200)
-    return ProcessFailure(request, version);
+  auto response = RequestRegionFile(m_mwmId, TRAFFIC_FILE_EXTENSION, etag, m_currentDataVersion);
+  m_serverTime = response.m_serverTime;
+  m_availability = response.m_availability;
+  if (response.m_status != RegionFileStatus::New)
+    return response.m_status;
   try
   {
-    std::string const & response = request.ServerResponse();
-    std::vector<uint8_t> contents(response.cbegin(), response.cend());
+    std::vector<uint8_t> const contents(response.m_contents.cbegin(), response.m_contents.cend());
     DeserializeTrafficValues(contents, values, m_timestamp);
   }
   catch (Reader::Exception const & e)
   {
     m_availability = Availability::NoData;
-    LOG(LWARNING, ("Could not read traffic values received from server. MWM:", info->GetCountryName(),
-                   "Version:", info->GetVersion()));
-    return ServerDataStatus::Error;
+    LOG(LWARNING, ("Could not read traffic values received from server. MWM:", m_mwmId, e.Msg()));
+    return RegionFileStatus::Error;
   }
-  // Update ETag for this MWM.
-  auto const & headers = request.GetHeaders();
-  auto const it = headers.find(kETag);
   // The tag of an earlier answer does not describe this one.
-  etag = it != headers.end() ? it->second : std::string();
-
-  m_availability = Availability::IsAvailable;
-  return ServerDataStatus::New;
+  etag = std::move(response.m_etag);
+  return RegionFileStatus::New;
 }
 
 void TrafficInfo::UpdateTrafficData(SegmentValues const & values)
@@ -677,26 +640,70 @@ void TrafficInfo::UpdateTrafficData(SegmentValues const & values)
   }
 }
 
-TrafficInfo::ServerDataStatus TrafficInfo::ProcessFailure(platform::HttpClient const & request,
-                                                          int64_t const mwmVersion)
+std::vector<uint8_t> InflateRegionFile(std::vector<uint8_t> const & data, size_t maxSize)
 {
+  using Inflate = coding::ZLib::Inflate;
+
+  if (data.empty())
+    MYTHROW(Reader::Exception, ("An empty traffic file."));
+
+  std::vector<uint8_t> result;
+  Inflate inflate(Inflate::Format::ZLib);
+  // False also if there are bytes after the end of the stream.
+  if (!inflate(data.data(), data.size(), BoundedInserter(result, maxSize)))
+    MYTHROW(Reader::Exception, ("A traffic file is not a complete zlib stream."));
+  return result;
+}
+
+RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_view extension,
+                                     std::string const & etag, int64_t currentDataVersion)
+{
+  RegionFileResponse response;
+  if (!mwmId.IsAlive())
+    return response;
+
+  auto const & info = mwmId.GetInfo();
+  if (!info)
+    return response;
+
+  auto const version = info->GetVersion();
+  std::string const url = TrafficInfo::MakeRemoteURL(GetBaseUrl(), info->GetCountryName(), version, extension);
+  if (url.empty())
+    return response;
+
+  platform::HttpClient request(url);
+  request.LoadHeaders(true);
+  request.SetRawHeader("If-None-Match", etag);
+
+  if (!request.RunHttpRequest())
+    return response;
+
+  // Of any answer: "not modified" comes with the time of the server as well.
+  auto const & headers = request.GetHeaders();
+  if (auto const date = headers.find(kDate); date != headers.end())
+    response.m_serverTime = TrafficInfo::ParseHttpDate(date->second);
+
   switch (request.ErrorCode())
   {
-  case 404: /* Not Found */
+  case 200:
   {
-    m_availability = AvailabilityFor404(request.ServerResponse(), mwmVersion, m_currentDataVersion);
-    return ServerDataStatus::NotFound;
+    response.m_status = RegionFileStatus::New;
+    response.m_availability = TrafficInfo::Availability::IsAvailable;
+    response.m_contents = request.ServerResponse();
+    if (auto const it = headers.find(kETag); it != headers.end())
+      response.m_etag = it->second;
+    break;
   }
   case 304: /* Not Modified */
-  {
-    m_availability = Availability::IsAvailable;
-    return ServerDataStatus::NotChanged;
+    response.m_status = RegionFileStatus::NotChanged;
+    response.m_availability = TrafficInfo::Availability::IsAvailable;
+    break;
+  case 404: /* Not Found */
+    response.m_status = RegionFileStatus::NotFound;
+    response.m_availability = TrafficInfo::AvailabilityFor404(request.ServerResponse(), version, currentDataVersion);
+    break;
   }
-  }
-
-  m_availability = Availability::Unknown;
-
-  return ServerDataStatus::Error;
+  return response;
 }
 
 std::string DebugPrint(TrafficInfo::RoadSegmentId const & id)
