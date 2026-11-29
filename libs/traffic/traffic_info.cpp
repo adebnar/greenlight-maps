@@ -52,21 +52,6 @@ size_t constexpr kMaxRunSize = 5 + 3 + 3 + 1;
 // The segment index of a road segment id takes 15 bits.
 uint64_t constexpr kMaxSegmentsInFeature = uint64_t{1} << 15;
 
-// Reads a varuint that takes at most 10 bytes, as any uint64_t does.
-template <typename Source>
-uint64_t ReadVarUintChecked(Source & src)
-{
-  uint64_t result = 0;
-  for (uint8_t shift = 0; shift < 70; shift += 7)
-  {
-    auto const byte = ReadPrimitiveFromSource<uint8_t>(src);
-    result |= static_cast<uint64_t>(byte & 0x7F) << shift;
-    if ((byte & 0x80) == 0)
-      return result;
-  }
-  MYTHROW(Reader::Exception, ("A number in traffic data does not end."));
-}
-
 // Reads a gamma code of a value below 2^|maxBits|. coding::GammaCoder::Decode() trusts its input.
 template <typename BitReaderT>
 uint64_t DecodeGammaChecked(BitReaderT & reader, uint8_t maxBits)
@@ -110,6 +95,22 @@ private:
 };
 
 }  // namespace
+
+uint64_t ReadVarUintChecked(ReaderSource<MemReaderWithExceptions> & src)
+{
+  uint64_t result = 0;
+  for (uint8_t shift = 0; shift < 64; shift += 7)
+  {
+    auto const byte = ReadPrimitiveFromSource<uint8_t>(src);
+    // The 10th byte holds the 64th bit only.
+    if (shift == 63 && byte > 1)
+      MYTHROW(Reader::Exception, ("A number in traffic data does not fit 64 bits."));
+    result |= static_cast<uint64_t>(byte & 0x7F) << shift;
+    if ((byte & 0x80) == 0)
+      return result;
+  }
+  UNREACHABLE();
+}
 
 std::string GetBaseUrl()
 {
@@ -253,18 +254,15 @@ uint64_t TrafficInfo::GetContentHash() const
 
 bool TrafficInfo::ReceiveTrafficData(std::string & etag)
 {
-  // Without a data source there is nothing to request and nothing to report as an error.
-  if (GetBaseUrl().empty())
-  {
-    m_availability = Availability::NoData;
-    return false;
-  }
-
   SegmentValues values;
   m_isNewData = false;
   m_timestamp = 0;
-  m_serverTime = 0;
-  switch (ReceiveTrafficValues(etag, values))
+  auto const response = RequestRegionFile(m_mwmId, TRAFFIC_FILE_EXTENSION, etag, m_currentDataVersion,
+                                          [&](std::vector<uint8_t> const & data)
+  { DeserializeTrafficValues(data, values, m_timestamp); });
+  m_serverTime = response.m_serverTime;
+  m_availability = response.m_availability;
+  switch (response.m_status)
   {
   case RegionFileStatus::New:
     UpdateTrafficData(values);
@@ -600,29 +598,6 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, Se
   timestamp = madeAt;
 }
 
-RegionFileStatus TrafficInfo::ReceiveTrafficValues(std::string & etag, SegmentValues & values)
-{
-  auto response = RequestRegionFile(m_mwmId, TRAFFIC_FILE_EXTENSION, etag, m_currentDataVersion);
-  m_serverTime = response.m_serverTime;
-  m_availability = response.m_availability;
-  if (response.m_status != RegionFileStatus::New)
-    return response.m_status;
-  try
-  {
-    std::vector<uint8_t> const contents(response.m_contents.cbegin(), response.m_contents.cend());
-    DeserializeTrafficValues(contents, values, m_timestamp);
-  }
-  catch (Reader::Exception const & e)
-  {
-    m_availability = Availability::NoData;
-    LOG(LWARNING, ("Could not read traffic values received from server. MWM:", m_mwmId, e.Msg()));
-    return RegionFileStatus::Error;
-  }
-  // The tag of an earlier answer does not describe this one.
-  etag = std::move(response.m_etag);
-  return RegionFileStatus::New;
-}
-
 void TrafficInfo::UpdateTrafficData(SegmentValues const & values)
 {
   m_coloring.clear();
@@ -655,10 +630,18 @@ std::vector<uint8_t> InflateRegionFile(std::vector<uint8_t> const & data, size_t
   return result;
 }
 
-RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_view extension, std::string const & etag,
-                                     int64_t currentDataVersion)
+RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_view extension, std::string & etag,
+                                     int64_t currentDataVersion, DecodeRegionFileFn const & decode)
 {
   RegionFileResponse response;
+  // Without a data source there is nothing to request and nothing to report as an error.
+  auto const baseUrl = GetBaseUrl();
+  if (baseUrl.empty())
+  {
+    response.m_availability = TrafficInfo::Availability::NoData;
+    return response;
+  }
+
   if (!mwmId.IsAlive())
     return response;
 
@@ -667,11 +650,7 @@ RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_vi
     return response;
 
   auto const version = info->GetVersion();
-  std::string const url = TrafficInfo::MakeRemoteURL(GetBaseUrl(), info->GetCountryName(), version, extension);
-  if (url.empty())
-    return response;
-
-  platform::HttpClient request(url);
+  platform::HttpClient request(TrafficInfo::MakeRemoteURL(baseUrl, info->GetCountryName(), version, extension));
   request.LoadHeaders(true);
   request.SetRawHeader("If-None-Match", etag);
 
@@ -687,11 +666,22 @@ RegionFileResponse RequestRegionFile(MwmSet::MwmId const & mwmId, std::string_vi
   {
   case 200:
   {
+    try
+    {
+      auto const & contents = request.ServerResponse();
+      decode(std::vector<uint8_t>(contents.cbegin(), contents.cend()));
+    }
+    catch (Reader::Exception const & e)
+    {
+      response.m_availability = TrafficInfo::Availability::NoData;
+      LOG(LWARNING, ("Could not read the", extension, "file of", mwmId, e.Msg()));
+      return response;
+    }
     response.m_status = RegionFileStatus::New;
     response.m_availability = TrafficInfo::Availability::IsAvailable;
-    response.m_contents = request.ServerResponse();
-    if (auto const it = headers.find(kETag); it != headers.end())
-      response.m_etag = it->second;
+    // The tag of an earlier answer does not describe this one.
+    auto const it = headers.find(kETag);
+    etag = it != headers.end() ? it->second : std::string();
     break;
   }
   case 304: /* Not Modified */

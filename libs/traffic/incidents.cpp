@@ -5,13 +5,11 @@
 #include "coding/reader.hpp"
 
 #include "base/assert.hpp"
-#include "base/logging.hpp"
 #include "base/string_utils.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <sstream>
-#include <utility>
 
 #include <utf8.h>
 
@@ -33,23 +31,6 @@ using Source = ReaderSource<MemReaderWithExceptions>;
 uint8_t ReadByte(Source & src)
 {
   return ReadPrimitiveFromSource<uint8_t>(src);
-}
-
-// A varuint of at most 10 bytes whose value fits 64 bits.
-uint64_t ReadVarUint(Source & src)
-{
-  uint64_t result = 0;
-  for (uint8_t shift = 0; shift < 64; shift += 7)
-  {
-    auto const byte = ReadByte(src);
-    // The 10th byte holds the 64th bit only.
-    if (shift == 63 && byte > 1)
-      MYTHROW(Reader::Exception, ("A number in incidents does not fit 64 bits."));
-    result |= static_cast<uint64_t>(byte & 0x7F) << shift;
-    if ((byte & 0x80) == 0)
-      return result;
-  }
-  UNREACHABLE();
 }
 
 // A code point that is not shown: a control or a format character such as a direction override.
@@ -98,16 +79,16 @@ Incident ReadIncident(Source & src)
   if ((flags & (kReverse | kClosesRoad)) != 0 && (flags & kHasSegment) == 0)
     MYTHROW(Reader::Exception, ("An incident closes a road or has a direction without a segment."));
 
-  auto const lat = ReadVarUint(src);
-  auto const lon = ReadVarUint(src);
+  auto const lat = ReadVarUintChecked(src);
+  auto const lon = ReadVarUintChecked(src);
   if (lat > 180 * kScale || lon > 360 * kScale)
     MYTHROW(Reader::Exception, ("Incident coordinates out of range", lat, lon));
   incident.m_position = ms::LatLon(static_cast<double>(lat) / kScale - 90.0, static_cast<double>(lon) / kScale - 180.0);
 
   if ((flags & kHasSegment) != 0)
   {
-    auto const fid = ReadVarUint(src);
-    auto const idx = ReadVarUint(src);
+    auto const fid = ReadVarUintChecked(src);
+    auto const idx = ReadVarUintChecked(src);
     if (fid > UINT32_MAX || idx >= kMaxSegmentIndex)
       MYTHROW(Reader::Exception, ("Incident segment out of range", fid, idx));
     uint8_t const dir = (flags & kReverse) != 0 ? TrafficInfo::RoadSegmentId::kReverseDirection
@@ -116,7 +97,7 @@ Incident ReadIncident(Source & src)
     incident.m_closesRoad = (flags & kClosesRoad) != 0;
   }
 
-  incident.m_reported = ReadVarUint(src);
+  incident.m_reported = ReadVarUintChecked(src);
 
   auto const numLanes = ReadByte(src);
   if (numLanes > kMaxIncidentLanes)
@@ -150,8 +131,8 @@ Incidents DeserializeIncidents(std::vector<uint8_t> const & data)
     MYTHROW(Reader::Exception, ("Unsupported version of incidents:", version));
 
   Incidents result;
-  result.m_timestamp = ReadVarUint(src);
-  auto const count = ReadVarUint(src);
+  result.m_timestamp = ReadVarUintChecked(src);
+  auto const count = ReadVarUintChecked(src);
   if (count > kMaxIncidents)
     MYTHROW(Reader::Exception, (count, "incidents."));
 
@@ -237,38 +218,13 @@ bool ReceiveIncidents(MwmSet::MwmId const & mwmId, int64_t currentDataVersion, s
                       IncidentsResponse & response)
 {
   response = {};
-  // Without a data source there is nothing to request and nothing to report as an error.
-  if (GetBaseUrl().empty())
-  {
-    response.m_availability = TrafficInfo::Availability::NoData;
-    return false;
-  }
-
-  auto file = RequestRegionFile(mwmId, TRAFFIC_INCIDENTS_FILE_EXTENSION, etag, currentDataVersion);
+  auto const file = RequestRegionFile(mwmId, TRAFFIC_INCIDENTS_FILE_EXTENSION, etag, currentDataVersion,
+                                      [&response](std::vector<uint8_t> const & data)
+  { response.m_incidents = DeserializeIncidents(data); });
   response.m_serverTime = file.m_serverTime;
   response.m_availability = file.m_availability;
-  switch (file.m_status)
-  {
-  case RegionFileStatus::New: break;
-  case RegionFileStatus::NotChanged: return true;
-  case RegionFileStatus::NotFound:
-  case RegionFileStatus::Error: return false;
-  }
-
-  try
-  {
-    response.m_incidents = DeserializeIncidents(std::vector<uint8_t>(file.m_contents.cbegin(), file.m_contents.cend()));
-  }
-  catch (Reader::Exception const & e)
-  {
-    response.m_availability = TrafficInfo::Availability::NoData;
-    LOG(LWARNING, ("Could not read the incidents of", mwmId, e.Msg()));
-    return false;
-  }
-  response.m_isNewData = true;
-  // The tag of an earlier answer does not describe this one.
-  etag = std::move(file.m_etag);
-  return true;
+  response.m_isNewData = file.m_status == RegionFileStatus::New;
+  return file.m_status == RegionFileStatus::New || file.m_status == RegionFileStatus::NotChanged;
 }
 
 std::string DebugPrint(IncidentKind kind)
