@@ -32,19 +32,16 @@ std::string const kUrl = "https://reports.example.org/";
 double constexpr kLimitKmPH = 100.0;
 double constexpr kSlowMPS = 5.0;  // 18 km/h where 100 km/h is the limit
 
-CrowdReporter::Context constexpr kNavigating{
-    .m_isVehicle = true, .m_isOnRouteAndFollowing = true, .m_isTrack = false};
+CrowdReporter::Context constexpr kNavigating{.m_isVehicle = true, .m_isOnRouteAndFollowing = true, .m_isTrack = false};
 
 // A reporter with a sender that keeps its delayed tasks until RunPending(), and a made-up drive on a motorway.
 class Fixture
 {
 public:
   Fixture()
-    : m_reporter(traffic::CrowdReportSender(
-                     [this](std::string const & url, std::string const & body) { m_posted.emplace_back(url, body); },
-                     [this](std::chrono::seconds, std::function<void()> && task)
-                     { m_tasks.push_back(std::move(task)); },
-                     [] { return uint32_t{0}; }),
+    : m_reporter(traffic::CrowdReportSender([this](std::string const & url, std::string const & body)
+  { m_posted.emplace_back(url, body); }, [this](std::chrono::seconds, std::function<void()> && task)
+  { m_tasks.push_back(std::move(task)); }, [] { return uint32_t{0}; }),
                  [this] { return m_url; })
   {}
 
@@ -470,8 +467,7 @@ public:
   }
 
 private:
-  static inline std::vector<std::string> const kKeys = {"TrafficEnabled", "TrafficShareSpeeds",
-                                                        "TrafficReportBaseUrl"};
+  static inline std::vector<std::string> const kKeys = {"TrafficEnabled", "TrafficShareSpeeds", "TrafficReportBaseUrl"};
   std::vector<std::pair<std::string, std::optional<std::string>>> m_saved;
 };
 

@@ -20,9 +20,7 @@ double constexpr kSlowKmPH = 0.2 * kLimitKmPH;
 class Driver
 {
 public:
-  explicit Driver(double startDistM = 2000.0, double totalM = 100000.0)
-    : m_distM(startDistM)
-    , m_totalM(totalM)
+  explicit Driver(double startDistM = 2000.0, double totalM = 100000.0) : m_distM(startDistM), m_totalM(totalM)
   {
     m_proto.m_region = "US_Test";
     m_proto.m_mapVersion = 261110;

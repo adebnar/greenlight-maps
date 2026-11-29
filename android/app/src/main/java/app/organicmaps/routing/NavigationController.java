@@ -242,8 +242,8 @@ public class NavigationController implements TrafficManager.TrafficCallback, Nav
   {
     final String what = context.getString(incidentKindRes(incident.kind));
     final String text = context.getString(R.string.traffic_incident_ahead, what, incident.distance.toString(context));
-    final String details = incident.closesRoad ? context.getString(R.string.traffic_incident_road_closed)
-                                               : incident.lanes;
+    final String details =
+        incident.closesRoad ? context.getString(R.string.traffic_incident_road_closed) : incident.lanes;
     return details.isEmpty() ? text : text + " • " + details;
   }
 

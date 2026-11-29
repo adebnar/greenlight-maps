@@ -202,8 +202,7 @@ public:
 
   // Throws Reader::Exception if |data| is not a complete set of values of the latest version.
   // The data comes from the network, so nothing about it is assumed.
-  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result,
-                                       uint64_t & timestamp);
+  static void DeserializeTrafficValues(std::vector<uint8_t> const & data, SegmentValues & result, uint64_t & timestamp);
 
 private:
   friend void UnitTest_TrafficInfo_UpdateTrafficData();

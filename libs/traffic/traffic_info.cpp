@@ -585,8 +585,8 @@ void TrafficInfo::DeserializeTrafficValues(std::vector<uint8_t> const & data, Se
 
     TrafficValue const value{static_cast<SpeedGroup>(flags & kGroupMask),
                              (flags & kCrowdFlag) != 0 ? Provenance::Crowd : Provenance::Official};
-    uint8_t const dir = (flags & kReverseFlag) != 0 ? RoadSegmentId::kReverseDirection
-                                                    : RoadSegmentId::kForwardDirection;
+    uint8_t const dir =
+        (flags & kReverseFlag) != 0 ? RoadSegmentId::kReverseDirection : RoadSegmentId::kForwardDirection;
     for (uint64_t idx = firstIdx; idx < firstIdx + count; ++idx)
       values.emplace_back(RoadSegmentId(static_cast<uint32_t>(fid), static_cast<uint16_t>(idx), dir), value);
   }

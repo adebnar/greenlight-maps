@@ -24,18 +24,16 @@ struct Fixture
 {
   Fixture()
   {
-    m_sender = std::make_unique<CrowdReportSender>(
-        [this](std::string const & url, std::string const & body) { m_posted.emplace_back(url, body); },
-        [this](std::chrono::seconds delay, std::function<void()> && task)
-        { m_tasks.emplace(delay.count(), std::move(task)); },
-        [this]()
-        {
-          if (m_delays.empty())
-            return uint32_t{0};
-          auto const d = m_delays.front();
-          m_delays.pop();
-          return d;
-        });
+    m_sender = std::make_unique<CrowdReportSender>([this](std::string const & url, std::string const & body)
+    { m_posted.emplace_back(url, body); }, [this](std::chrono::seconds delay, std::function<void()> && task)
+    { m_tasks.emplace(delay.count(), std::move(task)); }, [this]()
+    {
+      if (m_delays.empty())
+        return uint32_t{0};
+      auto const d = m_delays.front();
+      m_delays.pop();
+      return d;
+    });
   }
 
   void RunAll()

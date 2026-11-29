@@ -20,8 +20,8 @@ UNIT_TEST(TrafficRoads_IsTrafficRoad)
     return holder;
   };
 
-  for (auto const * highway : {"motorway", "trunk", "primary", "secondary", "motorway_link", "trunk_link",
-                               "primary_link", "secondary_link"})
+  for (auto const * highway :
+       {"motorway", "trunk", "primary", "secondary", "motorway_link", "trunk_link", "primary_link", "secondary_link"})
     TEST(traffic::IsTrafficRoad(types(highway)), (highway));
   for (auto const * highway : {"tertiary", "residential", "service"})
     TEST(!traffic::IsTrafficRoad(types(highway)), (highway));

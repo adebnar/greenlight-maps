@@ -51,4 +51,3 @@ std::string IncidentWhere(traffic::Incident const & incident, std::string const 
 // How long ago an incident was reported, in seconds since the epoch like |now|: whole minutes within a
 // day, whole hours after; zero within the first minute or for a time ahead of |now|. None if not known.
 std::optional<uint64_t> IncidentReportedAge(uint64_t reported, uint64_t now);
-

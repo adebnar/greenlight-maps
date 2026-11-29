@@ -140,10 +140,10 @@ UNIT_TEST(TrafficInfo_RemoteFile)
 UNIT_TEST(TrafficInfo_Serialization)
 {
   std::vector<TrafficInfo::RoadSegmentId> const keys = {
-      TrafficInfo::RoadSegmentId(0, 0, 0),    TrafficInfo::RoadSegmentId(1, 0, 0),
-      TrafficInfo::RoadSegmentId(1, 0, 1),    TrafficInfo::RoadSegmentId(5, 0, 0),
-      TrafficInfo::RoadSegmentId(5, 0, 1),    TrafficInfo::RoadSegmentId(5, 1, 0),
-      TrafficInfo::RoadSegmentId(5, 1, 1),    TrafficInfo::RoadSegmentId(4294967295, 0, 0),
+      TrafficInfo::RoadSegmentId(0, 0, 0), TrafficInfo::RoadSegmentId(1, 0, 0),
+      TrafficInfo::RoadSegmentId(1, 0, 1), TrafficInfo::RoadSegmentId(5, 0, 0),
+      TrafficInfo::RoadSegmentId(5, 0, 1), TrafficInfo::RoadSegmentId(5, 1, 0),
+      TrafficInfo::RoadSegmentId(5, 1, 1), TrafficInfo::RoadSegmentId(4294967295, 0, 0),
   };
 
   std::vector<uint8_t> buf;
@@ -194,7 +194,8 @@ UNIT_TEST(TrafficInfo_Values_EmptyRoundTrip)
 // The file says when it was made, so that the app can tell that a server has stopped making them.
 UNIT_TEST(TrafficInfo_Values_TimestampRoundTrip)
 {
-  TrafficInfo::SegmentValues const values = {{TrafficInfo::RoadSegmentId(5, 1, 0), {SpeedGroup::G2, Provenance::Official}}};
+  TrafficInfo::SegmentValues const values = {
+      {TrafficInfo::RoadSegmentId(5, 1, 0), {SpeedGroup::G2, Provenance::Official}}};
   for (uint64_t const written : {uint64_t{0}, uint64_t{1}, uint64_t{1795825650}, uint64_t{1} << 40})
   {
     std::vector<uint8_t> buf;
@@ -210,15 +211,18 @@ UNIT_TEST(TrafficInfo_Values_TimestampRoundTrip)
   TrafficInfo::SegmentValues out;
   uint64_t timestamp = 77;
   TEST(ThrowsReaderException([&]
-  { TrafficInfo::DeserializeTrafficValues(Deflated({TrafficInfo::kLatestValuesVersion, 5, 1}), out, timestamp); }), ());
+  { TrafficInfo::DeserializeTrafficValues(Deflated({TrafficInfo::kLatestValuesVersion, 5, 1}), out, timestamp); }),
+       ());
   TEST_EQUAL(timestamp, 77, ());
   // A timestamp that never ends.
-  TEST(ThrowsReaderException([&]
+  TEST(ThrowsReaderException(
+           [&]
   {
     TrafficInfo::DeserializeTrafficValues(
         Deflated({TrafficInfo::kLatestValuesVersion, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}),
         out, timestamp);
-  }), ());
+  }),
+       ());
 }
 
 UNIT_TEST(TrafficInfo_IsOutdated)
@@ -246,10 +250,11 @@ UNIT_TEST(TrafficInfo_ParseHttpDate)
   TEST_EQUAL(TrafficInfo::ParseHttpDate("Thu, 01 Jan 1970 00:00:01 GMT"), 1, ());
   TEST_EQUAL(TrafficInfo::ParseHttpDate("Thu, 29 Feb 2024 23:59:59 GMT"), 1709251199, ());
   // Anything else is no time: the clock of the phone is used then.
-  for (auto const * bad : {"", "now", "Sat, 28 Nov 2026 16:04:44", "Sat, 28 Nov 2026 16:04:44 CET", "Sat, 28 Foo 2026 16:04:44 GMT",
-                           "Sat, 32 Nov 2026 16:04:44 GMT", "Sat, 28 Nov 2026 24:04:44 GMT", "Sat, 28 Nov 2026 16:60:44 GMT",
-                           "Sat, 28 Nov 1969 16:04:44 GMT", "Sat, 28 Nov 99999999999 16:04:44 GMT", "Saturday, 28-Nov-26 16:04:44 GMT",
-                           "Sat, 28 Nov 2026 16:04:44 GMT and more", "1795881884"})
+  for (auto const * bad :
+       {"", "now", "Sat, 28 Nov 2026 16:04:44", "Sat, 28 Nov 2026 16:04:44 CET", "Sat, 28 Foo 2026 16:04:44 GMT",
+        "Sat, 32 Nov 2026 16:04:44 GMT", "Sat, 28 Nov 2026 24:04:44 GMT", "Sat, 28 Nov 2026 16:60:44 GMT",
+        "Sat, 28 Nov 1969 16:04:44 GMT", "Sat, 28 Nov 99999999999 16:04:44 GMT", "Saturday, 28-Nov-26 16:04:44 GMT",
+        "Sat, 28 Nov 2026 16:04:44 GMT and more", "1795881884"})
     TEST_EQUAL(TrafficInfo::ParseHttpDate(bad), 0, (bad));
 }
 
@@ -348,7 +353,9 @@ UNIT_TEST(TrafficInfo_BadValuesThrow)
   TrafficInfo::SegmentValues out;
   uint64_t timestamp = 0;
   std::string const html = "<html>Sign in to Wi-Fi</html>";
-  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues({html.begin(), html.end()}, out, timestamp); }), ());
+  TEST(
+      ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues({html.begin(), html.end()}, out, timestamp); }),
+      ());
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficValues({}, out, timestamp); }), ());
 
   TrafficInfo::SegmentValues values;
@@ -447,7 +454,8 @@ UNIT_TEST(TrafficInfo_BadKeysThrow)
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({0x7F, 0x01, 0x02}, out); }), ());
   TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({}, out); }), ());
   // Version 0, then a feature count far beyond what three bytes can hold.
-  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({0x00, 0xFF, 0xFF, 0xFF, 0x7F, 0x00}, out); }), ());
+  TEST(ThrowsReaderException([&] { TrafficInfo::DeserializeTrafficKeys({0x00, 0xFF, 0xFF, 0xFF, 0x7F, 0x00}, out); }),
+       ());
 }
 
 UNIT_TEST(TrafficInfo_MakeRemoteURL)

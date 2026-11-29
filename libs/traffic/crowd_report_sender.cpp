@@ -43,10 +43,9 @@ void RunLaterOnNetworkThread(std::chrono::seconds delay, std::function<void()> &
 }  // namespace
 
 CrowdReportSender::CrowdReportSender()
-  : CrowdReportSender(
-        PostWithHttpClient, RunLaterOnNetworkThread,
-        [engine = std::mt19937(std::random_device{}())]() mutable
-        { return std::uniform_int_distribution<uint32_t>(0, kMaxDelaySec)(engine); })
+  : CrowdReportSender(PostWithHttpClient, RunLaterOnNetworkThread,
+                      [engine = std::mt19937(std::random_device{}())]() mutable
+{ return std::uniform_int_distribution<uint32_t>(0, kMaxDelaySec)(engine); })
 {}
 
 CrowdReportSender::CrowdReportSender(Post post, RunLater runLater, RandomDelay randomDelay)
