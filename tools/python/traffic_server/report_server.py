@@ -6,7 +6,11 @@ of the evidence go to the bucket as STATE_NAME, also when there are none: the st
 
 Privacy is the point. The address of a sender is used for the hash of crowd.Aggregator and for nothing else: nothing
 of a request (address, header, path, body) is logged, printed or answered, and the stdlib server's own messages,
-which name the peer, are silenced.
+which name the peer, are silenced; failures are logged by the type of the exception, never its text, where the text
+could hold something of a request.
+
+A report for a region whose road index another thread is reading at that moment is dropped: once per region and
+process start, while the first read is under way.
 """
 
 import http.server
@@ -84,7 +88,8 @@ class Roads:
             data = self._store.read(roads_index.name(version, region))
             return None if data is None else RoadIndex.parse(data)
         except (OSError, ValueError) as e:
-            log.warning("No road index: %s", e)
+            # The type only: the text names the object, and the version and region in its name are from a report.
+            log.warning("A road index could not be read: %s", type(e).__name__)
             return None
 
 
@@ -146,7 +151,10 @@ def make_server(host: str, port: int, aggregator: crowd.Aggregator, clock: Calla
             self.close_connection = True
             if self.request_version == "HTTP/0.9":  # a request line that did not parse; HTTP/0.9 has no status
                 self.request_version = "HTTP/1.0"
-            self._answer(405 if code == 501 else code)
+            if code == 501:
+                self._answer(405, allow=self._allowed())
+            else:
+                self._answer(code)
 
         def _answer(self, status: int, allow: Optional[str] = None) -> None:
             self.send_response(status)
@@ -203,8 +211,11 @@ def make_server(host: str, port: int, aggregator: crowd.Aggregator, clock: Calla
                 status = 500
             self._answer(status)
 
+        def _allowed(self) -> str:
+            return "GET" if self._path() == "/healthz" else "POST"
+
         def _not_allowed(self) -> None:
-            self._answer(405, allow="GET" if self._path() == "/healthz" else "POST")
+            self._answer(405, allow=self._allowed())
 
         do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _not_allowed
 
@@ -218,8 +229,13 @@ def write_state(aggregator: crowd.Aggregator, store: Store, now: float, lock: th
             state = aggregator.state(now)
         data = json.dumps(state, separators=(",", ":")).encode("utf-8")
         store.write(STATE_NAME, data, "application/json", "no-store")
-    except Exception as e:
+    except OSError as e:
+        # The store's text, of the fixed STATE_NAME and its answer; nothing of a request is in it.
         log.warning("The state was not written: %s: %s", type(e).__name__, e)
+        return
+    except Exception as e:
+        # The type only: the text of a key error of the evidence would have a sender's hash in it.
+        log.error("The state was not written: %s", type(e).__name__)
         return
     log.debug("State written: %d regions with jams", len(state["regions"]))
 
@@ -227,15 +243,28 @@ def write_state(aggregator: crowd.Aggregator, store: Store, now: float, lock: th
 def run(server: ReportServer, aggregator: crowd.Aggregator, store: Store, clock: Callable[[], float],
         stop: threading.Event) -> None:
     """Serves and writes the state every STATE_INTERVAL_S until |stop| is set. Nothing is written on the way out: a
-    state written then would look like a sign of life of a server that is gone."""
-    thread = threading.Thread(target=server.serve_forever, name="reports", daemon=True)
+    state written then would look like a sign of life of a server that is gone. For the same reason it ends, without
+    |stop|, when the serving thread is gone."""
+    failure: List[str] = []
+
+    def serve() -> None:
+        try:
+            server.serve_forever()
+        except Exception as e:  # by the default hook it would be a traceback on stderr
+            failure.append(type(e).__name__)
+
+    thread = threading.Thread(target=serve, name="reports", daemon=True)
     thread.start()
     log.info("Taking reports on port %d", server.server_address[1])
     try:
         while not stop.wait(STATE_INTERVAL_S):
+            if not thread.is_alive():
+                log.error("The server stopped serving: %s; no more state is written", failure[0] if failure else "")
+                break
             write_state(aggregator, store, clock(), server.lock)
     finally:
-        server.shutdown()
-        thread.join()
+        if thread.is_alive():
+            server.shutdown()  # waits for serve_forever, so only while it runs
+            thread.join()
         server.server_close()
         log.info("Stopped taking reports")

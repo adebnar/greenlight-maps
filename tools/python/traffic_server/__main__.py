@@ -365,12 +365,22 @@ def main() -> int:
     r.add_argument("--min-share", type=float, default=rematch.MIN_SHARE, help="a matching with fewer stations than this share of the one before is not uploaded")
     r.set_defaults(func=cmd_rematch)
 
-    c = sub.add_parser("reports", help="an HTTP server that takes the speed reports of the phones and writes the crowd jams")
-    c.add_argument("--private-bucket", default=os.environ.get("TRAFFIC_PRIVATE_BUCKET"), help="bucket with roads/, gets crowd/; or TRAFFIC_PRIVATE_BUCKET")
+    c = sub.add_parser(
+        "reports", help="an HTTP server that takes the speed reports of the phones and writes the crowd jams"
+    )
+    c.add_argument(
+        "--private-bucket",
+        default=os.environ.get("TRAFFIC_PRIVATE_BUCKET"),
+        help="bucket with roads/, gets crowd/; or TRAFFIC_PRIVATE_BUCKET",
+    )
     c.add_argument("--state-dir", help="a directory instead of the bucket, for a run on a desk")
     c.add_argument("--host", default="127.0.0.1", help="address to listen on; the proxy in front is on this machine")
     c.add_argument("--port", type=int, default=8081)
-    c.add_argument("--trust-forwarded", action="store_true", help="the sender is the last entry of X-Forwarded-For of a loopback peer")
+    c.add_argument(
+        "--trust-forwarded",
+        action="store_true",
+        help="the sender is the last entry of X-Forwarded-For of a loopback peer",
+    )
     c.add_argument("--k", type=int, default=crowd.K_SENDERS, help="senders that must agree on a jam")
     c.set_defaults(func=cmd_reports)
 

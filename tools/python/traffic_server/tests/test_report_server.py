@@ -3,6 +3,7 @@ import contextlib
 import http.client
 import io
 import json
+import logging
 import socket
 import threading
 import time
@@ -139,6 +140,11 @@ class ReportTest(ServerTest):
         for method, path in [("GET", "/report"), ("GET", "/x"), ("BREW", "/report")]:
             status, headers, body = self.request(method, path)
             self.assertEqual((body, headers["Content-Length"], headers["Server"]), (b"", "0", "traffic-reports"))
+
+    def test_unknown_method_has_allow(self):
+        self.assertEqual(self.request("BREW", "/report")[1].get("Allow"), "POST")
+        self.assertEqual(self.request("BREW", "/healthz")[1].get("Allow"), "GET")
+        self.assertEqual(self.request("PUT", "/report")[1].get("Allow"), "POST")
 
     def test_bad_request_line(self):
         answer = self.raw(b"GARBAGE\r\n\r\n")
@@ -287,8 +293,20 @@ class RoadsTest(unittest.TestCase):
         self.assertIsNone(self.roads(V, "Bad"))
         self.assertEqual(len(self.store.reads), 1)
         roads = report_server.Roads(FailingStore(), lambda: self.now)
-        with self.assertLogs("traffic_server", "WARNING"):
-            self.assertIsNone(roads(V, R))
+        with self.assertLogs("traffic_server", "WARNING") as logs:
+            self.assertIsNone(roads(V, "Secret_Region"))
+        output = "\n".join(logs.output)
+        self.assertNotIn("Secret_Region", output)
+        self.assertNotIn(str(V), output)
+        self.assertIn("OSError", output)
+
+    def test_malformed_index_logs_nothing_of_the_report(self):
+        self.store.objects[roads_index.name(V, "Bad_Region")] = b"{"
+        with self.assertLogs("traffic_server", "WARNING") as logs:
+            self.assertIsNone(self.roads(V, "Bad_Region"))
+        output = "\n".join(logs.output)
+        self.assertNotIn("Bad_Region", output)
+        self.assertNotIn(str(V), output)
 
     def test_at_most_max_entries(self):
         with mock.patch.object(report_server, "MAX_INDEX_ENTRIES", 5):
@@ -328,6 +346,14 @@ class StateTest(unittest.TestCase):
             report_server.write_state(aggregator, FailingStore(), T0, threading.Lock())
         self.assertIn("HTTP 503", logs.output[0])
 
+    def test_failed_state_logs_only_the_type(self):
+        aggregator = crowd.Aggregator(lambda v, r: None)
+        with mock.patch.object(aggregator, "state", side_effect=KeyError("hash-of-a-sender")):
+            with self.assertLogs("traffic_server", "ERROR") as logs:
+                report_server.write_state(aggregator, storage.MemoryStore(), T0, threading.Lock())
+        self.assertNotIn("hash-of-a-sender", "\n".join(logs.output))
+        self.assertIn("KeyError", logs.output[0])
+
     def run_server(self, store, stop_after_writes):
         aggregator = crowd.Aggregator(lambda v, r: None)
         server = report_server.make_server("127.0.0.1", 0, aggregator, clock, False)
@@ -359,6 +385,32 @@ class StateTest(unittest.TestCase):
         with self.assertLogs("traffic_server", "WARNING"):
             self.run_server(FailingStore(), 3)
 
+    def test_no_state_once_the_server_is_dead(self):
+        aggregator = crowd.Aggregator(lambda v, r: None)
+        server = report_server.make_server("127.0.0.1", 0, aggregator, clock, False)
+        died = threading.Event()
+
+        def dead_serve_forever(poll_interval=0.5):
+            died.set()
+            raise RuntimeError("the serving thread died")
+
+        store = storage.MemoryStore()
+        stop = threading.Event()
+        err = io.StringIO()
+        with mock.patch.object(server, "serve_forever", side_effect=dead_serve_forever), \
+                mock.patch.object(report_server, "STATE_INTERVAL_S", 0.01), contextlib.redirect_stderr(err), \
+                self.assertLogs("traffic_server", "ERROR") as logs:
+            thread = threading.Thread(target=report_server.run, args=(server, aggregator, store, clock, stop))
+            thread.start()
+            thread.join(5)
+            alive = thread.is_alive()
+            stop.set()
+            thread.join(5)
+        self.assertFalse(alive)  # run ends by itself
+        self.assertTrue(died.is_set())
+        self.assertEqual(store.writes, [])
+        self.assertEqual(len([r for r in logs.records if r.levelno >= logging.ERROR]), 1)
+
     def test_nothing_written_on_stop(self):
         aggregator = crowd.Aggregator(lambda v, r: None)
         server = report_server.make_server("127.0.0.1", 0, aggregator, clock, False)
@@ -367,10 +419,6 @@ class StateTest(unittest.TestCase):
         stop.set()
         report_server.run(server, aggregator, store, clock, stop)
         self.assertEqual(store.writes, [])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class CommandTest(unittest.TestCase):
@@ -385,3 +433,7 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(main.cmd_reports(self.args()), 2)
             self.assertEqual(main.cmd_reports(self.args(private_bucket="b", state_dir="/tmp/x")), 2)
             self.assertEqual(main.cmd_reports(self.args(state_dir="/tmp/x", k=0)), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
