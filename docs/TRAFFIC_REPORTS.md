@@ -144,9 +144,10 @@ The report server is `python3 -m traffic_server reports` (`tools/python/traffic_
 
 ### What is checked
 
-`POST /report` is answered with a status and nothing else: `204` for every report that parsed,
-whether it was used or not, `400` for what did not, `429` over the rate limit. So the answer does not
-say whether a report counted. A report is used only if all of these hold:
+`POST /report` is answered with a status and nothing else: `204` for every report that parsed and
+was within the rate limit, whether it was used or not; `400` for what did not parse; `429` over the
+rate limit; `500` if the server failed itself. Other paths get `404` and other methods `405`. So the
+answer does not say whether a report counted. A report is used only if all of these hold:
 
 - The body is one JSON object of at most 512 bytes, sent with one plain `Content-Length` (no chunked
   body), with exactly the keys `r v f a b d g t` and each once; `r` is 1 to 64 letters, digits,
@@ -160,7 +161,11 @@ say whether a report counted. A report is used only if all of these hold:
   (`Roads`, made by `roads_index.build`). `b` is within the feature, a one-way road is not reported
   in reverse, and the report covers at most 512 segments (a phone's stretch is at most 2 km).
 
-A report that fails one of the last three is answered `204` and dropped.
+Only the first check gives `400` and only the second `429`. A report that passes both but fails the
+third or the fourth is answered `204` and not used; so is one that arrives while the road index of
+its region is being read by another request, one for a region whose index is missing or unreadable
+(it counts as unknown for 10 minutes, `INDEX_RETRY_S`, and is then read again), and one for a new
+region while 1,000 regions are known (`MAX_INDEX_ENTRIES`).
 
 ### Who sent it
 
@@ -185,12 +190,14 @@ at a red light looks like a moderate slowdown.
 
 `Aggregator.state` drops what arrived more than 15 minutes ago. A segment is a jam if at least three
 senders are left on it: of the three that reported most recently, the middle group, if it is slower
-than `G4`. So one sender can neither raise a jam nor clear one, and two senders that report `G1`
-and a third that reports `G5` make no jam.
+than `G4`. So one sender can neither raise a jam nor clear one: one sender that reports `G1` and
+two that report `G5` make no jam, and after three `G1` it takes two senders reporting `G5` to clear
+it.
 
-Caps on memory: at most 2,000 segment entries per sender and 200,000 in all; beyond them a sender's
-new segments are not kept (its existing ones are still refreshed). At most 50,000 senders are rate
-counted at a time; while that is full, a report of a new sender is answered `204` and not used.
+Caps on memory: at most 2,000 segment entries per sender and 200,000 in all. A sender that has
+2,000, or any sender while there are 200,000, gets no new entries; its existing ones are still
+refreshed. At most 50,000 senders are rate counted at a time; while that is full, a report of a new
+sender is answered `204` and not used.
 
 ### What is written
 
@@ -208,17 +215,18 @@ This one is from the run on the Mac on 2026-11-28 in [TRAFFIC_SERVER.md](TRAFFIC
 three simulated senders reported `G1` on 19 segments of MN 7.
 
 The publisher reads it (`cloud.crowd_runs`): a state larger than 1 MiB, older than 5 minutes or more
-than a minute ahead of its clock is not used, so a stopped report server takes its jams with it
-within about five minutes. `publisher.merge_crowd` puts the jams into the traffic files with the
-crowd flag (see [TRAFFIC.md](TRAFFIC.md#the-file-regiontraffic)), only on segments the official feed
-says nothing about: where the feed has a value, it stands.
+than a minute ahead of its clock is not used, so a stopped report server takes its jams with it five
+minutes after its last state, plus up to one publishing cycle. `publisher.merge_crowd` puts the jams into the
+traffic files with the crowd flag (see [TRAFFIC.md](TRAFFIC.md#the-file-regiontraffic)), only on
+segments the official feed says nothing about: where the feed has a value, it stands.
 
 ### What is never kept or logged
 
 - No address, request line, header, path or body is logged, printed or answered: the HTTP server's
-  own messages, which name the peer, are silenced (`log_message`, `log_error`, `handle_error`), and
-  a failure that could hold something of a request is logged by the type of the exception only
-  (only a failed write of the state is logged with the store's text, which names `crowd/state.json`).
+  own messages, which name the peer, are silenced (`log_message`, `log_error`), a broken connection
+  is logged by the type of the exception only (`handle_error`), and so is every other failure that
+  could hold something of a request (only a failed write of the state is logged with the store's
+  text, which names `crowd/state.json`).
   The server keeps no access log.
 - No report is stored: the evidence is in memory, per segment and sender hash, and goes with the
   process. A restart starts empty.
@@ -234,8 +242,9 @@ says nothing about: where the feed has a value, it stands.
   run, not something the phone can check.
 - The salt is in the server's memory: someone with access to that memory could test addresses
   against the hashes of the day.
-- A report for a region whose road index is not loaded yet is dropped while the index is read, once
-  per region after the server starts.
+- A report for a region whose road index another request is reading at that moment is not used:
+  once per region after the server starts. A region whose index is missing or unreadable is
+  unknown for 10 minutes; its reports are not used for that long.
 
 <!-- Task 6: where the server runs (the VM), what is in front of it and what that keeps. -->
 **Where it runs:** *to be written with the deployment (Project 3B, Task 6).*

@@ -226,8 +226,8 @@ it does not remove the files.
 `python3 -m traffic_server reports` takes the speed reports of the phones
 ([TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md) says what a phone sends, and what the server checks and
 keeps). It is a small HTTP server: `POST /report` takes one report, `GET /healthz` answers `200`.
-It keeps the reports in memory, and once a minute writes the jams that three senders agree on to
-`crowd/state.json`. `publish --crowd-state <file>` (and `serve`, from the private bucket) merges that
+It keeps the reports in memory, and once a minute writes the jams to `crowd/state.json`: segments
+with at least three senders within 15 minutes whose three most recent give a middle group below `G4`. `publish --crowd-state <file>` (and `serve`, from the private bucket) merges that
 file into the traffic files with the crowd flag, where the feed has no value; a state older than five
 minutes is ignored.
 
