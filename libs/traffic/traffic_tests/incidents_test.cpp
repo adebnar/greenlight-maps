@@ -321,6 +321,9 @@ UNIT_TEST(Incidents_ControlCharactersAreRemoved)
   TEST_EQUAL(detail(std::string("a\0b\x07" "c\x7f", 6)), "abc", ());
   // C1 controls, a right-to-left override and a zero width space.
   TEST_EQUAL(detail("a\xc2\x85" "b\xe2\x80\xae" "c\xe2\x80\x8b" "d"), "abcd", ());
+  // An Arabic letter mark is removed; a line or paragraph separator leaves a space, as on the server.
+  TEST_EQUAL(detail("a\xd8\x9c" "b"), "ab", ());
+  TEST_EQUAL(detail("a\xe2\x80\xa8" "b\xe2\x80\xa9" "c"), "a b c", ());
   TEST_EQUAL(detail("\n Dale St \r"), "Dale St", ());
   TEST_EQUAL(detail("é ☃ 😀"), "é ☃ 😀", ());
 }

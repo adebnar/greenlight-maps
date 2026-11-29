@@ -51,7 +51,7 @@ uint64_t ReadVarUint(Source & src)
 // A code point that is not shown: a control or a format character such as a direction override.
 bool IsHidden(char32_t c)
 {
-  return c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0xAD || (c >= 0x200B && c <= 0x200F) ||
+  return c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x061C || (c >= 0x200B && c <= 0x200F) ||
          (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF;
 }
 
@@ -71,7 +71,7 @@ std::string ReadString(Source & src)
   {
     auto const begin = it;
     auto const c = utf8::unchecked::next(it);
-    if (c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r')
+    if (c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' || c == 0x2028 || c == 0x2029)
       result.push_back(' ');
     else if (!IsHidden(c))
       result.append(begin, it);
