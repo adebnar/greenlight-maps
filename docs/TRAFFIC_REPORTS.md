@@ -165,10 +165,14 @@ answer does not say whether a report counted. A report is used only if all of th
   in reverse, and the report covers at most 512 segments (a phone's stretch is at most 2 km).
 
 Only the first check gives `400` and only the second `429`. A report that passes both but fails the
-third or the fourth is answered `204` and not used; so is one that arrives while the road index of
-its region is being read by another request, one for a region whose index is missing or unreadable
-(it counts as unknown for 10 minutes, `INDEX_RETRY_S`, and is then read again), and one for a new
-region while 1,000 regions are known (`MAX_INDEX_ENTRIES`).
+third or the fourth is answered `204` and not used. The server knows which map versions and regions
+have an index from `roads/manifest.json`, which `rematch` writes next to the indexes; it reads it at
+start and every 10 minutes (`INDEX_RETRY_S`), and takes at most 1,000 regions (`MAX_INDEX_ENTRIES`;
+a larger manifest is refused, and then no region is known). A report for a region that is not
+listed costs nothing: no request to the bucket, nothing kept. A listed index is read at its first
+report and kept. Also answered `204` and not used: a report that arrives while the index of its
+region is being read by another request, and one for a listed region whose index is missing or
+unreadable (it is read again 10 minutes later).
 
 ### Who sent it
 
@@ -268,8 +272,10 @@ segments the official feed says nothing about: where the feed has a value, it st
 - The salt is in the server's memory: someone with access to that memory could test addresses
   against the hashes of the day.
 - A report for a region whose road index another request is reading at that moment is not used:
-  once per region after the server starts. A region whose index is missing or unreadable is
-  unknown for 10 minutes; its reports are not used for that long.
+  once per region after the server starts. A listed region whose index is missing or unreadable is
+  unknown for 10 minutes; its reports are not used for that long. A new region or map version counts
+  from the first reading of the manifest after `rematch` listed it: up to 10 minutes. Without a
+  manifest no report is used.
 
 ### Where it runs
 

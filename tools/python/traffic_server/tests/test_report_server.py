@@ -26,6 +26,10 @@ def clock():
     return T0
 
 
+def manifest(*pairs):
+    return roads_index.build_manifest(pairs)
+
+
 class CountingStore(storage.MemoryStore):
     def __init__(self):
         super().__init__()
@@ -50,6 +54,7 @@ class ServerTest(unittest.TestCase):
     def setUp(self):
         self.store = storage.MemoryStore()
         self.store.write(roads_index.name(V, R), INDEX, "application/json", "no-store")
+        self.store.write(roads_index.MANIFEST_NAME, manifest((V, R)), "application/json", "no-store")
         self.roads = report_server.Roads(self.store, clock)
         self.aggregator = crowd.Aggregator(self.roads, k=3, random_bytes=lambda n: b"\0" * n)
         self.server = report_server.make_server(
@@ -299,33 +304,87 @@ class RoadsTest(unittest.TestCase):
     def setUp(self):
         self.now = T0
         self.store = CountingStore()
-        self.store.write(roads_index.name(V, R), INDEX, "application/json", "no-store")
+        self.store.objects[roads_index.name(V, R)] = INDEX
+        self.store.objects[roads_index.MANIFEST_NAME] = manifest((V, R))
         self.roads = report_server.Roads(self.store, lambda: self.now)
+
+    def reads(self, name=None):
+        return [n for n in self.store.reads if n != roads_index.MANIFEST_NAME] if name is None else \
+            self.store.reads.count(name)
+
+    def test_manifest_read_at_start(self):
+        self.assertEqual(self.store.reads, [roads_index.MANIFEST_NAME])
 
     def test_read_once(self):
         first = self.roads(V, R)
         self.assertEqual(first.get(FID), (20, True, True))
         self.now += 10 * report_server.INDEX_RETRY_S
         self.assertIs(self.roads(V, R), first)
-        self.assertEqual(self.store.reads, [roads_index.name(V, R)])
+        self.assertEqual(self.reads(), [roads_index.name(V, R)])
 
-    def test_missing_is_remembered(self):
-        self.assertIsNone(self.roads(V, "Nowhere"))
+    def test_unlisted_costs_nothing(self):
+        self.store.objects[roads_index.name(V, "Unlisted")] = INDEX
+        self.assertIsNone(self.roads(V, "Unlisted"))
+        self.assertIsNone(self.roads(V + 1, R))
+        self.assertEqual(self.reads(), [])
+
+    def test_flood_of_made_up_regions(self):
+        self.assertEqual((report_server.INDEX_RETRY_S, report_server.MAX_INDEX_ENTRIES), (600, 1000))
+        for i in range(1000):
+            self.assertIsNone(self.roads(V, f"Made_Up_{i}"))
+        self.assertIsNotNone(self.roads(V, R))
+        self.assertEqual(self.reads(), [roads_index.name(V, R)])
+        for i in range(1000):
+            self.roads(V, f"Made_Up_{i}")
+        self.now += report_server.INDEX_RETRY_S + 1
+        for i in range(1000):
+            self.roads(V, f"Made_Up_{i}")
+        self.assertEqual(self.reads(), [roads_index.name(V, R)])
+        self.assertEqual(self.reads(roads_index.MANIFEST_NAME), 2)
+        self.assertEqual(len(self.roads._found), 1)
+
+    def test_manifest_read_again(self):
         self.now += report_server.INDEX_RETRY_S - 1
-        self.assertIsNone(self.roads(V, "Nowhere"))
-        self.assertEqual(len(self.store.reads), 1)
-        self.store.objects[roads_index.name(V, "Nowhere")] = INDEX
+        self.assertIsNotNone(self.roads(V, R))
+        self.assertEqual(self.reads(roads_index.MANIFEST_NAME), 1)
+        self.store.objects[roads_index.name(V, "New")] = INDEX
+        self.store.objects[roads_index.MANIFEST_NAME] = manifest((V, "New"))
+        self.assertIsNone(self.roads(V, "New"))
         self.now += 1
-        self.assertIsNotNone(self.roads(V, "Nowhere"))
-        self.assertEqual(len(self.store.reads), 2)
+        self.assertIsNotNone(self.roads(V, "New"))
+        self.assertEqual(self.reads(roads_index.MANIFEST_NAME), 2)
+        self.assertIsNone(self.roads(V, R))  # no longer listed
+        self.assertNotIn((V, R), self.roads._found)
+
+    def test_listed_but_missing_is_retried(self):
+        self.store.objects[roads_index.MANIFEST_NAME] = manifest((V, R), (V, "Later"))
+        roads = report_server.Roads(self.store, lambda: self.now)
+        self.assertIsNone(roads(V, "Later"))
+        self.now += report_server.INDEX_RETRY_S - 1
+        self.assertIsNone(roads(V, "Later"))
+        self.assertEqual(self.reads(roads_index.name(V, "Later")), 1)
+        self.store.objects[roads_index.name(V, "Later")] = INDEX
+        self.now += 1
+        self.assertIsNotNone(roads(V, "Later"))
+        self.assertEqual(self.reads(roads_index.name(V, "Later")), 2)
 
     def test_malformed_and_unreadable_are_none(self):
+        self.store.objects[roads_index.MANIFEST_NAME] = manifest((V, R), (V, "Bad"))
         self.store.objects[roads_index.name(V, "Bad")] = b"{"
+        roads = report_server.Roads(self.store, lambda: self.now)
         with self.assertLogs("traffic_server", "WARNING"):
-            self.assertIsNone(self.roads(V, "Bad"))
-        self.assertIsNone(self.roads(V, "Bad"))
-        self.assertEqual(len(self.store.reads), 1)
-        roads = report_server.Roads(FailingStore(), lambda: self.now)
+            self.assertIsNone(roads(V, "Bad"))
+        self.assertIsNone(roads(V, "Bad"))
+        self.assertEqual(self.reads(roads_index.name(V, "Bad")), 1)
+
+    def test_failed_index_read_logs_only_the_type(self):
+        class Failing(CountingStore):
+            def read(self, name):
+                if name == roads_index.MANIFEST_NAME:
+                    return manifest((V, "Secret_Region"))
+                raise OSError("HTTP 503 for roads/261110/Secret_Region.reportable.json")
+
+        roads = report_server.Roads(Failing(), lambda: self.now)
         with self.assertLogs("traffic_server", "WARNING") as logs:
             self.assertIsNone(roads(V, "Secret_Region"))
         output = "\n".join(logs.output)
@@ -334,34 +393,72 @@ class RoadsTest(unittest.TestCase):
         self.assertIn("OSError", output)
 
     def test_malformed_index_logs_nothing_of_the_report(self):
+        self.store.objects[roads_index.MANIFEST_NAME] = manifest((V, "Bad_Region"))
         self.store.objects[roads_index.name(V, "Bad_Region")] = b"{"
+        roads = report_server.Roads(self.store, lambda: self.now)
         with self.assertLogs("traffic_server", "WARNING") as logs:
-            self.assertIsNone(self.roads(V, "Bad_Region"))
+            self.assertIsNone(roads(V, "Bad_Region"))
         output = "\n".join(logs.output)
         self.assertNotIn("Bad_Region", output)
         self.assertNotIn(str(V), output)
 
-    def test_at_most_max_entries(self):
-        with mock.patch.object(report_server, "MAX_INDEX_ENTRIES", 5):
-            for i in range(10):
-                self.assertIsNone(self.roads(V, f"X{i}"))
-            self.assertEqual(len(self.store.reads), 5)
-            # Full: even a real one is not asked for.
-            self.assertIsNone(self.roads(V, R))
-            self.assertEqual(len(self.store.reads), 5)
-            # The ones that were asked for are still answered without a request.
-            self.assertIsNone(self.roads(V, "X0"))
-            self.assertEqual(len(self.store.reads), 5)
-            # Once the "none" answers are old, they make room.
+    def test_missing_or_malformed_manifest_is_no_regions(self):
+        del self.store.objects[roads_index.MANIFEST_NAME]
+        with self.assertLogs("traffic_server", "WARNING") as logs:
+            roads = report_server.Roads(self.store, lambda: self.now)
+            self.assertIsNone(roads(V, R))
+            for _ in range(3):  # the same condition is logged once
+                self.now += report_server.INDEX_RETRY_S
+                self.assertIsNone(roads(V, R))
+            self.store.objects[roads_index.MANIFEST_NAME] = b"{"
             self.now += report_server.INDEX_RETRY_S
-            self.assertIsNotNone(self.roads(V, R))
-            self.assertEqual(len(self.store.reads), 6)
+            self.assertIsNone(roads(V, R))
+            self.now += report_server.INDEX_RETRY_S
+            self.assertIsNone(roads(V, R))
+        self.assertEqual(len(logs.output), 2, logs.output)
+        self.assertNotIn("{", "\n".join(logs.output))
+        self.assertEqual(self.reads(), [])
+        self.store.objects[roads_index.MANIFEST_NAME] = manifest((V, R))
+        self.now += report_server.INDEX_RETRY_S
+        with self.assertLogs("traffic_server", "INFO"):
+            self.assertIsNotNone(roads(V, R))
 
-    def test_default_limits(self):
-        self.assertEqual((report_server.INDEX_RETRY_S, report_server.MAX_INDEX_ENTRIES), (600, 1000))
-        for i in range(1100):
-            self.roads(V, f"X{i}")
-        self.assertEqual(len(self.store.reads), 1000)
+    def test_unreadable_manifest_is_no_regions_and_retried(self):
+        class Flaky(CountingStore):
+            fail = True
+
+            def read(self, name):
+                if self.fail:
+                    raise OSError("HTTP 503 roads/manifest.json")
+                return super().read(name)
+
+        store = Flaky()
+        store.objects.update(self.store.objects)
+        with self.assertLogs("traffic_server", "WARNING") as logs:
+            roads = report_server.Roads(store, lambda: self.now)
+        self.assertEqual(logs.output,
+                         ["WARNING:traffic_server.report_server:The road manifest could not be read: OSError"])
+        self.assertIsNone(roads(V, R))
+        store.fail = False
+        self.now += report_server.INDEX_RETRY_S
+        self.assertIsNotNone(roads(V, R))
+
+    def test_larger_manifest_is_refused(self):
+        with mock.patch.object(report_server, "MAX_INDEX_ENTRIES", 5):
+            self.store.objects[roads_index.MANIFEST_NAME] = manifest(*[(V, f"X{i}") for i in range(5)], (V, R))
+            with self.assertLogs("traffic_server", "WARNING"):
+                roads = report_server.Roads(self.store, lambda: self.now)
+            self.assertIsNone(roads(V, R))
+            self.store.objects[roads_index.MANIFEST_NAME] = manifest(*[(V, f"X{i}") for i in range(4)], (V, R))
+            self.now += report_server.INDEX_RETRY_S
+            with self.assertLogs("traffic_server", "INFO"):
+                self.assertIsNotNone(roads(V, R))
+
+    def test_clock_going_back_reads_the_manifest_again(self):
+        self.store.objects[roads_index.MANIFEST_NAME] = manifest((V, "New"))
+        self.now -= 1
+        self.roads(V, R)
+        self.assertEqual(self.reads(roads_index.MANIFEST_NAME), 2)
 
 
 class StateTest(unittest.TestCase):

@@ -16,7 +16,7 @@ import urllib.request
 from unittest import mock
 
 from traffic_server import __main__ as main
-from traffic_server import matcher, mndot, storage
+from traffic_server import matcher, mndot, roads_index, storage
 from traffic_server import traffic_format as tf
 
 TOOLS_PYTHON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -427,8 +427,8 @@ class RematchCommandTest(unittest.TestCase):
         code, text = self.run_command(regions=["R"])
         self.assertEqual(code, 0)
         self.assertEqual(self.urls, [])
-        # The match file and the index of the first run.
-        self.assertEqual(len(self.store.writes), 2)
+        # The match file, the index and the manifest of the first run.
+        self.assertEqual(len(self.store.writes), 3)
         self.assertIn("unchanged", text)
 
     def test_map_version_can_be_given(self):
@@ -440,7 +440,29 @@ class RematchCommandTest(unittest.TestCase):
         code, text = self.run_command(regions=["R"])
         self.assertEqual(code, 1)
         self.assertIn("cannot read the map", text)
-        self.assertEqual(self.store.writes, [])
+        self.assertEqual(self.store.writes, [roads_index.MANIFEST_NAME])  # no region, but the manifest is right
+        self.assertEqual(json.loads(self.store.objects[roads_index.MANIFEST_NAME])["regions"], [])
+
+    def test_manifest_lists_the_indexes(self):
+        self.store.objects["roads/261110/Old.reportable.json"] = b"{}"
+        code, text = self.run_command(regions=["R"])
+        self.assertEqual(code, 0, text)
+        self.assertEqual(json.loads(self.store.objects[roads_index.MANIFEST_NAME])["regions"],
+                         [[261110, "Old"], [261201, "R"]])
+        self.assertIn("roads/manifest.json: uploaded", text)
+
+    def test_failed_manifest_is_a_failure(self):
+        real = self.store.write
+
+        def write(name, *args):
+            if name == roads_index.MANIFEST_NAME:
+                raise OSError("denied")
+            real(name, *args)
+
+        self.store.write = write
+        code, text = self.run_command(regions=["R"])
+        self.assertEqual(code, 1)
+        self.assertIn("roads/manifest.json: failed (OSError: denied)", text)
 
     def test_no_regions_is_a_failure(self):
         code, text = self.run_command()

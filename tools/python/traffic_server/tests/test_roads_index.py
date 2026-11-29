@@ -74,5 +74,48 @@ class ParseTest(unittest.TestCase):
                 roads_index.RoadIndex.parse(data)
 
 
+class ManifestTest(unittest.TestCase):
+    def test_build(self):
+        self.assertEqual(roads_index.MANIFEST_NAME, "roads/manifest.json")
+        built = roads_index.build_manifest([(261110, "B"), (261001, "Z"), (261110, "A C"), (261110, "B")])
+        self.assertEqual(built, b'{"version":1,"regions":[[261001,"Z"],[261110,"A C"],[261110,"B"]]}')
+
+    def test_pairs_of_a_listing(self):
+        names = ["roads/261110/A.reportable.json", "roads/261110/B C.reportable.json", "roads/manifest.json",
+                 "roads/x/A.reportable.json", "roads/261110/.reportable.json", "roads/261110/A.json",
+                 "roads/261110/a/b.reportable.json", "match/261110/A.match.json"]
+        self.assertEqual(roads_index.pairs_of(names), [(261110, "A"), (261110, "B C")])
+
+    def test_round_trip(self):
+        pairs = {(261110, "A"), (261201, "B")}
+        self.assertEqual(roads_index.parse_manifest(roads_index.build_manifest(pairs), 10), pairs)
+        self.assertEqual(roads_index.parse_manifest(roads_index.build_manifest([]), 10), frozenset())
+
+    def test_too_many_entries(self):
+        data = roads_index.build_manifest([(261110, f"R{i}") for i in range(11)])
+        with self.assertRaises(ValueError):
+            roads_index.parse_manifest(data, 10)
+        self.assertEqual(len(roads_index.parse_manifest(data, 11)), 11)
+
+    def test_not_a_manifest(self):
+        for data in (
+            b"not json",
+            b"\xff",
+            b"[]",
+            b'{"version": 2, "regions": []}',
+            b'{"version": 1}',
+            b'{"version": 1, "regions": {}}',
+            b'{"version": 1, "regions": [[261110]]}',
+            b'{"version": 1, "regions": [["261110", "A"]]}',
+            b'{"version": 1, "regions": [[true, "A"]]}',
+            b'{"version": 1, "regions": [[261110, 5]]}',
+            b'{"version": 1, "regions": [[261110, "A", 1]]}',
+            b'{"version": 1, "regions": [[261110, "A"]], "x": 1}',
+            b'{"version": 1, "regions": []}' + b" " * 2000,  # more bytes than 10 entries can have
+        ):
+            with self.assertRaises(ValueError, msg=data):
+                roads_index.parse_manifest(data, 10)
+
+
 if __name__ == "__main__":
     unittest.main()

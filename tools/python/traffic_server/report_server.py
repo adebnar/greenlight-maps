@@ -20,8 +20,7 @@ import logging
 import socket
 import sys
 import threading
-from collections import OrderedDict
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from traffic_server import crowd, roads_index
 from traffic_server.roads_index import RoadIndex
@@ -44,43 +43,86 @@ _LOOPBACK_V6 = ipaddress.ip_address("::1")
 class Roads:
     """The road index of a map version and region, read from the store once and kept.
 
-    A missing, unreadable or malformed index is remembered as "none" for INDEX_RETRY_S, so that reports for regions
-    that do not exist do not cost one request each. At most MAX_INDEX_ENTRIES answers are kept; when full, an unknown
-    one is None without a request. Thread-safe; the store is read without the lock held.
+    Only the (version, region) pairs of the manifest (roads_index.MANIFEST_NAME, written by rematch) exist: the
+    manifest is read at start and again every INDEX_RETRY_S, and any other pair is None without a request and
+    without an entry in a table, so that made-up names in reports cost nothing and cannot crowd out real regions. A
+    listed index is read on its first use and kept; one that is missing, unreadable or malformed is None and read
+    again after INDEX_RETRY_S. A manifest that is missing, malformed or larger than MAX_INDEX_ENTRIES means no
+    regions; one that cannot be read leaves the regions as they were (none at start). Thread-safe; the store is read
+    without the lock held.
     """
 
     def __init__(self, store: Store, clock: Callable[[], float]):
         self._store = store
         self._clock = clock
         self._lock = threading.Lock()
+        self._listed: FrozenSet[Tuple[int, str]] = frozenset()
+        self._manifest_at: Optional[float] = None
+        # What was wrong with the manifest when it was last read, "" if nothing: a change is logged once.
+        self._manifest_problem: Optional[str] = None
         self._found: Dict[Tuple[int, str], RoadIndex] = {}
-        # Key -> until when it is "none", in the order they were added. A key being read is in it too.
-        self._missing: "OrderedDict[Tuple[int, str], float]" = OrderedDict()
+        # Listed key -> until when it is None, after a failed read. A key being read is in it too.
+        self._failed: Dict[Tuple[int, str], float] = {}
+        self._read_manifest(self._clock())
+
+    def _read_manifest(self, now: float) -> None:
+        """Reads the manifest; the caller has set _manifest_at to |now| (under the lock) or is __init__."""
+        self._manifest_at = now
+        listed: Optional[FrozenSet[Tuple[int, str]]] = None
+        try:
+            data = self._store.read(roads_index.MANIFEST_NAME)
+            if data is None:
+                problem = "missing"
+                listed = frozenset()
+            else:
+                listed = roads_index.parse_manifest(data, MAX_INDEX_ENTRIES)
+                problem = ""
+        except OSError as e:
+            problem = f"could not be read: {type(e).__name__}"
+        except ValueError as e:
+            problem = f"is malformed: {type(e).__name__}"
+            listed = frozenset()
+        with self._lock:
+            if listed is not None:
+                self._listed = listed
+                self._found = {key: index for key, index in self._found.items() if key in listed}
+                self._failed = {key: until for key, until in self._failed.items() if key in listed}
+            changed = problem != self._manifest_problem
+            self._manifest_problem = problem
+            regions = len(self._listed)
+        if changed:
+            # The type only: the text of an error could have the store's answer in it.
+            if problem:
+                log.warning("The road manifest %s", problem)
+            else:
+                log.info("The road manifest lists %d regions", regions)
 
     def __call__(self, version: int, region: str) -> Optional[RoadIndex]:
         key = (version, region)
         with self._lock:
+            now = self._clock()
+            due = self._manifest_at is None or not 0 <= now - self._manifest_at < INDEX_RETRY_S
+            if due:
+                self._manifest_at = now  # taken: another report meanwhile does not read it too
+        if due:
+            self._read_manifest(now)
+        with self._lock:
+            if key not in self._listed:
+                return None
             index = self._found.get(key)
             if index is not None:
                 return index
-            now = self._clock()
-            until = self._missing.get(key)
-            if until is not None and now < until:
+            until = self._failed.get(key)
+            if until is not None and 0 < until - now <= INDEX_RETRY_S:
                 return None
-            if until is None:
-                while self._missing and next(iter(self._missing.values())) <= now:
-                    self._missing.popitem(last=False)
-                if len(self._found) + len(self._missing) >= MAX_INDEX_ENTRIES:
-                    return None
-            else:
-                del self._missing[key]
             # Taken while it is read: another report for it meanwhile is None, not a second request.
-            self._missing[key] = now + INDEX_RETRY_S
+            self._failed[key] = now + INDEX_RETRY_S
         index = self._read(version, region)
         if index is not None:
             with self._lock:
-                self._missing.pop(key, None)
-                self._found[key] = index
+                self._failed.pop(key, None)
+                if key in self._listed:
+                    self._found[key] = index
         return index
 
     def _read(self, version: int, region: str) -> Optional[RoadIndex]:

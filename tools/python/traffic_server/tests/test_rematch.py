@@ -199,6 +199,41 @@ class RematchTest(unittest.TestCase):
         self.assertFalse(rematch.ok([]))
 
 
+class ManifestTest(unittest.TestCase):
+    def test_lists_every_index_of_the_store(self):
+        store = storage.MemoryStore()
+        rematch.rematch(261201, ["R", "S T"], corridors(), Calls(), store)
+        store.objects[index_name(261110, "Old")] = b"{}"
+        self.assertEqual(rematch.update_manifest(store), rematch.UPLOADED)
+        self.assertEqual(json.loads(store.objects[roads_index.MANIFEST_NAME]),
+                         {"version": 1, "regions": [[261110, "Old"], [261201, "R"], [261201, "S T"]]})
+        self.assertEqual(store.metadata[roads_index.MANIFEST_NAME], ("application/json", "no-store"))
+
+    def test_written_only_when_it_differs(self):
+        store = storage.MemoryStore()
+        store.objects[index_name(261201, "R")] = b"{}"
+        self.assertEqual(rematch.update_manifest(store), rematch.UPLOADED)
+        self.assertEqual(rematch.update_manifest(store), rematch.UNCHANGED)
+        self.assertEqual(store.writes, [roads_index.MANIFEST_NAME])
+        store.objects[index_name(261201, "S")] = b"{}"
+        self.assertEqual(rematch.update_manifest(store), rematch.UPLOADED)
+        regions = json.loads(store.objects[roads_index.MANIFEST_NAME])["regions"]
+        self.assertEqual(regions, [[261201, "R"], [261201, "S"]])
+
+    def test_empty_store(self):
+        store = storage.MemoryStore()
+        self.assertEqual(rematch.update_manifest(store), rematch.UPLOADED)
+        self.assertEqual(store.objects[roads_index.MANIFEST_NAME], b'{"version":1,"regions":[]}')
+
+    def test_in_a_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = storage.DirStore(d)
+            store.write(index_name(261110, "US_Minnesota_Minneapolis"), b"{}", "application/json", "no-store")
+            rematch.update_manifest(store)
+            with open(os.path.join(d, "roads", "manifest.json"), "rb") as f:
+                self.assertEqual(json.loads(f.read())["regions"], [[261110, "US_Minnesota_Minneapolis"]])
+
+
 class MapVersionTest(unittest.TestCase):
     def test_version_of_the_countries_file(self):
         with tempfile.TemporaryDirectory() as d:

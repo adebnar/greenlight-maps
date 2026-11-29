@@ -25,6 +25,7 @@ objects=https://storage.googleapis.com/storage/v1/b/greenlight-maps-traffic-priv
 upload="https://storage.googleapis.com/upload/storage/v1/b/greenlight-maps-traffic-private/o?uploadType=media"
 code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$@"; }
 echo "read roads/261110/US_Minnesota_Minneapolis.reportable.json: $(code "$objects/roads%2F261110%2FUS_Minnesota_Minneapolis.reportable.json?alt=media")"
+echo "read roads/manifest.json: $(code "$objects/roads%2Fmanifest.json?alt=media")"
 echo "read deploy/traffic_server.tar.gz: $(code "$objects/deploy%2Ftraffic_server.tar.gz?alt=media")"
 echo "read match/261110/US_Minnesota_Minneapolis.match.json: $(code "$objects/match%2F261110%2FUS_Minnesota_Minneapolis.match.json?alt=media")"
 echo "read state/samples.json: $(code "$objects/state%2Fsamples.json?alt=media")"

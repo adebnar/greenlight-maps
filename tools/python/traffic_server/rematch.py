@@ -152,6 +152,16 @@ def rematch(
     return results
 
 
+def update_manifest(store: Store) -> str:
+    """Writes roads_index.MANIFEST_NAME, the list of the road indexes of |store|, if it differs from the one there:
+    UPLOADED or UNCHANGED. Raises OSError."""
+    data = roads_index.build_manifest(roads_index.pairs_of(store.list(roads_index.PREFIX)))
+    if store.read(roads_index.MANIFEST_NAME) == data:
+        return UNCHANGED
+    store.write(roads_index.MANIFEST_NAME, data, MATCH_CONTENT_TYPE, MATCH_CACHE_CONTROL)
+    return UPLOADED
+
+
 def _remove(path: str) -> None:
     try:
         os.remove(path)

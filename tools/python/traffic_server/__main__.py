@@ -26,7 +26,8 @@ import urllib.request
 import zlib
 from typing import Callable, Optional, Tuple
 
-from traffic_server import cloud, crowd, gcs, matcher, mndot, publisher, rematch, report_server, service, storage
+from traffic_server import (cloud, crowd, gcs, matcher, mndot, publisher, rematch, report_server, roads_index, service,
+                            storage)
 
 # Says what the client is; nothing about who runs it.
 USER_AGENT = "traffic-server/1"
@@ -291,6 +292,13 @@ def cmd_rematch(args) -> int:
     for r in results:
         detail = f" ({r.detail})" if r.detail else ""
         print(f"{version}/{r.region}: {r.action}, {r.stations} stations with roads{detail}")
+    # Of every index in the bucket, also when a region failed: the report server knows the regions from it.
+    try:
+        manifest = rematch.update_manifest(store)
+    except OSError as e:
+        print(f"{roads_index.MANIFEST_NAME}: {rematch.FAILED} ({type(e).__name__}: {e})"[:300])
+        return 1
+    print(f"{roads_index.MANIFEST_NAME}: {manifest}")
     return 0 if rematch.ok(results) else 1
 
 

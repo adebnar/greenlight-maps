@@ -196,6 +196,10 @@ python3 -m traffic_server rematch --private-bucket <private> \
   `traffic::IsReportableRoad`), `segments` the number of segments of the feature and the last two
   0 or 1. `roads_index.RoadIndex.parse` reads it. It is written also if the matching is refused.
   Failing to write it fails the region.
+- After the regions it writes `roads/manifest.json`, the list of every index under `roads/`:
+  `{"version": 1, "regions": [[<map version>, "<Region>"], ...]}`, sorted, whenever it differs from
+  the one in the bucket, also when a region failed (`rematch.update_manifest`). The report server
+  knows the regions from it. Failing to write it is exit code 1.
 - Every run matches against the configuration of the feed of that day and uploads a match file only
   if it differs from the one in the bucket. The service reads new match files within ten minutes.
 - A matching with less than 80 % of the stations of the one before (of the same map version, or of
@@ -235,7 +239,7 @@ minutes is ignored.
 
 | Option | |
 | --- | --- |
-| `--private-bucket B` | reads `roads/<version>/<Region>.reportable.json` from the bucket (written by `rematch`) and writes `crowd/state.json` there |
+| `--private-bucket B` | reads `roads/manifest.json` and the `roads/<version>/<Region>.reportable.json` it lists from the bucket (written by `rematch`) and writes `crowd/state.json` there |
 | `--state-dir D` | the same in a directory, for a run on a desk |
 | `--host`, `--port` | where it listens; `127.0.0.1:8081` by default, for a proxy on the same machine |
 | `--trust-forwarded` | the sender is the last entry of `X-Forwarded-For` of a request from the loopback address |
@@ -255,6 +259,9 @@ open(sys.argv[2], 'wb').write(roads_index.build(matcher.load_roads(open(sys.argv
   $D/work/US_Minnesota_Minneapolis.roads2.tsv $D/state/roads/261110/US_Minnesota_Minneapolis.reportable.json
 python3 -m traffic_server match --roads $D/work/US_Minnesota_Minneapolis.roads2.tsv \
   --out $D/work/match/261110/US_Minnesota_Minneapolis.match.json
+# The manifest of the indexes, as rematch writes it: without it the server knows no region.
+python3 -c "import sys; from traffic_server import rematch, storage
+print(rematch.update_manifest(storage.DirStore(sys.argv[1])))" $D/state
 
 # Three processes.
 python3 -m traffic_server reports --state-dir $D/state --port 8781 --trust-forwarded
@@ -282,6 +289,9 @@ What happened (the traffic file decoded with `traffic_format.decode`):
 | `G2` on 2734 (MN 55, trunk) from three senders | no crowd run: on a trunk road only `G0`, `G1` count (since the final review `G2` there is no evidence at all) |
 | `G1` on 2734 from the same three | `Run(fid=2734, first=0, count=4, group=1, crowd=True)` 20 s later |
 | report server stopped | the run gone 314 s later (the state then 330 s old); the feed's runs stay |
+
+The manifest step was added after this run, with the final review; the server reads the manifest
+at start and every 10 minutes, so write it before starting the server.
 
 The delay is up to a minute for the state and up to 30 seconds for the publisher; after a stop,
 five minutes from the last state plus up to 30 seconds. The desktop app

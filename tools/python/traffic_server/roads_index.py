@@ -1,22 +1,66 @@
-"""The index of the roads of a map file that a phone may report on.
+"""The index of the roads of a map file that a phone may report on, and the manifest of the indexes.
 
 The crowd-report server checks a report against it: the feature must be in the index and the segment
 within the number of segments of the feature. It is built from the road export of traffic_tool and kept
-next to the match files, one per map version and region.
+next to the match files, one per map version and region. The manifest, MANIFEST_NAME, lists the (map version,
+region) of every index, so that the server knows which exist without asking the store for made-up ones.
 """
 
 import json
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Tuple
 
 from traffic_server import matcher
 
 INDEX_VERSION = 1
+MANIFEST_VERSION = 1
+MANIFEST_NAME = "roads/manifest.json"
+PREFIX = "roads/"
+_SUFFIX = ".reportable.json"
+# Bytes per manifest entry, far more than one has: a larger manifest is refused before it is parsed.
+_MANIFEST_BYTES_PER_ENTRY = 100
 # The classes of the export a phone may report on, if the road is not a link: traffic::IsReportableRoad.
 _CLASSES = ("motorway", "trunk")
 
 
 def name(version: int, region: str) -> str:
-    return f"roads/{version}/{region}.reportable.json"
+    return f"{PREFIX}{version}/{region}{_SUFFIX}"
+
+
+def pairs_of(names: Iterable[str]) -> List[Tuple[int, str]]:
+    """(map version, region) of the index names among |names|, sorted."""
+    pairs = []
+    for n in names:
+        parts = n.split("/")
+        if len(parts) == 3 and parts[0] + "/" == PREFIX and parts[1].isascii() and parts[1].isdigit() \
+                and parts[2].endswith(_SUFFIX) and len(parts[2]) > len(_SUFFIX):
+            pairs.append((int(parts[1]), parts[2][: -len(_SUFFIX)]))
+    return sorted(pairs)
+
+
+def build_manifest(pairs: Iterable[Tuple[int, str]]) -> bytes:
+    rows = [[version, region] for version, region in sorted(set(pairs))]
+    return json.dumps({"version": MANIFEST_VERSION, "regions": rows}, separators=(",", ":")).encode("utf-8")
+
+
+def parse_manifest(data: bytes, max_entries: int) -> FrozenSet[Tuple[int, str]]:
+    """The (map version, region) pairs of a manifest; ValueError if it is not one, or has more than |max_entries|."""
+    if len(data) > max(max_entries, 1) * _MANIFEST_BYTES_PER_ENTRY:
+        raise ValueError("Not a road manifest: too large")
+    try:
+        doc = json.loads(data.decode("utf-8"))
+        if type(doc) is not dict or doc.keys() != {"version", "regions"} or type(doc["version"]) is not int \
+                or doc["version"] != MANIFEST_VERSION or type(doc["regions"]) is not list:
+            raise ValueError("not a manifest of version 1")
+        if len(doc["regions"]) > max_entries:
+            raise ValueError(f"more than {max_entries} regions")
+        pairs = set()
+        for row in doc["regions"]:
+            if type(row) is not list or len(row) != 2 or type(row[0]) is not int or type(row[1]) is not str:
+                raise ValueError("not a region")
+            pairs.add((row[0], row[1]))
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:
+        raise ValueError(f"Not a road manifest: {e}") from None
+    return frozenset(pairs)
 
 
 def build(roads: List[matcher.Road]) -> bytes:
