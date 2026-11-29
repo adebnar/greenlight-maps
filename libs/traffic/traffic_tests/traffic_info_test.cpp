@@ -1,5 +1,6 @@
 #include "testing/testing.hpp"
 
+#include "traffic/region_file.hpp"
 #include "traffic/speed_groups.hpp"
 #include "traffic/traffic_info.hpp"
 
@@ -248,17 +249,17 @@ UNIT_TEST(TrafficInfo_IsOutdated)
 // against, so that a phone with a wrong clock sees the same traffic as any other.
 UNIT_TEST(TrafficInfo_ParseHttpDate)
 {
-  TEST_EQUAL(TrafficInfo::ParseHttpDate("Sat, 28 Nov 2026 16:04:44 GMT"), 1795881884, ());
-  TEST_EQUAL(TrafficInfo::ParseHttpDate("  Sat, 28 Nov 2026 16:04:44 GMT\r"), 1795881884, ());
-  TEST_EQUAL(TrafficInfo::ParseHttpDate("Thu, 01 Jan 1970 00:00:01 GMT"), 1, ());
-  TEST_EQUAL(TrafficInfo::ParseHttpDate("Thu, 29 Feb 2024 23:59:59 GMT"), 1709251199, ());
+  TEST_EQUAL(ParseHttpDate("Sat, 28 Nov 2026 16:04:44 GMT"), 1795881884, ());
+  TEST_EQUAL(ParseHttpDate("  Sat, 28 Nov 2026 16:04:44 GMT\r"), 1795881884, ());
+  TEST_EQUAL(ParseHttpDate("Thu, 01 Jan 1970 00:00:01 GMT"), 1, ());
+  TEST_EQUAL(ParseHttpDate("Thu, 29 Feb 2024 23:59:59 GMT"), 1709251199, ());
   // Anything else is no time: the clock of the phone is used then.
   for (auto const * bad :
        {"", "now", "Sat, 28 Nov 2026 16:04:44", "Sat, 28 Nov 2026 16:04:44 CET", "Sat, 28 Foo 2026 16:04:44 GMT",
         "Sat, 32 Nov 2026 16:04:44 GMT", "Sat, 28 Nov 2026 24:04:44 GMT", "Sat, 28 Nov 2026 16:60:44 GMT",
         "Sat, 28 Nov 1969 16:04:44 GMT", "Sat, 28 Nov 99999999999 16:04:44 GMT", "Saturday, 28-Nov-26 16:04:44 GMT",
         "Sat, 28 Nov 2026 16:04:44 GMT and more", "1795881884"})
-    TEST_EQUAL(TrafficInfo::ParseHttpDate(bad), 0, (bad));
+    TEST_EQUAL(ParseHttpDate(bad), 0, (bad));
 }
 
 // Traffic that says what the traffic before it said is no reason to draw the roads or build the route again.
@@ -515,11 +516,11 @@ UNIT_TEST(TrafficInfo_BadKeysThrow)
 UNIT_TEST(TrafficInfo_MakeRemoteURL)
 {
   auto const kExt = TRAFFIC_FILE_EXTENSION;
-  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "US_Minnesota_Minneapolis", 261115, kExt),
+  TEST_EQUAL(MakeRemoteURL("http://h/t/", "US_Minnesota_Minneapolis", 261115, kExt),
              "http://h/t/261115/US_Minnesota_Minneapolis.traffic", ());
-  TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "Cote d'Ivoire", 261115, kExt),
-             "http://h/t/261115/Cote%20d%27Ivoire.traffic", ());
-  TEST_EQUAL(TrafficInfo::MakeRemoteURL("", "US_Minnesota_Minneapolis", 261115, kExt), "", ());
+  TEST_EQUAL(MakeRemoteURL("http://h/t/", "Cote d'Ivoire", 261115, kExt), "http://h/t/261115/Cote%20d%27Ivoire.traffic",
+             ());
+  TEST_EQUAL(MakeRemoteURL("", "US_Minnesota_Minneapolis", 261115, kExt), "", ());
 }
 
 UNIT_TEST(TrafficInfo_EmptyBaseUrlIsNoData)
@@ -534,10 +535,10 @@ UNIT_TEST(TrafficInfo_EmptyBaseUrlIsNoData)
 UNIT_TEST(TrafficInfo_404Bodies)
 {
   using A = TrafficInfo::Availability;
-  TEST_EQUAL(TrafficInfo::AvailabilityFor404("<html>Not Found</html>", 261115, 261115), A::NoData, ());
-  TEST_EQUAL(TrafficInfo::AvailabilityFor404("", 261115, 261115), A::NoData, ());
-  TEST_EQUAL(TrafficInfo::AvailabilityFor404("261201", 261115, 261201), A::ExpiredData, ());
-  TEST_EQUAL(TrafficInfo::AvailabilityFor404("261301", 261115, 261201), A::ExpiredApp, ());
+  TEST_EQUAL(AvailabilityFor404("<html>Not Found</html>", 261115, 261115), A::NoData, ());
+  TEST_EQUAL(AvailabilityFor404("", 261115, 261115), A::NoData, ());
+  TEST_EQUAL(AvailabilityFor404("261201", 261115, 261201), A::ExpiredData, ());
+  TEST_EQUAL(AvailabilityFor404("261301", 261115, 261201), A::ExpiredApp, ());
 }
 
 UNIT_TEST(TrafficInfo_KeysOfReasonableSizeAreRead)

@@ -1,5 +1,7 @@
 #include "traffic/incidents.hpp"
 
+#include "traffic/region_file.hpp"
+
 #include "platform/localization.hpp"
 
 #include "coding/reader.hpp"

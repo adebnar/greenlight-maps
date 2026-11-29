@@ -3,6 +3,8 @@ project(traffic)
 set(SRC
   incidents.cpp
   incidents.hpp
+  region_file.cpp
+  region_file.hpp
   speed_groups.cpp
   speed_groups.hpp
   traffic_cache.cpp

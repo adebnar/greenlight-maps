@@ -14,10 +14,12 @@
 		67BECB611DDA44FD00FC4E99 /* traffic_info.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 67BECB5D1DDA44FD00FC4E99 /* traffic_info.cpp */; };
 		180A26DC3CCAE5AEF990CAD3 /* traffic_roads.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 006DA95674531F23D86B83EB /* traffic_roads.cpp */; };
 		F33CF912BCFA15DA7BE464FD /* incidents.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 172F72F774B601129864E739 /* incidents.cpp */; };
+		0E3A5B0D42ECA1DE71FB3AF1 /* region_file.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 493556B3D001DF64CCE792AF /* region_file.cpp */; };
 		6AF6275D2E2A5B96282F937D /* traffic_server_url.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0F705C82B52C0BDB8591D9D2 /* traffic_server_url.cpp */; };
 		67BECB621DDA44FD00FC4E99 /* traffic_info.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 67BECB5E1DDA44FD00FC4E99 /* traffic_info.hpp */; };
 		B812466B647043088B4F477B /* traffic_roads.hpp in Headers */ = {isa = PBXBuildFile; fileRef = FED5CFB1F8D2482F0CDD8F58 /* traffic_roads.hpp */; };
 		CF6AB05479F8C017A7467D26 /* incidents.hpp in Headers */ = {isa = PBXBuildFile; fileRef = E5A02B919C9838730DE7687A /* incidents.hpp */; };
+		3413B3757D69876BDE212A12 /* region_file.hpp in Headers */ = {isa = PBXBuildFile; fileRef = FC0FA77170982FA0016AABDA /* region_file.hpp */; };
 		31E242AA6420E2B657A286D0 /* traffic_server_url.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 8E0CB1BA7AF74FD8921D6A3B /* traffic_server_url.hpp */; };
 		67BECB811DDA46A600FC4E99 /* traffic_info_test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 67BECB7F1DDA46A100FC4E99 /* traffic_info_test.cpp */; };
 		32CAC6E63FD5872AF0F2A6B9 /* traffic_roads_test.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F42ED74BF38AD93A63027D78 /* traffic_roads_test.cpp */; };
@@ -49,10 +51,12 @@
 		67BECB5D1DDA44FD00FC4E99 /* traffic_info.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_info.cpp; sourceTree = "<group>"; };
 		006DA95674531F23D86B83EB /* traffic_roads.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_roads.cpp; sourceTree = "<group>"; };
 		172F72F774B601129864E739 /* incidents.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = incidents.cpp; sourceTree = "<group>"; };
+		493556B3D001DF64CCE792AF /* region_file.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = region_file.cpp; sourceTree = "<group>"; };
 		0F705C82B52C0BDB8591D9D2 /* traffic_server_url.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_server_url.cpp; sourceTree = "<group>"; };
 		67BECB5E1DDA44FD00FC4E99 /* traffic_info.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = traffic_info.hpp; sourceTree = "<group>"; };
 		FED5CFB1F8D2482F0CDD8F58 /* traffic_roads.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = traffic_roads.hpp; sourceTree = "<group>"; };
 		E5A02B919C9838730DE7687A /* incidents.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = incidents.hpp; sourceTree = "<group>"; };
+		FC0FA77170982FA0016AABDA /* region_file.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = region_file.hpp; sourceTree = "<group>"; };
 		8E0CB1BA7AF74FD8921D6A3B /* traffic_server_url.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = traffic_server_url.hpp; sourceTree = "<group>"; };
 		67BECB671DDA466800FC4E99 /* traffic_tests.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = traffic_tests.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		67BECB7F1DDA46A100FC4E99 /* traffic_info_test.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = traffic_info_test.cpp; sourceTree = "<group>"; };
@@ -133,10 +137,12 @@
 				67BECB5D1DDA44FD00FC4E99 /* traffic_info.cpp */,
 				006DA95674531F23D86B83EB /* traffic_roads.cpp */,
 				172F72F774B601129864E739 /* incidents.cpp */,
+				493556B3D001DF64CCE792AF /* region_file.cpp */,
 				0F705C82B52C0BDB8591D9D2 /* traffic_server_url.cpp */,
 				67BECB5E1DDA44FD00FC4E99 /* traffic_info.hpp */,
 				FED5CFB1F8D2482F0CDD8F58 /* traffic_roads.hpp */,
 				E5A02B919C9838730DE7687A /* incidents.hpp */,
+				FC0FA77170982FA0016AABDA /* region_file.hpp */,
 				8E0CB1BA7AF74FD8921D6A3B /* traffic_server_url.hpp */,
 			);
 			name = traffic;
@@ -184,6 +190,7 @@
 				67BECB621DDA44FD00FC4E99 /* traffic_info.hpp in Headers */,
 				B812466B647043088B4F477B /* traffic_roads.hpp in Headers */,
 				CF6AB05479F8C017A7467D26 /* incidents.hpp in Headers */,
+				3413B3757D69876BDE212A12 /* region_file.hpp in Headers */,
 				31E242AA6420E2B657A286D0 /* traffic_server_url.hpp in Headers */,
 				67BECB601DDA44FD00FC4E99 /* speed_groups.hpp in Headers */,
 				34222E881DF68BB30038B646 /* traffic_cache.hpp in Headers */,
@@ -285,6 +292,7 @@
 				67BECB611DDA44FD00FC4E99 /* traffic_info.cpp in Sources */,
 				180A26DC3CCAE5AEF990CAD3 /* traffic_roads.cpp in Sources */,
 				F33CF912BCFA15DA7BE464FD /* incidents.cpp in Sources */,
+				0E3A5B0D42ECA1DE71FB3AF1 /* region_file.cpp in Sources */,
 				6AF6275D2E2A5B96282F937D /* traffic_server_url.cpp in Sources */,
 				34222E871DF68BB30038B646 /* traffic_cache.cpp in Sources */,
 			);

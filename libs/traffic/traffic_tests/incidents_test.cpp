@@ -1,6 +1,7 @@
 #include "testing/testing.hpp"
 
 #include "traffic/incidents.hpp"
+#include "traffic/region_file.hpp"
 #include "traffic/traffic_info.hpp"
 #include "traffic/traffic_server_url.hpp"
 
@@ -419,7 +420,7 @@ UNIT_TEST(Incidents_EmptyBaseUrlIsNoIncidents)
 UNIT_TEST(TrafficInfo_MakeRemoteURLOfIncidents)
 {
   auto const url = [](std::string const & base)
-  { return TrafficInfo::MakeRemoteURL(base, "US_Minnesota_Minneapolis", 261115, TRAFFIC_INCIDENTS_FILE_EXTENSION); };
+  { return MakeRemoteURL(base, "US_Minnesota_Minneapolis", 261115, TRAFFIC_INCIDENTS_FILE_EXTENSION); };
   TEST_EQUAL(url("http://h/t/"), "http://h/t/261115/US_Minnesota_Minneapolis.incidents", ());
   TEST_EQUAL(url(""), "", ());
 }
