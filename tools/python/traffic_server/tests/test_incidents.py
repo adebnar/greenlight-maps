@@ -1,6 +1,7 @@
 import gzip
 import json
 import math
+import random
 import time
 import tracemalloc
 import unittest
@@ -29,6 +30,17 @@ def incident(east_m=0.0, north_m=0.0, heading="WB", name="i1", lane_code="Mainli
              kind=0):
     lat, lon = at(east_m, north_m)
     return mndot.Incident(name, kind, reported, "Debris", lane_code, "I-94", heading, "Dale St", lat, lon, lanes, True)
+
+
+def along(bearing, distance_m, left_m=0.0, x=0.0, y=0.0):
+    """The point |distance_m| from (x, y) at |bearing|, |left_m| to the left of that line."""
+    b = math.radians(bearing)
+    return (x + math.sin(b) * distance_m - math.cos(b) * left_m, y + math.cos(b) * distance_m + math.sin(b) * left_m)
+
+
+def at_bearing(bearing):
+    """Feature 4, one way, 300 m from the origin at |bearing|."""
+    return road(4, [(0, 0), along(bearing, 300)])
 
 
 # A divided road running east-west: the westbound carriageway 20 m north of the eastbound one, both one-way.
@@ -165,14 +177,15 @@ class PlaceTest(unittest.TestCase):
         self.assertIsNone(incidents.place(incident(541, 0, "EB"), rs))
         self.assertEqual(incidents.place(incident(530, 0, "EB"), rs), (2, 1, 0))
 
-    def test_heading_within_60_degrees(self):
-        # Bearing 50 degrees (north-east), then 80.
-        rs = roads_of(road(4, [(0, 0), (math.sin(math.radians(50)) * 300, math.cos(math.radians(50)) * 300)]))
-        self.assertEqual(incidents.place(incident(110, 100, "NB"), rs), (4, 0, 0))
-        self.assertEqual(incidents.place(incident(110, 100, "EB"), rs), (4, 0, 0))
-        rs = roads_of(road(4, [(0, 0), (math.sin(math.radians(80)) * 300, math.cos(math.radians(80)) * 300)]))
-        self.assertIsNone(incidents.place(incident(100, 20, "NB"), rs))
-        self.assertEqual(incidents.place(incident(100, 20, "EB"), rs), (4, 0, 0))
+    def test_heading_within_80_degrees_of_the_route_direction(self):
+        # MnDOT's dir is the nominal direction of the route: a road at 74 degrees from it is placed.
+        for bearing, placed in ((50, True), (74, True), (79, True), (85, False)):
+            with self.subTest(bearing):
+                rs = roads_of(at_bearing(bearing))
+                got = incidents.place(incident(*along(bearing, 150, 3), "NB"), rs)
+                self.assertEqual(got, (4, 0, 0) if placed else None)
+        rs = roads_of(at_bearing(85))
+        self.assertEqual(incidents.place(incident(*along(85, 150, 3), "EB"), rs), (4, 0, 0))
 
     def test_a_frontage_road_6_m_away_is_a_tie(self):
         # Eastbound, 6 m south of the eastbound carriageway: the incident 2 m south of it is 4 m from the frontage.
@@ -212,69 +225,136 @@ class PlaceTest(unittest.TestCase):
 
 class ClosesTest(unittest.TestCase):
     def test_only_the_main_line_with_every_travel_lane_blocked_and_placed(self):
-        placed = (1, 0, 0)
-        self.assertTrue(incidents.closes(incident(lanes=(2, 2, 2)), placed))
-        self.assertTrue(incidents.closes(incident(lanes=(2,)), placed))
-        self.assertFalse(incidents.closes(incident(lanes=(2, 2, 2)), None))
-        self.assertFalse(incidents.closes(incident(lanes=(2, 1, 2)), placed))
-        self.assertFalse(incidents.closes(incident(lanes=()), placed))
-        self.assertFalse(incidents.closes(incident(lanes=(2, 2), lane_code="Exit"), placed))
-        self.assertFalse(incidents.closes(incident(lanes=(2, 2), lane_code="mainline"), placed))
-
-    def test_all_lanes_blocked_on_a_ramp_does_not_close(self):
-        rs = roads_of(road(3, [(-200, 0), (200, 0)], link=True, cls="motorway"))
-        inc = incident(0, 2, "EB", lane_code="Merge", lanes=(2,))
-        placed = incidents.place(inc, rs)
-        self.assertEqual(placed, (3, 0, 0))
-        self.assertFalse(incidents.closes(inc, placed))
-        [e] = incidents.entries([inc], rs, [])
-        self.assertFalse(e.closes)
-
-
-class EntriesTest(unittest.TestCase):
-    def test_entry_fields(self):
-        rs = roads_of(WESTBOUND, EASTBOUND)
-        inc = incident(100, 8, "WB", lanes=(2, 2), reported=1234, kind=inf.INCIDENT_STALL)
-        [e] = incidents.entries([inc], rs, [])
-        self.assertEqual(e, inf.Entry(inf.INCIDENT_STALL, inc.lat, inc.lon, (1, 0, 0), True, 1234, (2, 2), "Debris",
-                                      "I-94", "WB", "Dale St"))
-
-    def test_an_incident_belongs_to_the_region_that_places_it(self):
-        a = roads_of(EASTBOUND)
-        # The same box, other roads: they do not place it.
-        b = roads_of(road(8, [(500, 60), (-500, -40)], cls="trunk"))
-        inc = incident(0, 2, "EB")
-        self.assertEqual(incidents.place(inc, a), (2, 0, 0))
-        self.assertTrue(b.contains(inc.lat, inc.lon))
-        self.assertIsNone(incidents.place(inc, b))
-        self.assertEqual([e.segment for e in incidents.entries([inc], a, [b])], [(2, 0, 0)])
-        self.assertEqual(incidents.entries([inc], b, [a]), [])
-
-    def test_an_incident_nobody_places_is_a_point_in_every_box_that_contains_it(self):
-        a, b = roads_of(road(2, [(-500, -30), (500, 30)])), roads_of(road(1, [(500, 30), (-500, -30)]))
-        inc = incident(0, 10, "NB")
-        self.assertEqual([e.segment for e in incidents.entries([inc], a, [b])], [None])
-        self.assertEqual([e.segment for e in incidents.entries([inc], b, [a])], [None])
-        outside = incident(0, 300, "NB")
-        self.assertEqual(incidents.entries([outside], a, [b]), [])
-        self.assertEqual(incidents.entries([inc], roads_of(), [a]), [])
-
-    def test_sorted_by_name(self):
         rs = roads_of(EASTBOUND)
-        feed = [incident(0, 1, "EB", name="b"), incident(0, 1, "EB", name="a"), incident(0, 1, "EB", name="c")]
-        self.assertEqual([e.reported for e in incidents.entries(feed, rs, [])], [1000] * 3)
-        names = [incidents.entries([f], rs, [])[0] for f in feed]
-        self.assertEqual(incidents.entries(feed, rs, []), [names[1], names[0], names[2]])
+
+        def closes(**kw):
+            inc = incident(0, 2, "EB", **kw)
+            return incidents.closes(inc, incidents.locate(inc, rs))
+
+        self.assertTrue(closes(lanes=(2, 2, 2)))
+        self.assertTrue(closes(lanes=(2,)))
+        self.assertFalse(closes(lanes=(2, 1, 2)))
+        self.assertFalse(closes(lanes=()))
+        self.assertFalse(closes(lanes=(2, 2), lane_code="Exit"))
+        self.assertFalse(closes(lanes=(2, 2), lane_code="mainline"))
+        self.assertFalse(incidents.closes(incident(lanes=(2, 2)), None))
+
+    def test_a_road_74_degrees_off_is_placed_and_never_closed(self):
+        rs = roads_of(at_bearing(74))
+        inc = incident(*along(74, 150, 3), "NB", lanes=(2, 2))
+        placement = incidents.locate(inc, rs)
+        self.assertEqual(placement.segment, (4, 0, 0))
+        self.assertAlmostEqual(placement.angle, 74, delta=1)
+        self.assertFalse(incidents.closes(inc, placement))
+        # Within 60 degrees it closes.
+        rs = roads_of(at_bearing(55))
+        inc = incident(*along(55, 150, 3), "NB", lanes=(2, 2))
+        self.assertTrue(incidents.closes(inc, incidents.locate(inc, rs)))
+
+    def test_all_lanes_blocked_on_a_link_does_not_close(self):
+        rs = roads_of(road(3, [(-200, 0), (200, 0)], link=True, cls="motorway"))
+        for lane_code in ("Merge", "Mainline"):
+            with self.subTest(lane_code):
+                inc = incident(0, 2, "EB", lane_code=lane_code, lanes=(2, 2))
+                placement = incidents.locate(inc, rs)
+                self.assertEqual(placement.segment, (3, 0, 0))
+                self.assertFalse(incidents.closes(inc, placement))
+                [e] = incidents.for_regions([inc], {(1, "A"): rs}, [(1, "A")])[(1, "A")]
+                self.assertEqual((e.segment, e.closes), ((3, 0, 0), False))
+
+
+A, B, C = (1, "A"), (1, "B"), (1, "C")
 
 
 class ForRegionsTest(unittest.TestCase):
-    def test_every_region_of_a_map_version(self):
-        a, b = roads_of(EASTBOUND), roads_of(road(5, [(0, 5000), (500, 5000)]))
-        feed = [incident(0, 1, "EB", name="x"), incident(100, 5001, "EB", name="y")]
-        got = incidents.for_regions(feed, {(1, "A"): a, (1, "B"): b, (2, "A"): a}, [(1, "A"), (1, "B"), (2, "A"),
-                                                                                    (2, "C")])
-        self.assertEqual({k: [e.segment for e in v] for k, v in got.items()},
-                         {(1, "A"): [(2, 0, 0)], (1, "B"): [(5, 0, 0)], (2, "A"): [(2, 0, 0)], (2, "C"): []})
+    def regions(self, feed, roads, keys=None):
+        return incidents.for_regions(feed, roads, list(roads) if keys is None else keys)
+
+    def test_entry_fields(self):
+        rs = roads_of(WESTBOUND, EASTBOUND)
+        inc = incident(100, 8, "WB", lanes=(2, 2), reported=1234, kind=inf.INCIDENT_STALL)
+        [e] = self.regions([inc], {A: rs})[A]
+        self.assertEqual(e, inf.Entry(inf.INCIDENT_STALL, inc.lat, inc.lon, (1, 0, 0), True, 1234, (2, 2), "Debris",
+                                      "I-94", "WB", "Dale St"))
+
+    def test_a_placed_incident_belongs_to_the_region_that_places_it(self):
+        a = roads_of(EASTBOUND)
+        # Nearer, but it does not place it: westbound.
+        b = roads_of(road(8, [(500, 1), (-500, 1)], cls="trunk"))
+        inc = incident(0, 2, "EB")
+        got = self.regions([inc], {A: a, B: b})
+        self.assertEqual(([e.segment for e in got[A]], got[B]), ([(2, 0, 0)], []))
+
+    def test_placed_by_two_regions_the_nearer_wins_then_the_name(self):
+        near, far = roads_of(EASTBOUND), roads_of(road(5, [(-500, 10), (500, 10)]))
+        inc = incident(0, 3, "EB")
+        got = self.regions([inc], {A: far, B: near})
+        self.assertEqual(([e.segment for e in got[B]], got[A]), ([(2, 0, 0)], []))
+        got = self.regions([inc], {C: near, B: roads_of(EASTBOUND)})
+        self.assertEqual((len(got[B]), got[C]), (1, []))
+
+    def test_an_unplaced_incident_goes_to_the_region_of_the_nearest_road_within_2000_m(self):
+        a = roads_of(road(1, [(-500, 0), (500, 0)]))
+        b = roads_of(road(2, [(-500, 1500), (500, 1500)]))
+        inc = incident(0, 700, "EB")
+        got = self.regions([inc], {A: a, B: b})
+        self.assertEqual(([e.segment for e in got[A]], got[B]), ([None], []))
+        inc = incident(0, 800, "EB")
+        got = self.regions([inc], {A: a, B: b})
+        self.assertEqual((got[A], [e.segment for e in got[B]]), ([], [None]))
+        # Equally far: the name that sorts first.
+        south = roads_of(matcher.Road(1, True, "motorway", False, "", [(45.0, -93.31), (45.0, -93.29)]))
+        north = roads_of(matcher.Road(2, True, "motorway", False, "", [(45.01, -93.31), (45.01, -93.29)]))
+        middle = mndot.Incident("m", 0, 1000, "", "Mainline", "", "EB", "", 45.005, -93.3, (), True)
+        got = self.regions([middle], {B: south, A: north})
+        self.assertEqual((len(got[A]), got[B]), (1, []))
+        # Farther than 2,000 m from every road: nowhere.
+        got = self.regions([incident(0, -2100, "EB")], {A: a, B: b})
+        self.assertEqual(got, {A: [], B: []})
+        got = self.regions([incident(0, -1990, "EB")], {A: a, B: b})
+        self.assertEqual(len(got[A]), 1)
+        # Beyond the end of a road too.
+        got = self.regions([incident(2600, 0, "NB")], {A: a})
+        self.assertEqual(got, {A: []})
+        got = self.regions([incident(2600, 0, "NB")], {A: a, B: roads_of(), C: roads_of()}, [A, B, C, (1, "D")])
+        self.assertEqual(got, {A: [], B: [], C: [], (1, "D"): []})
+
+    def test_no_incident_is_in_two_regions(self):
+        rng = random.Random(7)
+        regions = {}
+        for k, name in enumerate("ABCD"):
+            rs = []
+            for i in range(30):
+                x, y = rng.uniform(-3000, 3000), rng.uniform(-3000, 3000)
+                bearing = rng.choice((0, 45, 90, 135, 180, 270, 300))
+                rs.append(road(k * 100 + i, [(x, y)] + [along(bearing, step, 0, x, y) for step in (150, 300, 450)],
+                               oneway=rng.random() < 0.7, link=rng.random() < 0.2))
+            # The same road in two regions, as across a border.
+            rs.append(EASTBOUND._replace(fid=900 + k))
+            regions[(1, name)] = roads_of(*rs)
+        feed = [incident(rng.uniform(-6000, 6000), rng.uniform(-6000, 6000), rng.choice(list(incidents.HEADINGS)),
+                         name=f"i{n}", lanes=(2,)) for n in range(400)]
+        feed += [incident(rng.uniform(-400, 400), rng.uniform(-3, 3), "EB", name=f"e{n}") for n in range(50)]
+        got = incidents.for_regions(feed, regions, list(regions))
+        where = {}
+        for key, entries in got.items():
+            for e in entries:
+                where.setdefault((e.lat, e.lon), []).append(key)
+        self.assertTrue(all(len(keys) == 1 for keys in where.values()), [k for k in where.values() if len(k) > 1])
+        placed = sum(e.segment is not None for es in got.values() for e in es)
+        self.assertGreater(placed, 50)
+        self.assertGreater(len(where), placed)
+
+    def test_map_versions_are_apart(self):
+        a = roads_of(EASTBOUND)
+        got = self.regions([incident(0, 1, "EB")], {(1, "A"): a, (2, "A"): a})
+        self.assertEqual({k: len(v) for k, v in got.items()}, {(1, "A"): 1, (2, "A"): 1})
+
+    def test_sorted_by_name(self):
+        rs = roads_of(EASTBOUND)
+        feed = [incident(0, 1, "EB", name="b", reported=2), incident(0, 1, "EB", name="a", reported=1),
+                incident(0, 1, "EB", name="c", reported=3)]
+        self.assertEqual([e.reported for e in self.regions(feed, {A: rs})[A]], [1, 2, 3])
 
     def test_more_than_1000_keeps_the_most_recent(self):
         rs = roads_of(EASTBOUND)

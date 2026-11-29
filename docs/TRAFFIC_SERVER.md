@@ -263,19 +263,24 @@ like it and with the same cache headers. The format is in
 writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared are published.
 
 - **Placing** (`incidents.place`): the incident goes on the nearest segment of a motorway or trunk road
-  of the map file, links included, within 40 m (point to segment, in a local metric projection) whose
-  direction of travel is within 60° of the feed's `dir` (`NB` 0°, `EB` 90°, `SB` 180°, `WB` 270°). A
+  of the map file, links included, within 40 m (point to segment, in a metric projection about the
+  incident) whose direction of travel is within 80° of the feed's `dir` (`NB` 0°, `EB` 90°, `SB` 180°,
+  `WB` 270°). The angle is wide because `dir` is the nominal direction of the route, not a compass
+  heading: US 10 "WB" runs at 344° north-west of Anoka. A
   segment's direction 0 is the order of the feature's points; a one-way road has only direction 0, a
   two-way road gives the direction that agrees. If a second road is within 5 m of the nearest
   distance, it is a tie and the incident is not placed (a frontage road, the ramp where it leaves the
   main road). A road whose nearest point is an end of it lying on the other road (within 1 m) is the
   next feature of the same road, not a tie.
-- **Regions**: an incident belongs to the region of the map version whose roads place it (the nearest,
-  if several do). One that no region places is published as a point, without a segment, in every
-  region whose roads' bounding box contains it. A region with more than 1,000 keeps the 1,000 most
-  recently reported, with a warning.
+- **Regions**: every incident is in one region of a map version at most. A placed one is in the region
+  whose roads place it (if two do, as with a road across a border, the smaller distance, then the region
+  name that sorts first). One that no region places is published as a point, without a segment, in the
+  region whose nearest motorway or trunk road is nearest to it (the same tie rule), if that is within
+  2,000 m; farther from every road it is published nowhere. A region with more than 1,000 keeps the
+  1,000 most recently reported, with a warning.
 - **Closure** (`incidents.closes`): a placed incident with `lane_code` `Mainline` whose every travel
-  lane (shoulders not counted) is blocked closes its segment: the traffic file gets a one-segment
+  lane (shoulders not counted) is blocked, on a road that is not a link and whose direction is within
+  60° of `dir`, closes its segment (so US 10 "WB" at 344° is shown on its road but never closes it): the traffic file gets a one-segment
   `TempBlock` run there, which wins over the feed's and the crowd's value (`publisher.with_closures`).
   Nothing else of an incident changes the traffic.
 - **Failures**: the incidents are optional and never change the traffic files otherwise. Whatever fails
@@ -295,10 +300,16 @@ writes and reads it. Crashes, stalls, roadwork and hazards that are not cleared 
   each object again every ten minutes, like the match files, and parses it only when its bytes
   changed; one that cannot be read keeps the roads it had and is read again at the next cycle.
 
-On 2026-11-29 (two cycles of `publish` against the live feeds) the feed had 8 incidents: 5 placed,
-3 not (a `WB` on US 10 where the road runs north-north-west, 74° off; one with no motorway or trunk
-road within 80 m; one at the MN 62 / MN 100 interchange, a tie between the ramp and MN 62), none
-closing.
+Measured on 2026-11-29 with two cycles of `publish` against the live feeds. With the first rules
+(60°, an unplaced incident in every region whose box contains it), 5 of 8 incidents were placed:
+
+- US 10 "WB" fell out because the road runs at 344°, 74° off.
+- An I-94 "WB" fell out because no motorway or trunk road is within 40 m (the nearest is 529 m away).
+- MN 62 "EB" at MN 100 fell out as a tie: a ramp 0.3 m away and MN 62 1.5 m away, both eastbound.
+- The two unplaced points that remained showed up in three regions each.
+
+With the rules above, 6 of 8 are placed. US 10 is placed at 75°, so it can never close. The other two
+are points, each in one region. No incident was closing.
 
 ## Crowd reports
 

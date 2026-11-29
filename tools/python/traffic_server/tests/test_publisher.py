@@ -258,13 +258,15 @@ class IncidentFilesTest(unittest.TestCase):
         return publisher.incident_files(read, lambda ks, t: {k: roads[k] for k in ks if k in roads}, list(keys), now)
 
     def test_entries_and_dated_files_per_region(self):
-        got = self.files(lambda: (T_INC - 30, [feed_incident("a"), feed_incident("b", lanes=(2, 0), north_m=300)]))
-        self.assertEqual((got.count, got.error, got.placed, got.closing), (1, None, 1, 1))
+        # Placed; a point 300 m from the road; nowhere, 3 km from every road.
+        feed = [feed_incident("a"), feed_incident("b", lanes=(2, 0), north_m=300), feed_incident("c", north_m=3000)]
+        got = self.files(lambda: (T_INC - 30, feed))
+        self.assertEqual((got.count, got.error, got.placed, got.closing), (2, None, 1, 1))
         entries, data = got.files[(261110, "R")]
-        self.assertEqual([e.segment for e in entries], [(10, 1, 0)])
+        self.assertEqual([e.segment for e in entries], [(10, 1, 0), None])
         made, decoded = inf.decode(data)
         self.assertEqual((made, [(e.segment, e.closes) for e in decoded]), (publisher.file_timestamp(T_INC),
-                                                                            [((10, 1, 0), True)]))
+                                                                            [((10, 1, 0), True), (None, False)]))
         self.assertEqual(got.files[(261110, "Empty")], ([], inf.encode([], publisher.file_timestamp(T_INC))))
 
     def test_any_failure_gives_dated_files_without_incidents(self):
