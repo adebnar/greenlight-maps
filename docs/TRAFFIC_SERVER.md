@@ -478,7 +478,7 @@ and every command that was run are in
 | The server | `traffic-reports.service`: `python3 -m traffic_server reports --private-bucket greenlight-maps-traffic-private --trust-forwarded` as the user `traffic`, on `127.0.0.1:8081`, `Restart=always` |
 | Service account | `traffic-reports`, no project role. On the private bucket, by IAM conditions: `roles/storage.objectViewer` for objects under `roads/` and `deploy/`, `roles/storage.objectUser` for objects under `crowd/`. It cannot list the bucket, nor read `match/` or `state/` (checked: 403) |
 | Code | `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`, fetched by the startup script at every boot |
-| Publisher | `traffic-publisher` revision `traffic-publisher-00007-sps`, image `publisher:v6`, since 2026-11-29 21:45Z (roll back to `traffic-publisher-00006-vfh`, `publisher:v5`): merges `crowd/state.json` and writes the `.incidents` files (its log line has `crowd_age`, `crowd_runs`, `incidents`, `incidents_error`, `incidents_held_s`, `incidents_placed`, `incidents_closing`) |
+| Publisher | `traffic-publisher` revision `traffic-publisher-00008-gxb`, image `publisher:v7`, since 2026-11-29 22:15Z (roll back to `traffic-publisher-00007-sps`, `publisher:v6`): merges `crowd/state.json` and writes the `.incidents` files (its log line has `crowd_age`, `crowd_runs`, `incidents`, `incidents_error`, `incidents_held_s`, `incidents_placed`, `incidents_closing`) |
 
 Rules for running it:
 

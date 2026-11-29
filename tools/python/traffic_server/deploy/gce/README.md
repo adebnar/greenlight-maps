@@ -275,12 +275,26 @@ g run deploy traffic-publisher --region us-central1 \
   --command python3 --args="-m,traffic_server,serve,--window,150"
 g logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="traffic-publisher" AND resource.labels.revision_name="traffic-publisher-00007-sps"' \
   --freshness=15m --limit 40
+
+# 2026-11-29 22:15Z: publisher:v7 (9f30dcab76: a road split into short pieces still closes, incidents on a
+# corridor beside the main line ('I-94 CD') are icons only, the error fields joined), revision
+# traffic-publisher-00008-gxb. Built with `git status --short tools/python` clean.
+g builds submit tools/python/traffic_server --region us-central1 \
+  --config tools/python/traffic_server/deploy/gcp/cloudbuild.yaml \
+  --substitutions _IMAGE=us-central1-docker.pkg.dev/greenlight-maps-traffic/traffic/publisher:v7
+g run deploy traffic-publisher --region us-central1 \
+  --image us-central1-docker.pkg.dev/greenlight-maps-traffic/traffic/publisher:v7 --no-allow-unauthenticated \
+  --max-instances 1 --concurrency 1 --service-account traffic-publisher@greenlight-maps-traffic.iam.gserviceaccount.com \
+  --set-env-vars TRAFFIC_PUBLIC_BUCKET=greenlight-maps-traffic,TRAFFIC_PRIVATE_BUCKET=greenlight-maps-traffic-private \
+  --command python3 --args="-m,traffic_server,serve,--window,150"
+g logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="traffic-publisher" AND resource.labels.revision_name="traffic-publisher-00008-gxb"' \
+  --freshness=15m --limit 40
 ```
 
 To roll the publisher back: `g run services update-traffic traffic-publisher --region us-central1
---to-revisions traffic-publisher-00006-vfh=100` (revision `traffic-publisher-00007-sps`, `publisher:v6`,
-serves since 2026-11-29 21:45Z; `00006-vfh` is `publisher:v5`, `00005-xx2` is `publisher:v4`, `00004-89n` is
-`publisher:v3`).
+--to-revisions traffic-publisher-00007-sps=100` (revision `traffic-publisher-00008-gxb`, `publisher:v7`,
+serves since 2026-11-29 22:15Z; `00007-sps` is `publisher:v6`, `00006-vfh` is `publisher:v5`, `00005-xx2` is
+`publisher:v4`, `00004-89n` is `publisher:v3`).
 
 ## Updating, stopping, removing
 
