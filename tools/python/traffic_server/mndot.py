@@ -45,9 +45,10 @@ _INCIDENT_KINDS = {"INCIDENT_CRASH": 0, "INCIDENT_STALL": 1, "INCIDENT_ROADWORK"
 # The characters of the |impact| attribute, one per lane with a shoulder on each side, from IRIS,
 # src/us/mn/state/dot/tms/LaneImpact.java (github.com/mnit-rtmc/iris): FREE_FLOWING '.', AFFECTED '?',
 # BLOCKED '!'. LaneImpact.fromString takes any other character as free flowing, and LaneImpact.fromLanes
-# makes n_lanes + 2 characters, which is where the shoulders come from. That the first character is the
-# left side (so that the lanes below are numbered from the left) is NOT stated there; it is the order
-# of the string, as it is in the IncidentXmlWriter output, and is unverified.
+# makes n_lanes + 2 characters, which is where the shoulders come from. The first character is the left
+# side: src/us/mn/state/dot/tms/client/incident/ImpactPanel.java keeps an "Array of lane impact panels from
+# left to right", and LaneImpact.fromArray writes the string in the order of that array; sql/tms-template.sql,
+# incident_blocked_lanes, strips the first and the last character as the shoulders.
 _LANE_IMPACT = {".": 0, "?": 1, "!": 2}
 
 

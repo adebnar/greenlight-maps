@@ -163,6 +163,46 @@ class IncidentsFormatTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             inf.decode(zlib.compress(data[:-4] + bytes([65]) + b"a" * 65 + bytes(3)))
 
+    def test_decode_inflates_within_a_bound(self):
+        # The largest file encode() can write fits, and the bound is what the caps allow.
+        biggest = [entry(segment=((1 << 32) - 1, (1 << 15) - 1, 1), reported=(1 << 64) - 1, lanes=(2,) * 16,
+                         detail="x" * 64, road="x" * 64, heading="x" * 64, location="x" * 64)] * inf.MAX_ENTRIES
+        data = inf.encode(biggest, (1 << 64) - 1)
+        self.assertLessEqual(len(raw(data)), inf.MAX_RAW)
+        self.assertEqual(len(inf.decode(data)[1]), inf.MAX_ENTRIES)
+        self.assertLess(inf.MAX_RAW, 400_000)
+        # A few hundred kilobytes that inflate to 128 MB are refused without inflating them.
+        bomb = zlib.compressobj(9)
+        packed = b"".join(bomb.compress(bytes(1 << 20)) for _ in range(128)) + bomb.flush()
+        self.assertLess(len(packed), 200_000)
+        import time
+        import tracemalloc
+        tracemalloc.start()
+        started = time.monotonic()
+        with self.assertRaises(ValueError):
+            inf.decode(packed)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertLess(peak, 4 << 20)
+        # One more byte than the bound is refused, though it is a whole stream.
+        with self.assertRaises(ValueError):
+            inf.decode(zlib.compress(bytes(inf.MAX_RAW + 1)))
+
+    def test_decode_refuses_bytes_after_the_stream(self):
+        d = inf.encode([entry()], 300)
+        inf.decode(d)
+        for bad in (d + b"junk", d + d, d + b"\0"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                inf.decode(bad)
+
+    def test_decode_refuses_the_reverse_bit_without_a_segment(self):
+        data = bytearray(raw(inf.encode([entry()])))
+        self.assertEqual(data[4], 0)
+        data[4] = 0b010
+        with self.assertRaises(ValueError):
+            inf.decode(zlib.compress(bytes(data)))
+
     def test_clean(self):
         self.assertEqual(inf.clean("  a \t\n b\x00\x07c ​‮ d  "), "a bc d")
         self.assertEqual(inf.clean("I-94 WB"), "I-94 WB")

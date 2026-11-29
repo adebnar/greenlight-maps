@@ -20,6 +20,10 @@ _REVERSE = 0x02
 _CLOSES = 0x04
 _FLAG_MASK = 0x07
 _SCALE = 10**5
+# The most a file can have once inflated, with every varuint at the 10 bytes decode() reads at most: the header
+# (version, time, count) and per incident kind and flags, five varuints, the lanes and four strings.
+_MAX_VARUINT = 10
+MAX_RAW = 1 + 2 * _MAX_VARUINT + MAX_ENTRIES * (2 + 5 * _MAX_VARUINT + 1 + MAX_LANES + 4 * (1 + MAX_STRING_BYTES))
 
 
 class Entry(NamedTuple):
@@ -113,10 +117,18 @@ def encode(entries: Iterable[Entry], timestamp: int = 0) -> bytes:
 
 def decode(data: bytes) -> Tuple[int, List[Entry]]:
     """Reads what encode() wrote: (time it was made, incidents). Raises ValueError for anything else."""
+    inflater = zlib.decompressobj()
     try:
-        raw = zlib.decompress(data)
+        # Never more than a file can have: a small stream may inflate to gigabytes.
+        raw = inflater.decompress(data, MAX_RAW + 1)
     except zlib.error as e:
         raise ValueError(f"Not zlib: {e}") from e
+    if len(raw) > MAX_RAW:
+        raise ValueError(f"More than {MAX_RAW} bytes inflated")
+    if not inflater.eof:
+        raise ValueError("Truncated zlib stream")
+    if inflater.unused_data:
+        raise ValueError("Bytes after the zlib stream")
     pos = 0
 
     def take(n: int) -> bytes:
@@ -161,8 +173,8 @@ def decode(data: bytes) -> Tuple[int, List[Entry]]:
             raise ValueError(f"Kind {kind}")
         if flags & ~_FLAG_MASK:
             raise ValueError(f"Flags {flags:#x}")
-        if flags & _CLOSES and not flags & _HAS_SEGMENT:
-            raise ValueError("Closes without a segment")
+        if flags & (_CLOSES | _REVERSE) and not flags & _HAS_SEGMENT:
+            raise ValueError("Closes or a direction without a segment")
         lat = varuint() / _SCALE - 90
         lon = varuint() / _SCALE - 180
         if not -90 <= lat <= 90 or not -180 <= lon <= 180:
