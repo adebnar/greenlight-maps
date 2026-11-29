@@ -1,0 +1,282 @@
+import calendar
+import json
+import unittest
+from unittest import mock
+
+from traffic_server import crowd
+from traffic_server.roads_index import RoadIndex
+from traffic_server.traffic_format import G0, G1, G2, G3, G4, G5, Run
+
+R = "US_Minnesota_Minneapolis"
+V = 261110
+T0 = 1795881600  # 16:00 UTC
+TRUNK, MOTORWAY, ONEWAY = 1, 2, 3
+INDEX = RoadIndex({TRUNK: (20, False, False), MOTORWAY: (20, True, True), ONEWAY: (20, True, False)})
+EXAMPLE = b'{"r": "US_Minnesota_Minneapolis", "v": 261110, "f": 48213, "a": 4, "b": 9, "d": 0, "g": 1, "t": 1795881600}'
+
+
+def roads(version, region):
+    return INDEX if (version, region) == (V, R) else None
+
+
+def zeros(n):
+    return b"\0" * n
+
+
+def report(fid=MOTORWAY, first=0, last=4, reverse=False, group=G1, time=T0, region=R, version=V):
+    return crowd.Report(region, version, fid, first, last, reverse, group, time)
+
+
+def runs(agg, now):
+    return agg.state(now)["regions"].get(f"{V}/{R}", [])
+
+
+class ParseReportTest(unittest.TestCase):
+    def body(self, **changes):
+        doc = json.loads(EXAMPLE)
+        doc.update(changes)
+        return json.dumps(doc).encode()
+
+    def test_example(self):
+        self.assertEqual(crowd.parse_report(EXAMPLE), crowd.Report(R, V, 48213, 4, 9, False, 1, 1795881600))
+
+    def test_reverse(self):
+        self.assertTrue(crowd.parse_report(self.body(d=1)).reverse)
+
+    def test_rejected(self):
+        doc = json.loads(EXAMPLE)
+        missing = dict(doc)
+        del missing["t"]
+        bodies = [
+            self.body(x=1),
+            json.dumps(missing).encode(),
+            self.body(g=6),
+            self.body(a=5, b=4),
+            self.body(v=True),
+            self.body(f=1.0),
+            self.body(r="US/Minnesota"),
+            self.body(r=".."),
+            self.body(r=""),
+            self.body(r="x" * 65),
+            self.body(v=99999),
+            self.body(b=32768),
+            self.body(d=2),
+            self.body(t=-1),
+            self.body(f=1 << 32),
+            b"[1, 2]",
+            b"\xff\xfe",
+            b"not json",
+            b'{"r": "a", "r": "b", "v": 261110, "f": 1, "a": 0, "b": 0, "d": 0, "g": 1, "t": 0}',
+            EXAMPLE + b" " * crowd.MAX_BODY,
+        ]
+        for body in bodies:
+            with self.subTest(body=body[:80]):
+                self.assertIsNone(crowd.parse_report(body))
+
+
+class AggregatorTest(unittest.TestCase):
+    def setUp(self):
+        self.agg = crowd.Aggregator(roads, random_bytes=zeros)
+
+    def send(self, senders, now=T0, **kw):
+        return [self.agg.add(s, report(**kw), now) for s in senders]
+
+    def test_three_senders_make_a_jam(self):
+        self.assertEqual(self.send(["a", "b"]), [204, 204])
+        self.assertEqual(runs(self.agg, T0), [])
+        self.send(["c"])
+        state = self.agg.state(T0)
+        self.assertEqual(state, {"version": 1, "made": T0, "regions": {f"{V}/{R}": [[MOTORWAY, 0, 5, 0, G1]]}})
+
+    def test_same_sender_three_times(self):
+        self.send(["a", "a", "a"])
+        self.assertEqual(runs(self.agg, T0), [])
+
+    def test_overlap_of_ranges(self):
+        for sender, (first, last) in zip("abc", [(0, 5), (3, 9), (4, 7)]):
+            self.agg.add(sender, report(first=first, last=last), T0)
+        self.assertEqual(runs(self.agg, T0), [[MOTORWAY, 4, 2, 0, G1]])
+
+    def test_median_on_motorway(self):
+        for groups, expected in [((G1, G1, G3), G1), ((G0, G2, G3), G2)]:
+            agg = crowd.Aggregator(roads, random_bytes=zeros)
+            for sender, group in zip("abc", groups):
+                agg.add(sender, report(group=group), T0)
+            self.assertEqual(runs(agg, T0), [[MOTORWAY, 0, 5, 0, expected]])
+
+    def test_trunk_road(self):
+        self.send("abc", fid=TRUNK, group=G2)
+        self.assertEqual(runs(self.agg, T0), [])
+        self.send("abc", fid=TRUNK, group=G1)
+        self.assertEqual(runs(self.agg, T0), [[TRUNK, 0, 5, 0, G1]])
+        agg = crowd.Aggregator(roads, random_bytes=zeros)
+        for sender, group, now in zip("abcd", [G1, G1, G3, G3], [T0, T0, T0 + 1, T0 + 2]):
+            agg.add(sender, report(fid=TRUNK, group=group), now)
+        self.assertEqual(runs(agg, T0 + 2), [])
+
+    def test_directions_are_apart(self):
+        self.send("abc", fid=TRUNK, reverse=True, first=2, last=3)
+        self.send("abc", fid=TRUNK, first=0, last=1, group=G0)
+        self.assertEqual(runs(self.agg, T0), [[TRUNK, 0, 2, 0, G0], [TRUNK, 2, 2, 1, G1]])
+
+    def test_groups_split_runs(self):
+        self.send("abc", first=0, last=1, group=G1)
+        self.send("abc", first=2, last=3, group=G3)
+        self.send("abc", first=5, last=5, group=G3)
+        expected = [[MOTORWAY, 0, 2, 0, G1], [MOTORWAY, 2, 2, 0, G3], [MOTORWAY, 5, 1, 0, G3]]
+        self.assertEqual(runs(self.agg, T0), expected)
+
+    def test_clearing(self):
+        self.send("abc", group=G1)
+        self.send("abc", now=T0 + 1, group=G5)
+        self.assertEqual(runs(self.agg, T0 + 1), [])
+        agg = crowd.Aggregator(roads, random_bytes=zeros)
+        for sender in "abc":
+            agg.add(sender, report(group=G1), T0)
+        agg.add("d", report(group=G5), T0 + 1)
+        self.assertEqual(runs(agg, T0 + 1), [[MOTORWAY, 0, 5, 0, G1]])
+        agg.add("e", report(group=G5), T0 + 2)
+        self.assertEqual(runs(agg, T0 + 2), [])
+
+    def test_expiry(self):
+        self.send("abc")
+        self.assertEqual(runs(self.agg, T0 + 899), [[MOTORWAY, 0, 5, 0, G1]])
+        self.assertEqual(runs(self.agg, T0 + 901), [])
+        self.assertEqual(len(self.agg._evidence), 0)
+
+    def test_unused_reports(self):
+        unusable = [
+            report(region="US_Minnesota_Duluth"),
+            report(version=V + 1),
+            report(fid=99),
+            report(last=20),
+            report(fid=ONEWAY, reverse=True),
+            report(fid=MOTORWAY, reverse=True),
+            report(time=T0 - 901),
+            report(time=T0 + 301),
+        ]
+        for rep in unusable:
+            with self.subTest(rep=rep):
+                for sender in "abc":
+                    self.assertEqual(self.agg.add(sender, rep, T0), 204)
+                self.assertEqual(self.agg.state(T0)["regions"], {})
+
+    def test_time_window_edges_are_used(self):
+        self.send("abc", time=T0 - 900)
+        self.send("abc", time=T0 + 300, fid=TRUNK, group=G0)
+        self.assertEqual(len(self.agg.state(T0)["regions"][f"{V}/{R}"]), 2)
+
+    def test_rate_limit(self):
+        for i in range(60):
+            self.assertEqual(self.agg.add("a", report(fid=99), T0 + i), 204)
+        self.assertEqual(self.agg.add("a", report(group=G1), T0 + 100), 429)
+        self.send("bc", now=T0 + 100)
+        self.assertEqual(runs(self.agg, T0 + 100), [])  # the 429 report was not used
+        self.assertEqual(self.agg.add("b", report(), T0 + 100), 204)
+        self.assertEqual(self.agg.add("a", report(), T0 + 300), 204)
+        self.assertEqual(runs(self.agg, T0 + 300), [[MOTORWAY, 0, 5, 0, G1]])
+
+    def test_unused_reports_count_towards_rate_limit(self):
+        for _ in range(60):
+            self.agg.add("a", report(fid=99), T0)
+        self.assertEqual(self.agg.add("a", report(), T0), 429)
+
+    def test_max_senders(self):
+        with mock.patch.object(crowd, "MAX_SENDERS", 2):
+            self.send("ab")
+            self.assertEqual(self.agg.add("c", report(), T0), 204)
+            self.assertEqual(runs(self.agg, T0), [])
+            self.assertEqual(self.agg.add("c", report(), T0 + 300), 204)
+            self.assertEqual(runs(self.agg, T0 + 300), [[MOTORWAY, 0, 5, 0, G1]])
+
+    def test_salt(self):
+        before = calendar.timegm((2026, 11, 28, 8, 59, 0))
+        after = calendar.timegm((2026, 11, 28, 9, 0, 30))
+        salts = iter([b"\1" * 16, b"\2" * 16])
+        agg = crowd.Aggregator(roads, random_bytes=lambda n: next(salts))
+        for sender in "abc":
+            for _ in range(60):
+                agg.add(sender, report(time=before - 59), before)
+        self.assertEqual(runs(agg, before), [[MOTORWAY, 0, 5, 0, G1]])
+        self.assertEqual(runs(agg, after), [])
+        for sender in "ab":
+            self.assertEqual(agg.add(sender, report(time=before - 59), after), 204)
+        self.assertEqual(runs(agg, after), [])  # the evidence of before is gone: two senders, not five
+        self.assertEqual(agg.add("c", report(time=before - 59), after), 204)
+        self.assertEqual(runs(agg, after), [[MOTORWAY, 0, 5, 0, G1]])
+        self.assertEqual(len(agg._evidence), 15)
+        # the clock going back does not change the salt, nor crash
+        self.assertEqual(runs(agg, before), [[MOTORWAY, 0, 5, 0, G1]])
+        self.assertEqual(runs(agg, after + 86400 - 60), [])
+
+    def test_no_address_stored(self):
+        self.agg.add("192.0.2.7", report(), T0)
+        self.assertNotIn("192.0.2.7", repr(vars(self.agg)))
+
+    def test_max_evidence(self):
+        with mock.patch.object(crowd, "MAX_EVIDENCE", 10):
+            self.assertEqual(self.agg.add("a", report(first=0, last=9), T0), 204)
+            self.assertEqual(self.send("bc", first=0, last=0), [204, 204])
+            self.assertEqual(len(self.agg._evidence), 10)
+            self.assertEqual(runs(self.agg, T0), [])
+            self.agg.add("a", report(first=0, last=9, group=G0), T0 + 1)  # replacing is not new evidence
+            self.assertEqual(len(self.agg._evidence), 10)
+
+
+class ParseStateTest(unittest.TestCase):
+    def test_round_trip(self):
+        agg = crowd.Aggregator(roads, random_bytes=zeros)
+        for sender in "abc":
+            agg.add(sender, report(first=0, last=1, group=G1), T0)
+            agg.add(sender, report(fid=TRUNK, first=3, last=3, reverse=True, group=G0), T0)
+        made, result = crowd.parse_state(json.dumps(agg.state(T0 + 5)).encode())
+        self.assertEqual(made, T0 + 5)
+        self.assertEqual(result, {(V, R): [Run(TRUNK, 3, 1, True, G0, True), Run(MOTORWAY, 0, 2, False, G1, True)]})
+
+    def test_empty(self):
+        agg = crowd.Aggregator(roads, random_bytes=zeros)
+        self.assertEqual(crowd.parse_state(json.dumps(agg.state(T0)).encode()), (T0, {}))
+
+    def test_malformed(self):
+        good = {"version": 1, "made": T0, "regions": {f"{V}/{R}": [[1, 0, 2, 0, G1]]}}
+        crowd.parse_state(json.dumps(good).encode())
+
+        def bad(**changes):
+            doc = dict(good)
+            doc.update(changes)
+            return json.dumps(doc).encode()
+
+        bodies = [
+            b"not json",
+            b"\xff",
+            b"[]",
+            bad(version=2),
+            bad(made="x"),
+            bad(made=True),
+            bad(extra=1),
+            bad(regions=[]),
+            bad(regions={R: []}),
+            bad(regions={f"x/{R}": []}),
+            bad(regions={f"{V}/a/b": []}),
+            bad(regions={f"{V}/{R}": {}}),
+            bad(regions={f"{V}/{R}": [[1, 0, 2, 0]]}),
+            bad(regions={f"{V}/{R}": [[1, 0, 2, 0, G5 + 1]]}),
+            bad(regions={f"{V}/{R}": [[1, 0, 0, 0, G1]]}),
+            bad(regions={f"{V}/{R}": [[1, 0, 2, 2, G1]]}),
+            bad(regions={f"{V}/{R}": [[1, -1, 2, 0, G1]]}),
+            bad(regions={f"{V}/{R}": [[1, 0, 2, 0, 1.0]]}),
+            bad(regions={f"{V}/{R}": [[1, 0, 2, False, G1]]}),
+            bad(regions={f"{V}/{R}": [[1, 32767, 2, 0, G1]]}),
+        ]
+        for body in bodies:
+            with self.subTest(body=body):
+                with self.assertRaises(ValueError):
+                    crowd.parse_state(body)
+
+    def test_g4_and_g5_are_allowed(self):
+        doc = {"version": 1, "made": 0, "regions": {f"{V}/{R}": [[1, 0, 1, 0, G4], [1, 1, 1, 0, G5]]}}
+        self.assertEqual(len(crowd.parse_state(json.dumps(doc).encode())[1][(V, R)]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
