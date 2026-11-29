@@ -232,11 +232,13 @@ it does not remove the files.
 
 The report server ([Crowd reports](#crowd-reports)) has its own: `deploy/gcp/crowd-states-metric.json`
 (`traffic_crowd_states`) counts the publisher's cycles whose log line has a non-null `crowd_age`,
-that is that found a usable `crowd/state.json`, and `deploy/gcp/crowd-alert-policy.json` opens an
+that is that found a usable `crowd/state.json` (filter `jsonPayload.crowd_age>=-60`: a usable state
+may be up to `CROWD_MAX_FUTURE_S`, 60 s, ahead, with a negative age), and `deploy/gcp/crowd-alert-policy.json` opens an
 incident when there was none for ten minutes: the report server is down or cannot write the state.
 The publisher's own alert does not see this, since a cycle without a crowd state is still `ok`.
 Both were created through the REST API on 2026-11-28 (`gcloud alpha` and `beta` were not installed;
-`g` as in the GCE README):
+`g` as in the GCE README). The metric's filter was widened from `>=0` to `>=-60` the same day, with
+a `PUT` of the file to `…/metrics/traffic_crowd_states`:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $(g auth print-access-token)" -H "Content-Type: application/json" \
@@ -253,8 +255,9 @@ curl -X POST -H "Authorization: Bearer $(g auth print-access-token)" -H "Content
 ([TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md) says what a phone sends, and what the server checks and
 keeps). It is a small HTTP server: `POST /report` takes one report, `GET /healthz` answers `200`.
 It keeps the reports in memory, and once a minute writes the jams to `crowd/state.json`: segments
-where at least three senders first seen there within 15 minutes report a jam and the three newest
-of them (by first seen) give a middle group below `G4` (the rule is in
+where at least three senders first seen there within the last 15 minutes report a jam and, of the
+three senders first seen there most recently (whatever they report), the middle group is below
+`G4` (the rule is in
 [TRAFFIC_REPORTS.md](TRAFFIC_REPORTS.md#when-a-stretch-becomes-a-jam)). `publish --crowd-state <file>` (and `serve`, from the private bucket) merges that
 file into the traffic files with the crowd flag, where the feed has no value; a state older than five
 minutes is ignored.
@@ -313,7 +316,8 @@ What happened (the traffic file decoded with `traffic_format.decode`):
 | report server stopped | the run gone 314 s later (the state then 330 s old); the feed's runs stay |
 
 The manifest step was added after this run, with the final review; the server reads the manifest
-at start and every 10 minutes, so write it before starting the server.
+at start, and again at the first report 10 minutes or more after the last reading, so write it
+before starting the server.
 
 The delay is up to a minute for the state and up to 30 seconds for the publisher; after a stop,
 five minutes from the last state plus up to 30 seconds. The desktop app
@@ -346,7 +350,7 @@ and every command that was run are in
 | The server | `traffic-reports.service`: `python3 -m traffic_server reports --private-bucket greenlight-maps-traffic-private --trust-forwarded` as the user `traffic`, on `127.0.0.1:8081`, `Restart=always` |
 | Service account | `traffic-reports`, no project role. On the private bucket, by IAM conditions: `roles/storage.objectViewer` for objects under `roads/` and `deploy/`, `roles/storage.objectUser` for objects under `crowd/`. It cannot list the bucket, nor read `match/` or `state/` (checked: 403) |
 | Code | `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`, fetched by the startup script at every boot |
-| Publisher | `traffic-publisher` revision `traffic-publisher-00004-89n`, image `publisher:v3`: merges `crowd/state.json` (its log line has `crowd_age` and `crowd_runs`) |
+| Publisher | `traffic-publisher` revision `traffic-publisher-00005-xx2`, image `publisher:v4` (since the final review; roll back to `traffic-publisher-00004-89n`, `publisher:v3`): merges `crowd/state.json` (its log line has `crowd_age` and `crowd_runs`) |
 
 Rules for running it:
 

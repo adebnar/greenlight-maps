@@ -161,7 +161,8 @@ report counted. A report is used only if all of these hold:
   and later get `429` (`Aggregator.add`, `_count`).
 - `t` is at most 420 seconds before and at most 300 seconds after the server's clock (the phone
   rounds it down to 5 minutes and sends within a minute, so an honest report is at most 6 minutes
-  "old"; a captured report can be replayed for 7 minutes at most).
+  "old" with a correct clock; a phone whose clock is more than a minute slow loses the end of each
+  5-minute slot. A captured report can be replayed for 7 minutes at most).
 - The feature is in the index of the reportable roads of that map version and region: motorways
   and trunk roads that are not links, with their number of segments, one-way and motorway flags
   (`Roads`, made by `roads_index.build`). `b` is within the feature, a one-way road is not reported
@@ -170,7 +171,7 @@ report counted. A report is used only if all of these hold:
 Only the first check gives `400` and only the second `429`. A report that passes both but fails the
 third or the fourth is answered `204` and not used. The server knows which map versions and regions
 have an index from `roads/manifest.json`, which `rematch` writes next to the indexes; it reads it at
-start and every 10 minutes (`INDEX_RETRY_S`), and takes at most 1,000 regions (`MAX_INDEX_ENTRIES`;
+start, and again at the first report 10 minutes or more after the last reading (`INDEX_RETRY_S`), and takes at most 1,000 regions (`MAX_INDEX_ENTRIES`;
 a larger manifest is refused, and then no region is known). A report for a region that is not
 listed costs nothing: no request to the bucket, nothing kept. A listed index is read at its first
 report and kept. Also answered `204` and not used: a report that arrives while the index of its
@@ -181,7 +182,7 @@ unreadable (it is read again 10 minutes later).
 
 The sender is the address the request came from: an IPv4 address, or the /64 network of an IPv6
 address, since a home or a phone has a whole /64 (or more) to itself: all addresses of one IPv6 /64
-are one sender. An IPv6 address that stands for an IPv4 address (`::ffff:1.2.3.4`) is that IPv4
+are one sender. A customer given a larger prefix (a /56 or /48) can still be 256 or 65,536 senders. An IPv6 address that stands for an IPv4 address (`::ffff:1.2.3.4`) is that IPv4
 address, and two spellings of one address are one sender. Behind a proxy on the same machine, and
 only with `--trust-forwarded` and a request from the loopback address, the address is the last
 entry of `X-Forwarded-For`, the one that proxy appended; an entry that is not an address counts as
@@ -215,13 +216,15 @@ like a moderate slowdown, and a slow car behind a light should not clear a jam e
    the one published.
 
 So one sender can neither raise a jam nor clear one, and two cannot hold one against everybody
-else: a sender that repeats its report does not become "more recent". Examples, on a motorway:
+else, except for a short time every 15 minutes: when their entries lapse, their next reports start new ones and they are the newest until two more new senders arrive (about a minute with a new sender every 30 seconds). A sender that repeats its report does not become "more recent". Examples, on a
+motorway:
 
 - Two senders report `G0` and one `G5`: no jam (only two report a jam).
 - Three report `G1`: a jam. If the same three then report `G5`, it is cleared. If instead one new
   sender reports `G5`, it stays (`G5`, `G1`, `G1`); a second new sender reporting `G5` clears it.
 - Two senders that repeat `G5` every 5 seconds do not keep a stream of new senders reporting `G1`
-  from making a jam, and two that repeat `G0` do not keep a jam against new senders reporting `G5`.
+  from making a jam, and two that repeat `G0` do not keep a jam against new senders reporting `G5`,
+  except for a short time every 15 minutes: when their entries lapse, their next reports start new ones and they are the newest until two more new senders arrive (about a minute with a new sender every 30 seconds).
 - On a trunk road, three `G1` and then two other senders reporting `G2`: still a jam.
 
 A jam is shown while at least three agreeing senders were first seen within the last 15 minutes. It
@@ -251,12 +254,20 @@ three simulated senders reported `G1` on 19 segments of MN 7.
 What it does show: a stretch is in it only while at least three senders agree on a jam, and it
 appears in the first state after the third agreeing sender, so the state, and a publishing cycle
 later the public traffic file, show to the minute when a stretch got its third agreeing sender and
-that at least three agreed. They do not show how many more did, nor who.
+that at least three agreed, and when it ends or changes group: 15 minutes after an agreeing sender
+first reported it, or when newer senders reported otherwise. They do not show how many more did,
+nor who.
 
 The private bucket keeps an overwritten object for 7 days (Cloud Storage soft delete,
 `retentionDurationSeconds: 604800`, on both buckets of the project). So the project keeps a
 minute-by-minute history of the crowd jams for a week: every state of the last seven days, with
-the segments, groups and times above and no sender data. Only the project's owners can read it.
+the segments, groups and times above and no sender data. Who can read the private bucket's
+objects (its IAM policy, read 2026-11-28): the project's owners and editors (`legacyBucketOwner`,
+`legacyObjectOwner`), its viewers (`legacyObjectReader`), the publisher's service account
+(`roles/storage.objectUser` on the whole bucket) and the report server's (`objectUser` under
+`crowd/`, `objectViewer` under `roads/` and `deploy/`). Project editors include Compute Engine's
+default service account, which has the project role Editor. A soft-deleted version is read by
+restoring it, which needs more than reading; which of these roles may restore was not checked.
 
 The publisher reads it (`cloud.crowd_runs`): a state larger than 1 MiB, older than 5 minutes or more
 than a minute ahead of its clock is not used, so a stopped report server takes its jams with it five
@@ -305,6 +316,12 @@ segments the official feed says nothing about: where the feed has a value, it st
   unknown for 10 minutes; its reports are not used for that long. A new region or map version counts
   from the first reading of the manifest after `rematch` listed it: up to 10 minutes. Without a
   manifest no report is used.
+- A store error at the first reading of the manifest, as at a start before the network is up,
+  leaves no regions for 10 minutes: the next reading is at the first report 10 minutes later.
+- A reading of the manifest or of an index can briefly hold up other reports: the server reads
+  them while handling a report, and when a deadline falls between the handler's lookup and the
+  aggregator's, the read happens while the reports' lock is held, so every report and the state
+  wait for it (up to the store's timeout). It is rare, with a chance every 10 minutes.
 
 ### Where it runs
 

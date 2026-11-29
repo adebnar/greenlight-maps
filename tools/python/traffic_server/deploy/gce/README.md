@@ -213,10 +213,44 @@ g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap \
 g storage cat gs://greenlight-maps-traffic-private/crowd/state.json
 g logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="traffic-publisher" AND jsonPayload.crowd_age:*' \
   --freshness=5m --limit 1
+
+# After the final review (same evening). The road manifest, written by the rematch agent on the Mac
+# (its first run after the change wrote it):
+launchctl kickstart gui/$(id -u)/app.greenlightmaps.traffic-rematch
+g storage cat gs://greenlight-maps-traffic-private/roads/manifest.json
+# The report server: a new tarball (unit with LimitCORE=0), then the startup script through IAP.
+# startup.sh did not change, so no add-metadata. The tarball before is kept until this one works.
+g storage cp gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz <scratch>/previous.tar.gz
+g storage cp <scratch>/traffic_server.tar.gz gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'sudo google_metadata_script_runner startup'
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap \
+  --command 'systemctl is-active traffic-reports caddy; systemctl show traffic-reports -p LimitCORE; free -m'
+# The publisher: publisher:v4, revision traffic-publisher-00005-xx2.
+g builds submit tools/python/traffic_server --region us-central1 \
+  --config tools/python/traffic_server/deploy/gcp/cloudbuild.yaml \
+  --substitutions _IMAGE=us-central1-docker.pkg.dev/greenlight-maps-traffic/traffic/publisher:v4
+g run deploy traffic-publisher --region us-central1 \
+  --image us-central1-docker.pkg.dev/greenlight-maps-traffic/traffic/publisher:v4 --no-allow-unauthenticated \
+  --max-instances 1 --concurrency 1 --service-account traffic-publisher@greenlight-maps-traffic.iam.gserviceaccount.com \
+  --set-env-vars TRAFFIC_PUBLIC_BUCKET=greenlight-maps-traffic,TRAFFIC_PRIVATE_BUCKET=greenlight-maps-traffic-private \
+  --command python3 --args="-m,traffic_server,serve,--window,150"
+# The crowd metric and alert (REST: gcloud alpha/beta are not installed). The policy file gets
+# "notificationChannels" with the channel "Traffic alerts email" added before the POST.
+A="Authorization: Bearer $(g auth print-access-token)"
+curl -X POST -H "$A" -H "Content-Type: application/json" \
+  --data-binary @tools/python/traffic_server/deploy/gcp/crowd-states-metric.json \
+  https://logging.googleapis.com/v2/projects/greenlight-maps-traffic/metrics
+curl -X POST -H "$A" -H "Content-Type: application/json" --data-binary @<policy with channel>.json \
+  https://monitoring.googleapis.com/v3/projects/greenlight-maps-traffic/alertPolicies
+# The metric's filter widened to crowd_age>=-60 (states up to 60 s ahead are usable).
+curl -X PUT -H "$A" -H "Content-Type: application/json" \
+  --data-binary @tools/python/traffic_server/deploy/gcp/crowd-states-metric.json \
+  https://logging.googleapis.com/v2/projects/greenlight-maps-traffic/metrics/traffic_crowd_states
 ```
 
 To roll the publisher back: `g run services update-traffic traffic-publisher --region us-central1
---to-revisions traffic-publisher-00003-js7=100`.
+--to-revisions traffic-publisher-00004-89n=100` (revision `traffic-publisher-00005-xx2`, `publisher:v4`,
+serves since the final review; `00004-89n` is `publisher:v3`).
 
 ## Updating, stopping, removing
 

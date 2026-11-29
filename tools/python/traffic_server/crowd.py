@@ -5,8 +5,10 @@ itself is never kept. For every segment the evidence keeps one entry per sender:
 and its latest group, for EXPIRY_S from first seen. A segment is jammed when at least K_SENDERS senders have a group
 slower than G4 and the middle group of the K_SENDERS newest senders (by first seen) is slower than G4; that middle
 group is the jam's. A sender that repeats its report does not become newer, so a few persistent senders cannot
-outvote a stream of new ones. On a road that is not a motorway G2 and G3 are no evidence (a wait at a red light looks
-like them): such a report is not stored and does not replace the sender's entry.
+outvote a stream of new ones, except for about a minute every EXPIRY_S: when their entries lapse, their next reports
+start new ones, which are the newest until enough new senders arrive. On a road that is not a motorway G2 and G3 are
+no evidence (a wait at a red light looks like them): such a report is not stored and does not replace the sender's
+entry.
 """
 
 import hashlib

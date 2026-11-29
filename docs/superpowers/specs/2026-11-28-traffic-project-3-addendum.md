@@ -90,16 +90,17 @@ server must not rely on either.
   (motorway and trunk, not links: feature id, number of segments, one-way, motorway), made from the
   road export and kept in the private bucket. Stricter than item 1 above: links are not accepted.
   Which (map version, region) pairs have an index the server learns from `roads/manifest.json`,
-  which `rematch` writes; it reads it at start and every 10 minutes, so a report naming any other
+  which `rematch` writes; it reads it at start, and again at the first report 10 minutes or more
+  after the last reading, so a report naming any other
   region costs nothing (after the final review: before, made-up names could fill the table of
   regions and keep the real ones out).
 - **When a stretch is a jam** (as built after the final review, Andrew 2026-11-28): per segment one
   entry per sender, ordered and aged by when the sender was first seen there; a later report changes
   its value only, and it lapses 15 minutes after first seen. A segment is a jam iff at least three
-  live senders report a jam (`G0`–`G3`) and the middle value of the three newest by first seen is a
-  jam; that value is published. So one sender can neither raise nor clear a jam, and two persistent
-  senders repeating every 5 seconds cannot outvote a stream of new ones (the first version ranked
-  by the latest report, which let them). No hysteresis: a jam is shown while three agreeing senders
+  live senders report a jam (`G0`–`G3`) and the middle value of the three newest by first seen
+  (whatever they report) is a jam; that value is published. So one sender can neither raise nor
+  clear a jam, and two persistent senders repeating every 5 seconds cannot outvote a stream of new
+  ones (the first version ranked by the latest report, which let them), except for a short time every 15 minutes: when their entries lapse, their next reports start new ones and they are the newest until two more new senders arrive (about a minute with a new sender every 30 seconds). No hysteresis: a jam is shown while three agreeing senders
   were first seen within 15 minutes, and not longer (review question B, not built).
 - **Merge**: where the official feed has a value for a segment, it stands; crowd jams fill the
   segments the feed says nothing about. (My call; simpler than "the newer evidence wins", and a
