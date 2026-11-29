@@ -17,7 +17,7 @@ void TrafficIncidentMark::SetIncident(MwmSet::MwmId const & mwmId, traffic::Inci
 drape_ptr<df::UserPointMark::SymbolNameZoomInfo> TrafficIncidentMark::GetSymbolNames() const
 {
   auto symbol = make_unique_dp<SymbolNameZoomInfo>();
-  symbol->emplace(1 /* zoomLevel */, IncidentSymbol(m_incident.m_kind));
+  symbol->emplace(kMinZoom, IncidentSymbol(m_incident.m_kind));
   return symbol;
 }
 
@@ -76,6 +76,14 @@ LaneSummary SummarizeLanes(std::vector<uint8_t> const & lanes)
 
   ASSERT_LESS_OR_EQUAL(lanes.size(), traffic::kMaxIncidentLanes, ());
   summary.m_total = static_cast<uint8_t>(lanes.size());
+  // No lane open: naming only the blocked ones would understate it.
+  if (blocked + partly == lanes.size() && blocked != lanes.size())
+  {
+    summary.m_effect = LaneSummary::Effect::Affected;
+    summary.m_side = LaneSummary::Side::All;
+    summary.m_count = summary.m_total;
+    return summary;
+  }
   if (blocked == 0)
   {
     summary.m_effect = LaneSummary::Effect::Affected;
@@ -101,7 +109,8 @@ std::string LaneSummaryKey(LaneSummary const & summary)
   switch (summary.m_effect)
   {
   case Effect::None: return {};
-  case Effect::Affected: return "traffic_incident_lanes_affected";
+  case Effect::Affected:
+    return summary.m_side == Side::All ? "traffic_incident_lanes_all_affected" : "traffic_incident_lanes_affected";
   case Effect::Blocked:
     switch (summary.m_side)
     {

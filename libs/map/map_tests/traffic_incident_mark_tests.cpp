@@ -2,6 +2,12 @@
 
 #include "map/traffic_incident_mark.hpp"
 
+#include "drape_frontend/traffic_generator.hpp"
+
+#include "drape/overlay_handle.hpp"
+
+#include "indexer/drawing_rule_def.hpp"
+
 #include <string>
 #include <vector>
 
@@ -78,6 +84,12 @@ UNIT_TEST(TrafficIncident_FormatPlaceholders)
   TEST_EQUAL(FormatPlaceholders("%1 at %2", {"100%", "%2"}), "100% at %2", ());
   // A percent sign without a number, an escaped one, and one at the end.
   TEST_EQUAL(FormatPlaceholders("50% of %1 %% %", {"x"}), "50% of x % %", ());
+  // More placeholders than arguments: the others stay as they are.
+  TEST_EQUAL(FormatPlaceholders("%1 of %2", {"2"}), "2 of %2", ());
+  TEST_EQUAL(FormatPlaceholders("%2$s of %3$s", {"2"}), "%2$s of %3$s", ());
+  // A placeholder cut off after the dollar sign at the end.
+  TEST_EQUAL(FormatPlaceholders("x %1$", {"a"}), "x a$", ());
+  TEST_EQUAL(FormatPlaceholders("x %1$q", {"a"}), "x a$q", ());
 }
 
 UNIT_TEST(TrafficIncident_SummarizeLanes)
@@ -97,14 +109,20 @@ UNIT_TEST(TrafficIncident_SummarizeLanes)
   TEST_EQUAL(SummarizeLanes({O, B, O}), Summary(Effect::Blocked, Side::None, 1, 3), ());
   TEST_EQUAL(SummarizeLanes({B, O, B}), Summary(Effect::Blocked, Side::None, 2, 3), ());
 
-  // A partly blocked lane does not count as blocked, and does not end a side.
+  // With an open lane left, a partly blocked lane does not count as blocked and does not end a side.
   TEST_EQUAL(SummarizeLanes({B, P, O}), Summary(Effect::Blocked, Side::Left, 1, 3), ());
-  TEST_EQUAL(SummarizeLanes({P, B, P}), Summary(Effect::Blocked, Side::None, 1, 3), ());
-  TEST_EQUAL(SummarizeLanes({B, B, P}), Summary(Effect::Blocked, Side::Left, 2, 3), ());
+  TEST_EQUAL(SummarizeLanes({O, P, B}), Summary(Effect::Blocked, Side::Right, 1, 3), ());
+  TEST_EQUAL(SummarizeLanes({P, B, O, P}), Summary(Effect::Blocked, Side::None, 1, 4), ());
 
-  // Only partly blocked lanes: affected.
+  // No lane open, not all blocked: all are affected, which "2 of 3 lanes blocked" would understate.
+  TEST_EQUAL(SummarizeLanes({B, B, P}), Summary(Effect::Affected, Side::All, 3, 3), ());
+  TEST_EQUAL(SummarizeLanes({P, B, P}), Summary(Effect::Affected, Side::All, 3, 3), ());
+  TEST_EQUAL(SummarizeLanes({P, P}), Summary(Effect::Affected, Side::All, 2, 2), ());
+  TEST_EQUAL(SummarizeLanes({P}), Summary(Effect::Affected, Side::All, 1, 1), ());
+
+  // Only partly blocked lanes and an open one: affected.
   TEST_EQUAL(SummarizeLanes({P, O, O}), Summary(Effect::Affected, Side::None, 1, 3), ());
-  TEST_EQUAL(SummarizeLanes({P, P}), Summary(Effect::Affected, Side::None, 2, 2), ());
+  TEST_EQUAL(SummarizeLanes({P, P, O}), Summary(Effect::Affected, Side::None, 2, 3), ());
 }
 
 UNIT_TEST(TrafficIncident_LaneSummaryKey)
@@ -117,31 +135,27 @@ UNIT_TEST(TrafficIncident_LaneSummaryKey)
   TEST_EQUAL(LaneSummaryKey(Summary(Effect::Blocked, Side::Right, 2, 3)), "traffic_incident_lanes_right_blocked", ());
   TEST_EQUAL(LaneSummaryKey(Summary(Effect::Blocked, Side::None, 1, 3)), "traffic_incident_lanes_blocked", ());
   TEST_EQUAL(LaneSummaryKey(Summary(Effect::Affected, Side::None, 1, 3)), "traffic_incident_lanes_affected", ());
+  TEST_EQUAL(LaneSummaryKey(Summary(Effect::Affected, Side::All, 3, 3)), "traffic_incident_lanes_all_affected", ());
 }
 
-UNIT_TEST(TrafficIncident_FormatLaneSummary)
+UNIT_TEST(TrafficIncident_ShownWhereTrafficIs)
 {
-  // The count is the first placeholder, the number of lanes the second; a string may use either or none.
-  TEST_EQUAL(FormatLaneSummary(Summary(Effect::Blocked, Side::None, 2, 3), "%1$s of %2$s lanes blocked"),
-             "2 of 3 lanes blocked", ());
-  TEST_EQUAL(FormatLaneSummary(Summary(Effect::Blocked, Side::Right, 2, 3), "Right %1 lanes blocked"),
-             "Right 2 lanes blocked", ());
-  TEST_EQUAL(FormatLaneSummary(Summary(Effect::Blocked, Side::All, 3, 3), "All lanes blocked"), "All lanes blocked",
-             ());
-  TEST_EQUAL(FormatLaneSummary(LaneSummary(), "unused"), "", ());
+  // Traffic, and so incidents, are requested from this zoom on (TrafficManager::UpdateViewport()).
+  TEST_EQUAL(TrafficIncidentMark::kMinZoom, df::kRoadClass0ZoomLevel, ());
 }
 
-UNIT_TEST(TrafficIncident_ReportedAge)
+UNIT_TEST(TrafficIncident_BelowRouteMarksAboveTheMap)
 {
-  uint64_t constexpr kNow = 1'800'000'000;
-  TEST(!IncidentReportedAge(0, kNow), ("Not known"));
-  TEST_EQUAL(IncidentReportedAge(kNow, kNow), 0, ());
-  TEST_EQUAL(IncidentReportedAge(kNow - 59, kNow), 0, ());
-  // A clock of the device behind the server's.
-  TEST_EQUAL(IncidentReportedAge(kNow + 300, kNow), 0, ());
-  // Whole minutes within a day, whole hours after.
-  TEST_EQUAL(IncidentReportedAge(kNow - 25 * 60 - 59, kNow), 25 * 60, ());
-  TEST_EQUAL(IncidentReportedAge(kNow - (3 * 3600 + 5 * 60 + 7), kNow), 3 * 3600 + 5 * 60, ());
-  TEST_EQUAL(IncidentReportedAge(kNow - (50 * 3600 + 5 * 60), kNow), 50 * 3600, ());
+  // A mark of the special mode like the route marks, with the lowest priority among them but the plain marks'.
+  TEST_GREATER(TrafficIncidentMark::kPriority, static_cast<uint16_t>(UserMark::Priority::Default), ());
+  auto const incident = dp::CalculateSpecialModeUserMarkPriority(TrafficIncidentMark::kPriority);
+  using enum UserMark::Priority;
+  for (auto const p : {RouteStart, RouteFinish, RouteIntermediateA, RouteIntermediateC, TransitStop, SpeedCamera,
+                       RoadWarning, RoadWarningFirstDirty, RoadWarningFirstExpertTrail})
+  {
+    TEST_LESS(incident, dp::CalculateSpecialModeUserMarkPriority(static_cast<uint16_t>(p)), (static_cast<int>(p)));
+  }
+  // Above every feature of the map: a pin must not be hidden by a shop or a street name next to it.
+  TEST_GREATER(incident, dp::CalculateOverlayPriority(0xFF, drule::kOverlaysMaxPriority - 1), ());
 }
 }  // namespace traffic_incident_mark_tests

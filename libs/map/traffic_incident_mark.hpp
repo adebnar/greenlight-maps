@@ -2,6 +2,8 @@
 
 #include "map/user_mark.hpp"
 
+#include "drape_frontend/traffic_generator.hpp"
+
 #include "traffic/incidents.hpp"
 
 #include "indexer/mwm_set.hpp"
@@ -18,6 +20,10 @@
 class TrafficIncidentMark : public UserMark
 {
 public:
+  // The zoom from which traffic, and so the incidents, are requested.
+  static int constexpr kMinZoom = df::kRoadClass0ZoomLevel;
+  static uint16_t constexpr kPriority = static_cast<uint16_t>(Priority::TrafficIncident);
+
   explicit TrafficIncidentMark(m2::PointD const & ptOrg);
 
   void SetIncident(MwmSet::MwmId const & mwmId, traffic::Incident const & incident);
@@ -27,8 +33,11 @@ public:
   bool SymbolIsPOI() const override { return true; }
   dp::Anchor GetAnchor() const override { return dp::Anchor::Bottom; }
   df::DepthLayer GetDepthLayer() const override { return df::DepthLayer::RoutingBottomMarkLayer; }
-  uint16_t GetPriority() const override { return static_cast<uint16_t>(Priority::TrafficIncident); }
+  // A mark of the special mode, so that the map's labels and icons do not hide it, with the lowest priority among
+  // them: route points, speed cameras and road warnings win over it.
+  uint16_t GetPriority() const override { return kPriority; }
   df::SpecialDisplacement GetDisplacement() const override { return df::SpecialDisplacement::SpecialModeUserMark; }
+  int GetMinZoom() const override { return kMinZoom; }
   drape_ptr<SymbolNameZoomInfo> GetSymbolNames() const override;
 
 private:
@@ -53,7 +62,7 @@ struct LaneSummary
     None,
     // m_count lanes are blocked.
     Blocked,
-    // No lane is blocked, m_count lanes are partly blocked.
+    // m_count lanes are partly blocked and none blocked, or no lane is open (Side::All) though not all are blocked.
     Affected,
   };
   // Where the blocked lanes are, if they are next to each other at an edge of the road.

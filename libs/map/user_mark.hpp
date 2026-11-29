@@ -17,6 +17,8 @@ public:
   enum class Priority : uint16_t
   {
     Default = 0,
+    // Below every other mark of the special mode, above the map.
+    TrafficIncident,
     RouteStart,
     RouteFinish,
     RouteIntermediateC,
@@ -36,7 +38,6 @@ public:
     RoadWarningFirstLiftGate,
     RoadWarningFirstDifficultTrail,
     RoadWarningFirstExpertTrail,
-    TrafficIncident,
   };
 
   enum Type : uint32_t

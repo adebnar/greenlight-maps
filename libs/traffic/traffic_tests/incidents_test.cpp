@@ -344,7 +344,7 @@ UNIT_TEST(Incidents_InflatesWithinABound)
   TEST_LESS_OR_EQUAL(biggest.Get().size(), kMaxIncidentsRawSize, ());
   TEST_EQUAL(DeserializeIncidents(biggest.Deflated()).m_items.size(), kMaxIncidents, ());
 
-  // A small download that inflates to 4 MB, far over the bound, is refused before it is inflated.
+  // A small download that would inflate to 4 MB, far over the bound, is refused during inflation, at the bound.
   std::vector<uint8_t> bomb(4 << 20, 0);
   bomb[0] = 1;
   auto const packed = Deflated(bomb);
