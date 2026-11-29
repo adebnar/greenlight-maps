@@ -2,6 +2,8 @@
 #
 # The build context is the package directory, tools/python/traffic_server:
 #   docker build -f tools/python/traffic_server/deploy/gcp/Dockerfile tools/python/traffic_server
+# By tag until a digest is recorded: see "Pinning the base image" in ../gce/README.md, then FROM
+# python:3.12-slim@sha256:<digest>.
 FROM python:3.12-slim
 
 # Logs line by line as they are written, and no .pyc: the user below cannot write them anyway.

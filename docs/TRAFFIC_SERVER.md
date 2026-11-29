@@ -158,7 +158,7 @@ minute by Cloud Scheduler, and writes to Cloud Storage; the app downloads straig
 | --- | --- |
 | Public bucket | `<version>/<Region>.traffic`; everybody may read objects (`roles/storage.legacyObjectReader`, which cannot list), the service may write |
 | Private bucket | `match/<version>/<Region>.match.json`, uploaded by hand per map file, `roads/<version>/<Region>.incident_roads.json.gz` (written by `rematch`), and `state/samples.json`, the service's memory between calls |
-| Cloud Run service | image of `deploy/gcp/Dockerfile`; no unauthenticated calls, one instance at most, one request at a time; `TRAFFIC_PUBLIC_BUCKET`, `TRAFFIC_PRIVATE_BUCKET`; its own service account with `roles/storage.objectUser` on both buckets |
+| Cloud Run service | image of `deploy/gcp/Dockerfile`; no unauthenticated calls, one instance at most, one request at a time; `TRAFFIC_PUBLIC_BUCKET`, `TRAFFIC_PRIVATE_BUCKET`; its own service account with `roles/storage.objectUser` on both buckets, and no role on the deploy bucket of the report server's code (`deploy/gce/README.md`) |
 | Cloud Scheduler job | `* * * * *`, `POST` to the service with an OIDC token of a service account that has `roles/run.invoker` on it |
 
 ```bash
@@ -483,7 +483,7 @@ and every command that was run are in
 | In front | Caddy from its Debian repository: certificate from Let's Encrypt for the `sslip.io` name, `POST /report` to `127.0.0.1:8081`, everything else 404, no access log, no admin API, a body of at most 1 KB read whole before it is passed on, header/body timeouts of 5/10 s, at most 32 connections to the server, no `Server` or `Via` header |
 | The server | `traffic-reports.service`: `python3 -m traffic_server reports --private-bucket greenlight-maps-traffic-private --trust-forwarded` as the user `traffic`, on `127.0.0.1:8081`, `Restart=always` |
 | Service account | `traffic-reports`, no project role. On the private bucket, by IAM conditions: `roles/storage.objectViewer` for objects under `roads/` and `deploy/`, `roles/storage.objectUser` for objects under `crowd/`. It cannot list the bucket, nor read `match/` or `state/` (checked: 403) |
-| Code | `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`, fetched by the startup script at every boot |
+| Code | `gs://greenlight-maps-traffic-deploy/traffic_server.tar.gz` (a bucket only the operator writes), fetched by the startup script at every boot and installed only if its SHA-256 is the instance metadata `traffic-code-sha256`. Until the operator's steps after the security audit are done (`deploy/gce/README.md`), it is `deploy/traffic_server.tar.gz` of the private bucket, unchecked |
 | Publisher | `traffic-publisher` revision `traffic-publisher-00008-gxb`, image `publisher:v7`, since 2026-11-29 22:15Z (roll back to `traffic-publisher-00007-sps`, `publisher:v6`): merges `crowd/state.json` and writes the `.incidents` files (its log line has `crowd_age`, `crowd_runs`, `incidents`, `incidents_error`, `incidents_held_s`, `incidents_placed`, `incidents_closing`) |
 
 Rules for running it:

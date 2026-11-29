@@ -26,7 +26,10 @@ upload="https://storage.googleapis.com/upload/storage/v1/b/greenlight-maps-traff
 code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$@"; }
 echo "read roads/261110/US_Minnesota_Minneapolis.reportable.json: $(code "$objects/roads%2F261110%2FUS_Minnesota_Minneapolis.reportable.json?alt=media")"
 echo "read roads/manifest.json: $(code "$objects/roads%2Fmanifest.json?alt=media")"
-echo "read deploy/traffic_server.tar.gz: $(code "$objects/deploy%2Ftraffic_server.tar.gz?alt=media")"
+echo "read gs://greenlight-maps-traffic-deploy/traffic_server.tar.gz: $(code "https://storage.googleapis.com/storage/v1/b/greenlight-maps-traffic-deploy/o/traffic_server.tar.gz?alt=media")"
+echo "metadata traffic-code-sha256: $(curl -s -H 'Metadata-Flavor: Google' \
+  http://metadata.google.internal/computeMetadata/v1/instance/attributes/traffic-code-sha256)"
+echo "installed: $(cat /opt/traffic/CODE_SHA256)"
 echo "read match/261110/US_Minnesota_Minneapolis.match.json: $(code "$objects/match%2F261110%2FUS_Minnesota_Minneapolis.match.json?alt=media")"
 echo "read state/samples.json: $(code "$objects/state%2Fsamples.json?alt=media")"
 echo "list the bucket: $(code "$objects?prefix=roads/")"
