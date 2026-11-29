@@ -23109,6 +23109,11 @@ comment = Lanes of the road at a traffic incident, none fully blocked: %1$@ is t
 tags = android-app,apple-maps,qt
 en = %1$@ of %2$@ lanes affected
 
+[traffic_incident_lanes_all_affected]
+comment = Lanes of the road at a traffic incident: no lane is open, some are blocked or partly blocked
+tags = android-app,apple-maps,qt
+en = All lanes affected
+
 [traffic_incident_reported_ago]
 comment = When a traffic incident was reported: %1$@ is a duration like "25 min" or "2 h 5 min"
 tags = android-app,apple-maps,qt
