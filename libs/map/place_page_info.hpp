@@ -192,6 +192,8 @@ public:
   void SetTitlesForBookmark();
   void SetTitlesForTrack(Track const & track);
   void SetCustomNames(std::string const & title, std::string const & subtitle);
+  // The line under the subtitle (GetSecondarySubtitle()) of a mark that is not a feature.
+  void SetCustomSecondarySubtitle(std::string const & secondarySubtitle) { m_uiAddress = secondarySubtitle; }
   void SetCustomNameWithCoordinates(m2::PointD const & mercator, std::string const & name);
   void SetAddress(std::string && address) { m_address = std::move(address); }
   void SetCanEditOrAdd(bool canEditOrAdd) { m_canEditOrAdd = canEditOrAdd; }

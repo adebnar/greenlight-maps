@@ -2710,8 +2710,8 @@ UserMark const * BookmarkManager::FindNearestUserMark(TTouchRectHolder const & h
   // For each type X in the condition, ordered by priority:
   //  - look for the closest mark among the marks of the same type X.
   //  - if the mark has been found, stop looking for a closer one in the other types.
-  if (finder(UserMark::Type::ROUTING) || finder(UserMark::Type::ROAD_WARNING) || finder(UserMark::Type::SEARCH) ||
-      finder(UserMark::Type::API))
+  if (finder(UserMark::Type::ROUTING) || finder(UserMark::Type::ROAD_WARNING) ||
+      finder(UserMark::Type::TRAFFIC_INCIDENT) || finder(UserMark::Type::SEARCH) || finder(UserMark::Type::API))
   {
     return finder.GetFoundMark();
   }

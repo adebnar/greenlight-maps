@@ -49,6 +49,7 @@
 #include "indexer/scales.hpp"
 #include "indexer/transliteration_loader.hpp"
 
+#include "platform/duration.hpp"
 #include "platform/localization.hpp"
 #include "platform/measurement_utils.hpp"
 #include "platform/platform.hpp"
@@ -76,6 +77,7 @@
 #include "std/target_os.hpp"
 
 #include <algorithm>
+#include <ctime>
 
 using namespace location;
 using namespace routing;
@@ -442,6 +444,13 @@ Framework::Framework(FrameworkParams const & params, bool loadMaps)
 
   m_trafficManager.SetCurrentDataVersion(m_storage.GetCurrentDataVersion());
   m_trafficManager.SetSimplifiedColorScheme(LoadTrafficSimplifiedColors());
+  m_trafficManager.SetIncidentsListener(
+      [this](MwmSet::MwmId const & mwmId, std::vector<traffic::Incident> const & incidents)
+  {
+    // Posted in the order of the calls, so the empty call after the layer went off is applied last.
+    GetPlatform().RunTask(Platform::Thread::Gui,
+                          [this, mwmId, incidents]() { ShowTrafficIncidents(mwmId, incidents); });
+  });
 #ifdef TRAFFIC_CROWD_REPORTS
   // Traffic off is sharing off, whoever turns it off.
   m_trafficManager.SetEnabledListener([this](bool enabled)
@@ -819,6 +828,11 @@ bool Framework::FillUserMarkInfo(UserMark const * mark, place_page::Info & outIn
     FillSpeedCameraMarkInfo(*static_cast<SpeedCameraMark const *>(mark), outInfo);
     break;
   }
+  case UserMark::Type::TRAFFIC_INCIDENT:
+  {
+    FillTrafficIncidentMarkInfo(*static_cast<TrafficIncidentMark const *>(mark), outInfo);
+    break;
+  }
   default: CHECK(false, ("Unexpected user mark type", mark->GetMarkType()));
   }
 
@@ -1060,6 +1074,43 @@ void Framework::FillSpeedCameraMarkInfo(SpeedCameraMark const & speedCameraMark,
     title = title + " " + platform::GetLocalizedSpeedUnits(measurement_utils::GetMeasurementUnits());
 
   info.SetCustomNames(title, platform::GetLocalizedTypeName("highway-speed_camera"));
+}
+
+void Framework::FillTrafficIncidentMarkInfo(TrafficIncidentMark const & mark, place_page::Info & info) const
+{
+  info.SetCanEditOrAdd(false);
+  info.SetMercator(mark.GetPivot());
+
+  auto const & incident = mark.GetIncident();
+  info.SetCustomNames(platform::GetLocalizedString(IncidentTitleKey(incident.m_kind)),
+                      IncidentWhere(incident, platform::GetLocalizedString("traffic_incident_at")));
+
+  // What, which lanes, when: "Debris • Right lane blocked • Reported 25 min ago".
+  std::vector<std::string> details;
+  if (!incident.m_detail.empty())
+    details.push_back(incident.m_detail);
+  auto const lanes = SummarizeLanes(incident.m_lanes);
+  if (auto const key = LaneSummaryKey(lanes); !key.empty())
+    details.push_back(FormatLaneSummary(lanes, platform::GetLocalizedString(key)));
+  auto const now = static_cast<uint64_t>(std::max<std::time_t>(std::time(nullptr), 0));
+  if (auto const age = IncidentReportedAge(incident.m_reported, now))
+  {
+    if (*age == 0)
+      details.push_back(platform::GetLocalizedString("traffic_incident_reported_just_now"));
+    else
+      details.push_back(FormatPlaceholders(platform::GetLocalizedString("traffic_incident_reported_ago"),
+                                           {platform::Duration(*age).GetPlatformLocalizedString()}));
+  }
+  info.SetCustomSecondarySubtitle(strings::JoinStrings(details, feature::kFieldsSeparator));
+}
+
+void Framework::ShowTrafficIncidents(MwmSet::MwmId const & mwmId, std::vector<traffic::Incident> const & incidents)
+{
+  auto es = GetBookmarkManager().GetEditSession();
+  es.DeleteUserMarks<TrafficIncidentMark>(UserMark::Type::TRAFFIC_INCIDENT, [&mwmId](TrafficIncidentMark const * mark)
+  { return mark->GetMwmId() == mwmId; });
+  for (auto const & incident : incidents)
+    es.CreateUserMark<TrafficIncidentMark>(mercator::FromLatLon(incident.m_position))->SetIncident(mwmId, incident);
 }
 
 void Framework::FillTransitMarkInfo(TransitMark const & transitMark, place_page::Info & info) const
@@ -2934,7 +2985,8 @@ UserMark const * Framework::FindUserMarkInTapPosition(place_page::BuildInfo cons
     if (type == UserMark::Type::BOOKMARK || type == UserMark::Type::TRACK_INFO)
       return df::TapInfo::GetBookmarkTapRect(buildInfo.m_mercator, m_currentModelView);
 
-    if (type == UserMark::Type::ROUTING || type == UserMark::Type::ROAD_WARNING)
+    if (type == UserMark::Type::ROUTING || type == UserMark::Type::ROAD_WARNING ||
+        type == UserMark::Type::TRAFFIC_INCIDENT)
       return df::TapInfo::GetRoutingPointTapRect(buildInfo.m_mercator, m_currentModelView);
 
     return df::TapInfo::GetDefaultTapRect(buildInfo.m_mercator, m_currentModelView);
