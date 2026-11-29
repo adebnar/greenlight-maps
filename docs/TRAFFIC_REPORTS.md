@@ -50,10 +50,11 @@ All of these must hold, or nothing is observed and nothing is sent:
 
 - The build has `TRAFFIC_CROWD_REPORTS` (see [Building without it](#building-without-it)).
 - The user turned sharing on, and the traffic layer is on. Turning traffic off turns sharing off.
-- A report URL is set: the debug command `?traffic-report-server:` (debug builds only) or
-  `TRAFFIC_REPORT_BASE_URL` in `private.h`. Both are empty by default. The URL must begin with
-  `https://`; a debug build also accepts `http://`, for a test server. Any other URL counts as none
-  (`traffic::GetReportBaseUrl`).
+- A report URL is set: `TRAFFIC_REPORT_BASE_URL` in `private.h`, empty by default, which a release
+  build accepts only as `https://` (it does not compile otherwise) and uses alone; or, in a debug
+  build only, the debug command `?traffic-report-server:`, with the rules of the traffic server:
+  `https://`, or `http://` to `127.0.0.1`, `localhost` or `10.0.2.2` (`traffic::GetReportBaseUrl`,
+  `traffic::ChooseServerUrl`).
 - Car navigation is following a route and the car is on it. Not while following a track, not on
   foot, by bicycle or by transit.
 
@@ -254,16 +255,16 @@ that they never cut an honest phone and bound what a forged sender can do:
   When a 17th sender comes, the fourth newest gives way: not the oldest, which would come back as
   the newest at its next report, the way a sender whose entry lapsed does, and so outvote new
   senders.
-- **Entries in all: 200,000.** When the table is full, a new entry takes the place of the oldest
-  one by first seen (the order may differ only after the clock went back). So a flood cannot lock
-  honest senders out until its own entries lapse: it can only shorten the life of everybody's
-  entries (below).
+- **Entries in all: 200,000.** When the table is full, the sender with the most entries gives up
+  its oldest one for the new entry; of senders with as many, the last to reach that many. So a
+  flood cannot lock honest senders out, and it churns its own entries, not theirs: a phone holds
+  at most 778, an address of the flood up to 1,600 (the bound is under "Known limits").
 - At most 50,000 senders are rate counted at a time; while that is full, a report of a new sender
   is answered `204` and not used.
 
 The memory this takes is bounded by the caps. The worst case, measured with `tracemalloc` on
 Python 3.14: 200,000 entries, each on a segment of its own and of a sender of its own, with a rate
-entry for every sender (four times more than the 50,000 the table holds), is 151 MiB; writing the
+entry for every sender (four times more than the 50,000 the table holds), is 178 MiB; writing the
 state needs no copy of the evidence, so that is also the peak. The unit's `MemoryMax=256M` leaves
 the rest for the interpreter, the road indexes and the threads that serve the requests (see
 [TRAFFIC_SERVER.md](TRAFFIC_SERVER.md#crowd-reports)).
@@ -338,10 +339,19 @@ segments the official feed says nothing about: where the feed has a value, it st
   the server can tell three forged senders from three phones. Counting an IPv4 /24 as one sender
   would not help: it would mostly merge honest phones behind a carrier's addresses, and an
   attacker can rent addresses in different /24s.
-- A flood of senders cannot freeze the crowd, since a new entry replaces the oldest when the
-  table is full. But with more than 125 addresses (125 × 1,600 = 200,000) an attacker can keep the
-  table full, and then every entry lives shorter than 15 minutes: about 15 minutes × 125 / n with n
-  addresses. Honest jams then need their three senders closer together in time.
+- A flood of senders can keep the table full with 125 addresses (125 × 1,600 = 200,000), but not
+  freeze the crowd or shorten honest evidence cheaply: a full table takes from the sender with the
+  most entries. A sender holding k entries loses one only when every other sender holds fewer, so
+  that n (k − 1) + k ≥ 200,000 with n addresses: n ≥ (200,000 − k) / (k − 1). For a phone that
+  reported one stretch of 10 segments that is 22,222 addresses; of 100 segments, 2,020; at the most
+  a phone can hold, 778, still 257. A sender with 1 entry never loses it to a full table, and one
+  with 2 only to 199,998 addresses. Each further entry needs the addresses for k − 1, k − 2, ….
+  The cost to the server: O(1) for the choice, and the entry is taken out of the sender's list of
+  at most 1,600 (usually its first). Below that bound the flood's entries only replace each other:
+  tested with 125, 500 and 2,000 addresses at the rate limit (at 1/50 of the caps, and at full size
+  with 125 and 500), honest entries lived their 15 minutes and the honest jam came as without the
+  flood. A sender at the cap of 1,600, such as many phones behind one carrier address, is the first
+  to give up entries.
 - Several phones behind one address (a carrier's shared address, one Wi-Fi) are one sender, with
   one rate limit and one cap of 1,600 entries. The development server is reachable over IPv4 only,
   so phones on IPv6-only mobile networks arrive through their carrier's NAT64, many behind one IPv4

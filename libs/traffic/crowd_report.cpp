@@ -2,61 +2,12 @@
 
 #include "indexer/ftypes_matcher.hpp"
 
-#include "platform/settings.hpp"
-
-#include "base/base.hpp"
-
 #include <cstdio>
 #include <locale>
 #include <sstream>
 
-#include "private.h"
-
 namespace traffic
 {
-bool IsAcceptableReportUrl(std::string_view url, bool allowCleartext)
-{
-  auto const hasScheme = [url](std::string_view scheme)
-  { return url.starts_with(scheme) && url.size() > scheme.size(); };
-  return hasScheme("https://") || (allowCleartext && hasScheme("http://"));
-}
-
-std::string GetReportBaseUrl()
-{
-  std::string url;
-  if (!settings::Get(kReportBaseUrlSettingsKey, url) || url.empty())
-    url = TRAFFIC_REPORT_BASE_URL;
-  // Plain HTTP only to reach a test server, such as the computer from the Android emulator.
-  if (!IsAcceptableReportUrl(url, IF_DEBUG_ELSE(true, false)))
-    return {};
-  return url;
-}
-
-void SetReportBaseUrl(std::string const & url)
-{
-  if (url.empty())
-    settings::Delete(kReportBaseUrlSettingsKey);
-  else
-    settings::Set(kReportBaseUrlSettingsKey, url);
-}
-
-ReportDebugCommand ParseReportDebugCommand(std::string_view query, bool isDebugBuild)
-{
-  using Type = ReportDebugCommand::Type;
-  std::string_view constexpr kSetServer = "?traffic-report-server:";
-  if (query == "?no-traffic-sharing")
-    return {Type::SharingOff};
-  if (query == "?no-traffic-report-server")
-    return {Type::ResetServer};
-  if (!isDebugBuild)
-    return {};
-  if (query == "?traffic-sharing")
-    return {Type::SharingOn};
-  if (query.starts_with(kSetServer))
-    return {Type::SetServer, query.substr(kSetServer.size())};
-  return {};
-}
-
 uint64_t RoundReportTime(uint64_t secondsSinceEpoch)
 {
   return secondsSinceEpoch / kReportTimeStepSec * kReportTimeStepSec;

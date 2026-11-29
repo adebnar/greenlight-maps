@@ -5,6 +5,7 @@ set(SRC
   region_file_request_test.cpp
   traffic_info_test.cpp
   traffic_roads_test.cpp
+  traffic_server_url_test.cpp
 )
 
 if (TRAFFIC_CROWD_REPORTS)

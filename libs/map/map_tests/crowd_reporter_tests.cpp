@@ -6,6 +6,7 @@
 #include "traffic/crowd_report.hpp"
 #include "traffic/crowd_report_sender.hpp"
 #include "traffic/stretch_tracker.hpp"
+#include "traffic/traffic_server_url.hpp"
 
 #include "routing/route.hpp"
 #include "routing/segment.hpp"
@@ -573,10 +574,12 @@ UNIT_TEST(CrowdReporter_ReportUrlSetting)
   ScopedSettings const guard;
   TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
   traffic::SetReportBaseUrl("https://reports.example.org/");
-  TEST_EQUAL(traffic::GetReportBaseUrl(), "https://reports.example.org/", ());
-  // Plain HTTP only in a debug build; any other scheme never.
+  // A release build uses only the built-in URL; a debug build an override over https, or plain HTTP to this computer.
+  TEST_EQUAL(traffic::GetReportBaseUrl(), IF_DEBUG_ELSE("https://reports.example.org/", ""), ());
   traffic::SetReportBaseUrl("http://127.0.0.1:8000/");
   TEST_EQUAL(traffic::GetReportBaseUrl(), IF_DEBUG_ELSE("http://127.0.0.1:8000/", ""), ());
+  traffic::SetReportBaseUrl("http://192.168.1.10:8000/");
+  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
   traffic::SetReportBaseUrl("ftp://127.0.0.1:8000/");
   TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
   traffic::SetReportBaseUrl({});

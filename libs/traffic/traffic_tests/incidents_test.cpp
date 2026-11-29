@@ -2,6 +2,7 @@
 
 #include "traffic/incidents.hpp"
 #include "traffic/traffic_info.hpp"
+#include "traffic/traffic_server_url.hpp"
 
 #include "coding/reader.hpp"
 #include "coding/zlib.hpp"

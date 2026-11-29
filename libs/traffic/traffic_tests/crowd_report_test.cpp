@@ -100,43 +100,6 @@ UNIT_TEST(CrowdReport_IsReportDue)
   }
 }
 
-// A search query can come from a link: what turns sharing on or chooses the server is a command in debug builds only.
-UNIT_TEST(CrowdReport_DebugCommands)
-{
-  using T = ReportDebugCommand::Type;
-  for (bool const isDebugBuild : {false, true})
-  {
-    TEST(ParseReportDebugCommand("?no-traffic-sharing", isDebugBuild).m_type == T::SharingOff, (isDebugBuild));
-    TEST(ParseReportDebugCommand("?no-traffic-report-server", isDebugBuild).m_type == T::ResetServer, (isDebugBuild));
-    TEST(ParseReportDebugCommand("?traffic-layer", isDebugBuild).m_type == T::None, (isDebugBuild));
-    TEST(ParseReportDebugCommand("traffic-sharing", isDebugBuild).m_type == T::None, (isDebugBuild));
-    TEST(ParseReportDebugCommand("?traffic-sharing ", isDebugBuild).m_type == T::None, (isDebugBuild));
-  }
-
-  TEST(ParseReportDebugCommand("?traffic-sharing", false).m_type == T::None, ());
-  TEST(ParseReportDebugCommand("?traffic-report-server:https://example.org/", false).m_type == T::None, ());
-
-  TEST(ParseReportDebugCommand("?traffic-sharing", true).m_type == T::SharingOn, ());
-  auto const set = ParseReportDebugCommand("?traffic-report-server:https://example.org/", true);
-  TEST(set.m_type == T::SetServer, ());
-  TEST_EQUAL(set.m_url, "https://example.org/", ());
-}
-
-UNIT_TEST(CrowdReport_AcceptableUrl)
-{
-  for (bool const allowCleartext : {false, true})
-  {
-    TEST(IsAcceptableReportUrl("https://reports.example.org/", allowCleartext), ());
-    TEST(!IsAcceptableReportUrl("", allowCleartext), ());
-    TEST(!IsAcceptableReportUrl("ftp://reports.example.org/", allowCleartext), ());
-    TEST(!IsAcceptableReportUrl("reports.example.org/", allowCleartext), ());
-    TEST(!IsAcceptableReportUrl("https://", allowCleartext), ());
-    TEST(!IsAcceptableReportUrl(" https://reports.example.org/", allowCleartext), ());
-  }
-  TEST(!IsAcceptableReportUrl("http://10.0.2.2:8790/", false), ());
-  TEST(IsAcceptableReportUrl("http://10.0.2.2:8790/", true), ());
-}
-
 UNIT_TEST(CrowdReport_Roads)
 {
   classificator::Load();

@@ -2,6 +2,7 @@
 
 #include "traffic/crowd_report_sender.hpp"
 #include "traffic/stretch_tracker.hpp"
+#include "traffic/traffic_server_url.hpp"
 
 #include <cstddef>
 #include <ctime>

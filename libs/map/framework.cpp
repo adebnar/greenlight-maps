@@ -21,9 +21,7 @@
 #include "storage/storage.hpp"
 #include "storage/storage_helpers.hpp"
 
-#ifdef TRAFFIC_CROWD_REPORTS
-#include "traffic/crowd_report.hpp"
-#endif
+#include "traffic/traffic_server_url.hpp"
 
 #include "drape_frontend/clip_splines_builder.hpp"
 #include "drape_frontend/color_constants.hpp"
@@ -3744,43 +3742,17 @@ bool Framework::ParseDownloaderDebugCommand(search::SearchParams const & params)
 
 bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
 {
-#ifdef TRAFFIC_CROWD_REPORTS
-  using ReportCommand = traffic::ReportDebugCommand::Type;
-  auto const reportCommand = traffic::ParseReportDebugCommand(params.m_query, IF_DEBUG_ELSE(true, false));
-  switch (reportCommand.m_type)
+  // Traffic data is laid out like the maps: <base URL>/<version>/<file>, so the same URL rules apply.
+  auto const normalize = [](std::string_view url, std::string & normalizedUrl)
   {
-  case ReportCommand::None: break;
-  case ReportCommand::SharingOn:
-  case ReportCommand::SharingOff:
-    SetTrafficSharingEnabled(reportCommand.m_type == ReportCommand::SharingOn);
-    EmitDebugCommandResult(params, std::string("Traffic sharing: ") + (IsTrafficSharingEnabled() ? "on" : "off"));
-    return true;
-  case ReportCommand::ResetServer:
-  {
-    traffic::SetReportBaseUrl({});
-    auto const url = traffic::GetReportBaseUrl();
-    EmitDebugCommandResult(params, "Traffic report server: " + (url.empty() ? "none" : url));
-    return true;
-  }
-  case ReportCommand::SetServer:
-  {
-    std::string normalizedUrl;
-    if (storage::NormalizeDebugMapDownloadServer(std::string(reportCommand.m_url), normalizedUrl))
-    {
-      traffic::SetReportBaseUrl(normalizedUrl);
-      EmitDebugCommandResult(params, "Traffic report server: " + normalizedUrl);
-    }
-    else
-    {
-      EmitDebugCommandResult(params, "Invalid traffic report server URL. Use http:// or https:// without query.");
-    }
-    return true;
-  }
-  }
-#endif
+    return storage::NormalizeDebugMapDownloadServer(std::string(url), normalizedUrl) &&
+           traffic::IsAcceptableServerUrl(normalizedUrl);
+  };
+  auto const showUrl = [](std::string const & url) { return url.empty() ? std::string("none") : url; };
+  char const kInvalidUrl[] = "Use https://, or http:// to 127.0.0.1, localhost or 10.0.2.2, without query.";
 
-  using Command = traffic::TrafficDebugCommand::Type;
-  auto const command = traffic::ParseTrafficDebugCommand(params.m_query, IF_DEBUG_ELSE(true, false));
+  using Command = traffic::DebugCommand::Type;
+  auto const command = traffic::ParseDebugCommand(params.m_query, IF_DEBUG_ELSE(true, false));
   switch (command.m_type)
   {
   case Command::None: return false;
@@ -3793,37 +3765,57 @@ bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
     return true;
   }
   case Command::ShowServer:
-  {
-    auto const url = traffic::GetBaseUrl();
-    EmitDebugCommandResult(params, "Traffic server: " + (url.empty() ? "none" : url));
+    EmitDebugCommandResult(params, "Traffic server: " + showUrl(traffic::GetBaseUrl()));
     return true;
-  }
   case Command::ResetServer:
     traffic::SetBaseUrl({});
     m_trafficManager.Invalidate();
-    EmitDebugCommandResult(params, "Traffic server reset to default.");
+    EmitDebugCommandResult(params, "Traffic server: " + showUrl(traffic::GetBaseUrl()));
     return true;
   case Command::SetServer:
   {
-    // Traffic data is laid out like the maps: <base URL>/<version>/<file>, so the same URL rules apply.
     std::string normalizedUrl;
-    if (storage::NormalizeDebugMapDownloadServer(std::string(command.m_url), normalizedUrl) &&
-        traffic::IsAcceptableTrafficServerUrl(normalizedUrl))
-    {
-      traffic::SetBaseUrl(normalizedUrl);
-      m_trafficManager.Invalidate();
-      EmitDebugCommandResult(params, "Traffic server: " + normalizedUrl);
-    }
-    else
+    if (!normalize(command.m_url, normalizedUrl))
     {
       LOG(LWARNING, ("Refused traffic server URL", command.m_url));
-      EmitDebugCommandResult(
-          params,
-          "Invalid traffic server URL. Use https://, or http:// to 127.0.0.1, localhost or 10.0.2.2, "
-          "without query.");
+      EmitDebugCommandResult(params, std::string("Invalid traffic server URL. ") + kInvalidUrl);
+      return true;
     }
+    traffic::SetBaseUrl(normalizedUrl);
+    m_trafficManager.Invalidate();
+    EmitDebugCommandResult(params, "Traffic server: " + normalizedUrl);
     return true;
   }
+#ifdef TRAFFIC_CROWD_REPORTS
+  case Command::SharingOn:
+  case Command::SharingOff:
+    SetTrafficSharingEnabled(command.m_type == Command::SharingOn);
+    EmitDebugCommandResult(params, std::string("Traffic sharing: ") + (IsTrafficSharingEnabled() ? "on" : "off"));
+    return true;
+  case Command::ResetReportServer:
+    traffic::SetReportBaseUrl({});
+    EmitDebugCommandResult(params, "Traffic report server: " + showUrl(traffic::GetReportBaseUrl()));
+    return true;
+  case Command::SetReportServer:
+  {
+    std::string normalizedUrl;
+    if (!normalize(command.m_url, normalizedUrl))
+    {
+      LOG(LWARNING, ("Refused traffic report server URL", command.m_url));
+      EmitDebugCommandResult(params, std::string("Invalid traffic report server URL. ") + kInvalidUrl);
+      return true;
+    }
+    traffic::SetReportBaseUrl(normalizedUrl);
+    EmitDebugCommandResult(params, "Traffic report server: " + normalizedUrl);
+    return true;
+  }
+#else
+  // A build without crowd reports has none of their commands: the query is a search.
+  case Command::SharingOn:
+  case Command::SharingOff:
+  case Command::ResetReportServer:
+  case Command::SetReportServer: return false;
+#endif
   }
   UNREACHABLE();
 }

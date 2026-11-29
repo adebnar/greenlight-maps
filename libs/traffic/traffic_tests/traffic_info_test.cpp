@@ -8,7 +8,6 @@
 
 #include "indexer/mwm_set.hpp"
 
-#include "base/base.hpp"
 #include "base/logging.hpp"
 
 #include "coding/bit_streams.hpp"
@@ -521,71 +520,6 @@ UNIT_TEST(TrafficInfo_MakeRemoteURL)
   TEST_EQUAL(TrafficInfo::MakeRemoteURL("http://h/t/", "Cote d'Ivoire", 261115, kExt),
              "http://h/t/261115/Cote%20d%27Ivoire.traffic", ());
   TEST_EQUAL(TrafficInfo::MakeRemoteURL("", "US_Minnesota_Minneapolis", 261115, kExt), "", ());
-}
-
-UNIT_TEST(TrafficInfo_BaseUrlOverride)
-{
-  SetBaseUrl("http://127.0.0.1:8000/");
-  TEST_EQUAL(GetBaseUrl(), IF_DEBUG_ELSE("http://127.0.0.1:8000/", std::string(TRAFFIC_DATA_BASE_URL)), ());
-  SetBaseUrl("");
-  TEST_EQUAL(GetBaseUrl(), std::string(TRAFFIC_DATA_BASE_URL), ());
-}
-
-// An override saved by a debug build, or by an older build, does not reach a release build.
-UNIT_TEST(TrafficInfo_ReleaseBuildIgnoresOverride)
-{
-  std::string const kDefault = TRAFFIC_DATA_BASE_URL;
-  for (auto const * url : {"https://traffic.example.org/", "http://127.0.0.1:8000/", "http://evil.example/"})
-    TEST_EQUAL(ChooseBaseUrl(url, false /* isDebugBuild */), kDefault, (url));
-  TEST_EQUAL(ChooseBaseUrl("", false), kDefault, ());
-  TEST_EQUAL(ChooseBaseUrl("", true), kDefault, ());
-}
-
-UNIT_TEST(TrafficInfo_DebugBuildTakesHttpsOrLocalOverride)
-{
-  std::string const kDefault = TRAFFIC_DATA_BASE_URL;
-  for (auto const * url :
-       {"https://traffic.example.org/", "https://storage.googleapis.com/bucket/", "http://127.0.0.1:8000/",
-        "http://localhost:8000/", "http://10.0.2.2:8782/", "HTTP://LOCALHOST/", "http://[::1]:8000/"})
-  {
-    TEST(IsAcceptableTrafficServerUrl(url), (url));
-    TEST_EQUAL(ChooseBaseUrl(url, true /* isDebugBuild */), url, ());
-  }
-
-  for (auto const * url :
-       {"http://evil.example/", "http://192.168.1.10:8000/", "http://127.0.0.1.evil.example/",
-        "http://localhost.evil.example/", "http://localhost@evil.example/", "http://evil.example@127.0.0.1/",
-        "http://127.0.0.1:80@evil.example/", "http://10.0.2.20/", "http://127.0.0.1:x/", "ftp://127.0.0.1/", "https://",
-        "http://", "127.0.0.1:8000/", " https://traffic.example.org/", "file:///sdcard/"})
-  {
-    TEST(!IsAcceptableTrafficServerUrl(url), (url));
-    TEST_EQUAL(ChooseBaseUrl(url, true), kDefault, (url));
-  }
-}
-
-// A search query can come from a link: what turns the layer on or chooses the server is a command in debug builds
-// only, as for crowd reports.
-UNIT_TEST(TrafficInfo_DebugCommands)
-{
-  using T = TrafficDebugCommand::Type;
-  for (bool const isDebugBuild : {false, true})
-  {
-    TEST(ParseTrafficDebugCommand("?no-traffic-layer", isDebugBuild).m_type == T::LayerOff, (isDebugBuild));
-    TEST(ParseTrafficDebugCommand("?no-traffic-server", isDebugBuild).m_type == T::ResetServer, (isDebugBuild));
-    TEST(ParseTrafficDebugCommand("?traffic-server", isDebugBuild).m_type == T::ShowServer, (isDebugBuild));
-    TEST(ParseTrafficDebugCommand("?traffic-sharing", isDebugBuild).m_type == T::None, (isDebugBuild));
-    TEST(ParseTrafficDebugCommand("traffic-layer", isDebugBuild).m_type == T::None, (isDebugBuild));
-    TEST(ParseTrafficDebugCommand("?traffic-layer ", isDebugBuild).m_type == T::None, (isDebugBuild));
-  }
-
-  TEST(ParseTrafficDebugCommand("?traffic-layer", false).m_type == T::None, ());
-  TEST(ParseTrafficDebugCommand("?traffic-server:http://evil.example/", false).m_type == T::None, ());
-  TEST(ParseTrafficDebugCommand("?traffic-server:https://example.org/", false).m_type == T::None, ());
-
-  TEST(ParseTrafficDebugCommand("?traffic-layer", true).m_type == T::LayerOn, ());
-  auto const set = ParseTrafficDebugCommand("?traffic-server:https://example.org/", true);
-  TEST(set.m_type == T::SetServer, ());
-  TEST_EQUAL(set.m_url, "https://example.org/", ());
 }
 
 UNIT_TEST(TrafficInfo_EmptyBaseUrlIsNoData)

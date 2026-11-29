@@ -11,6 +11,8 @@ set(SRC
   traffic_info.hpp
   traffic_roads.cpp
   traffic_roads.hpp
+  traffic_server_url.cpp
+  traffic_server_url.hpp
 )
 
 # The crowd reports: without the switch no report, sender or tracker code is built.
