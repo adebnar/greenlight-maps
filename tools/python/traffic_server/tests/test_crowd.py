@@ -229,7 +229,7 @@ class AggregatorTest(unittest.TestCase):
             report(last=20),
             report(fid=ONEWAY, reverse=True),
             report(fid=MOTORWAY, reverse=True),
-            report(time=T0 - 901),
+            report(time=T0 - 421),
             report(time=T0 + 301),
         ]
         for rep in unusable:
@@ -239,9 +239,12 @@ class AggregatorTest(unittest.TestCase):
                 self.assertEqual(self.agg.state(T0)["regions"], {})
 
     def test_time_window_edges_are_used(self):
-        self.send("abc", time=T0 - 900)
+        self.assertEqual(crowd.MAX_PAST_S, 420)  # rounded down to 300 s and sent within a minute: at most 360 s old
+        self.send("abc", time=T0 - 420)
         self.send("abc", time=T0 + 300, fid=TRUNK, group=G0)
         self.assertEqual(len(self.agg.state(T0)["regions"][f"{V}/{R}"]), 2)
+        self.send("def", time=T0 - 421, first=10, last=12)
+        self.assertEqual(len(self.agg._evidence), 30)
 
     def test_rate_limit(self):
         for i in range(60):
@@ -329,7 +332,7 @@ class AggregatorTest(unittest.TestCase):
 
     def test_sender_counters_do_not_leak(self):
         self.send("abc")
-        self.agg.add("d", report(), T0 + 600)
+        self.agg.add("d", report(time=T0 + 600), T0 + 600)
         self.agg.state(T0 + 901)
         self.assertEqual(list(self.agg._sender_evidence.values()), [5])
         self.agg.add("e", report(time=T0 + 900), T0 + 1000)  # head expiry in add

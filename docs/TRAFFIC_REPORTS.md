@@ -156,7 +156,9 @@ answer does not say whether a report counted. A report is used only if all of th
   below 2^32, `0 ≤ a ≤ b < 32768`, `d` 0 or 1, `g` 0 to 5 (`crowd.parse_report`). Otherwise `400`.
 - The sender sent at most 60 reports in the 5 minutes since its first one of that window; the 61st
   and later get `429` (`Aggregator.add`, `_count`).
-- `t` is at most 900 seconds before and at most 300 seconds after the server's clock.
+- `t` is at most 420 seconds before and at most 300 seconds after the server's clock (the phone
+  rounds it down to 5 minutes and sends within a minute, so an honest report is at most 6 minutes
+  "old"; a captured report can be replayed for 7 minutes at most).
 - The feature is in the index of the reportable roads of that map version and region: motorways
   and trunk roads that are not links, with their number of segments, one-way and motorway flags
   (`Roads`, made by `roads_index.build`). `b` is within the feature, a one-way road is not reported

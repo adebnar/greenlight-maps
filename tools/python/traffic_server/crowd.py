@@ -23,7 +23,7 @@ from traffic_server.traffic_format import G2, G3, G4, G5
 
 K_SENDERS = 3
 EXPIRY_S = 900
-MAX_PAST_S = 900
+MAX_PAST_S = 420  # the phone rounds t down to 300 s and sends within a minute: an honest t is at most 360 s old
 MAX_FUTURE_S = 300
 RATE_LIMIT = 60
 RATE_WINDOW_S = 300
