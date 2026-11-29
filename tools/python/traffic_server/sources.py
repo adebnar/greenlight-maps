@@ -6,6 +6,7 @@ import http.client
 import io
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from typing import Callable, List, NamedTuple, Optional, Tuple
@@ -50,6 +51,21 @@ _INCIDENTS = _Bounds("The incidents", INCIDENTS_DEADLINE_S, INCIDENTS_SOCKET_TIM
                      INCIDENTS_MAX_INFLATED)
 
 
+class _SameHostRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to the same scheme and host (and port): a feed cannot send the publisher to another
+    server, nor from https to http. Any other redirect is the HTTPError of its status, an OSError."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (new.scheme, new.netloc) != (old.scheme, old.netloc):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# The opener of the feeds: urllib's default, without redirects to another host.
+_open = urllib.request.build_opener(_SameHostRedirects()).open
+
+
 def _is_url(source: str) -> bool:
     return source.startswith(("http://", "https://"))
 
@@ -67,10 +83,11 @@ def read(source: str, etag: Optional[str] = None) -> Tuple[Optional[bytes], Opti
         if etag:
             request.add_header("If-None-Match", etag)
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+            with _open(request, timeout=TIMEOUT_S) as response:
                 data = response.read(MAX_DOWNLOAD + 1)
                 etag = response.headers.get("ETag")
         except urllib.error.HTTPError as e:
+            e.close()  # it holds the response
             if e.code == 304:
                 return None, etag
             raise
@@ -103,6 +120,7 @@ def _fetch(source: str, etag: Optional[str], bounds: _Bounds, clock: Callable[[]
     """A feed, a file or an http(s) URL, unpacked if it is gzip, within |bounds|: (None, etag) if the URL has not
     changed since |etag|. TimeoutError after the deadline, ValueError beyond the sizes, OSError otherwise."""
     started = clock()
+    opener = opener or _open
     if not _is_url(source):
         with open(source, "rb") as f:
             data = f.read(bounds.max_bytes + 1)
@@ -131,8 +149,8 @@ def _fetch(source: str, etag: Optional[str], bounds: _Bounds, clock: Callable[[]
                         break
                     blocks.append(block)
         except urllib.error.HTTPError as e:
+            e.close()  # it holds the response
             if e.code == 304 and etag:
-                e.close()  # it holds the response
                 return None, etag
             raise
         except http.client.HTTPException as e:
@@ -154,7 +172,7 @@ def _fetch(source: str, etag: Optional[str], bounds: _Bounds, clock: Callable[[]
 
 
 def sample_reader(source: str, clock: Callable[[], float] = time.monotonic,
-                  opener=urllib.request.urlopen) -> Callable[[], Optional[runs.Sample]]:
+                  opener=None) -> Callable[[], Optional[runs.Sample]]:
     """The function that reads the next sample, within SAMPLES_DEADLINE_S (TimeoutError after it); it returns None if
     the feed has not changed."""
     etag: Optional[str] = None
@@ -177,7 +195,7 @@ def incidents_reader(
     source: str,
     deadline_s: float = INCIDENTS_DEADLINE_S,
     clock: Callable[[], float] = time.monotonic,
-    opener=urllib.request.urlopen,
+    opener=None,
 ) -> incidents.Feed:
     """The function that reads the incidents feed, whole every time (it is a few kilobytes), within |deadline_s|:
     TimeoutError after it."""

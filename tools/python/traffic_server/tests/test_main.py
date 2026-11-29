@@ -1,6 +1,7 @@
 import argparse
 import gzip
 import http.client
+import http.server
 import io
 import json
 import os
@@ -52,8 +53,14 @@ class FakeResponse:
 
 
 def urlopen(result):
-    """Stands for urllib.request.urlopen: no test touches the network."""
-    return mock.patch.object(urllib.request, "urlopen", side_effect=result if isinstance(result, Exception) else [result])
+    """Stands for the opener of the feeds (urllib's, without redirects to another host): no test touches the
+    network."""
+    return mock.patch.object(sources, "_open", side_effect=result if isinstance(result, Exception) else [result])
+
+
+def map_urlopen(result):
+    """Stands for urllib.request.urlopen, which the map download uses."""
+    return mock.patch.object(urllib.request, "urlopen", side_effect=[result])
 
 
 class ReadTest(unittest.TestCase):
@@ -283,6 +290,51 @@ class IncidentsReaderTest(unittest.TestCase):
         self.assertEqual((made, len(found)), (mndot.parse_timestamp("Sun Nov 29 13:36:07 CST 2026"), 8))
         with self.assertRaises(ValueError):
             sources.incidents_reader(URL, opener=lambda request, timeout=None: StreamResponse(b"<html/>"))()
+
+
+class RedirectTest(unittest.TestCase):
+    """The feed readers follow a redirect only to the same scheme and host: a feed cannot send them elsewhere."""
+
+    def server(self, answers):
+        """A server on this machine that answers path -> (status, headers, body); returns its base URL and the paths
+        it was asked for."""
+        asked = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                status, headers, body = answers[self.path]
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return f"http://127.0.0.1:{httpd.server_address[1]}", asked
+
+    def test_to_another_host_is_refused(self):
+        other, other_asked = self.server({"/x": (200, {}, samples_xml(1795806270, {"S1": 59}))})
+        here, asked = self.server({"/s": (302, {"Location": other.replace("127.0.0.1", "localhost") + "/x"}, b"")})
+        for read in (sources.sample_reader(here + "/s"), sources.incidents_reader(here + "/s"),
+                     lambda: sources.read(here + "/s")):
+            with self.assertRaises(OSError):
+                read()
+        self.assertEqual(other_asked, [])
+
+    def test_on_the_same_host_is_followed(self):
+        base, asked = self.server({"/s": (301, {"Location": "/t"}, b""),
+                                   "/t": (200, {}, samples_xml(1795806270, {"S1": 59}))})
+        self.assertEqual(sources.sample_reader(base + "/s")(), (1795806270, {"S1": 59.0}))
+        self.assertEqual(asked, ["/s", "/t"])
 
 
 class PublishCommandTest(unittest.TestCase):
@@ -703,13 +755,13 @@ class RematchCommandTest(unittest.TestCase):
 
     def test_download_is_whole_or_an_error(self):
         path = os.path.join(self.dir, "x.mwm")
-        with urlopen(StreamResponse(b"abc")):
+        with map_urlopen(StreamResponse(b"abc")):
             rematch.download("https://maps.invalid/x.mwm", path)
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"abc")
-        with urlopen(StreamResponse(error=http.client.IncompleteRead(b"half"))), self.assertRaises(OSError):
+        with map_urlopen(StreamResponse(error=http.client.IncompleteRead(b"half"))), self.assertRaises(OSError):
             rematch.download("https://maps.invalid/x.mwm", path)
-        with urlopen(StreamResponse(b"abc")), self.assertRaises(ValueError):
+        with map_urlopen(StreamResponse(b"abc")), self.assertRaises(ValueError):
             rematch.download("https://maps.invalid/x.mwm", path, max_size=2)
 
 
