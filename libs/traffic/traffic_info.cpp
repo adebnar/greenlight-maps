@@ -19,11 +19,13 @@
 #include "coding/zlib.hpp"
 
 #include "base/assert.hpp"
+#include "base/base.hpp"
 #include "base/logging.hpp"
 #include "base/string_utils.hpp"
 #include "base/timegm.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <iterator>
 #include <limits>
@@ -112,12 +114,66 @@ uint64_t ReadVarUintChecked(ReaderSource<MemReaderWithExceptions> & src)
   UNREACHABLE();
 }
 
+bool IsAcceptableTrafficServerUrl(std::string_view url)
+{
+  // |a| is lower case.
+  auto const equalNoCase = [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); };
+  auto const startsWith = [url, equalNoCase](std::string_view prefix)
+  { return url.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), url.begin(), equalNoCase); };
+  if (startsWith("https://"))
+    return url.size() > std::string_view("https://").size();
+  if (!startsWith("http://"))
+    return false;
+
+  // Only the host and the port: anything else in the authority, such as "user@", could name another host.
+  auto const rest = url.substr(std::string_view("http://").size());
+  auto const authority = rest.substr(0, rest.find('/'));
+  auto host = authority;
+  if (auto const portStart = authority.rfind(':');
+      portStart != std::string_view::npos && authority.find(']', portStart) == std::string_view::npos)
+  {
+    auto const port = authority.substr(portStart + 1);
+    if (port.empty() || !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; }))
+      return false;
+    host = authority.substr(0, portStart);
+  }
+  for (std::string_view const local : {"127.0.0.1", "localhost", "[::1]", "10.0.2.2"})
+    if (host.size() == local.size() && std::equal(local.begin(), local.end(), host.begin(), equalNoCase))
+      return true;
+  return false;
+}
+
+std::string ChooseBaseUrl(std::string const & overrideUrl, bool isDebugBuild)
+{
+  if (isDebugBuild && IsAcceptableTrafficServerUrl(overrideUrl))
+    return overrideUrl;
+  return TRAFFIC_DATA_BASE_URL;
+}
+
 std::string GetBaseUrl()
 {
   std::string url;
-  if (settings::Get(kBaseUrlSettingsKey, url) && !url.empty())
-    return url;
-  return TRAFFIC_DATA_BASE_URL;
+  settings::Get(kBaseUrlSettingsKey, url);
+  return ChooseBaseUrl(url, IF_DEBUG_ELSE(true, false));
+}
+
+TrafficDebugCommand ParseTrafficDebugCommand(std::string_view query, bool isDebugBuild)
+{
+  using Type = TrafficDebugCommand::Type;
+  std::string_view constexpr kSetServer = "?traffic-server:";
+  if (query == "?no-traffic-layer")
+    return {Type::LayerOff};
+  if (query == "?no-traffic-server")
+    return {Type::ResetServer};
+  if (query == "?traffic-server")
+    return {Type::ShowServer};
+  if (!isDebugBuild)
+    return {};
+  if (query == "?traffic-layer")
+    return {Type::LayerOn};
+  if (query.starts_with(kSetServer))
+    return {Type::SetServer, query.substr(kSetServer.size())};
+  return {};
 }
 
 void SetBaseUrl(std::string const & url)

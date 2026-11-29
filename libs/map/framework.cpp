@@ -3744,11 +3744,6 @@ bool Framework::ParseDownloaderDebugCommand(search::SearchParams const & params)
 
 bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
 {
-  char const kSetCommand[] = "?traffic-server:";
-  char const kStatusCommand[] = "?traffic-server";
-  char const kResetCommand[] = "?no-traffic-server";
-  char const kEnableCommand[] = "?traffic-layer";
-  char const kDisableCommand[] = "?no-traffic-layer";
 #ifdef TRAFFIC_CROWD_REPORTS
   using ReportCommand = traffic::ReportDebugCommand::Type;
   auto const reportCommand = traffic::ParseReportDebugCommand(params.m_query, IF_DEBUG_ELSE(true, false));
@@ -3784,45 +3779,53 @@ bool Framework::ParseTrafficDebugCommand(search::SearchParams const & params)
   }
 #endif
 
-  if (params.m_query == kEnableCommand || params.m_query == kDisableCommand)
+  using Command = traffic::TrafficDebugCommand::Type;
+  auto const command = traffic::ParseTrafficDebugCommand(params.m_query, IF_DEBUG_ELSE(true, false));
+  switch (command.m_type)
   {
-    bool const enable = params.m_query == kEnableCommand;
+  case Command::None: return false;
+  case Command::LayerOn:
+  case Command::LayerOff:
+  {
+    bool const enable = command.m_type == Command::LayerOn;
     m_trafficManager.SetEnabled(enable);
     SaveTrafficEnabled(enable);
     return true;
   }
-
-  if (params.m_query == kStatusCommand)
+  case Command::ShowServer:
   {
     auto const url = traffic::GetBaseUrl();
     EmitDebugCommandResult(params, "Traffic server: " + (url.empty() ? "none" : url));
     return true;
   }
-
-  if (params.m_query == kResetCommand)
-  {
+  case Command::ResetServer:
     traffic::SetBaseUrl({});
     m_trafficManager.Invalidate();
     EmitDebugCommandResult(params, "Traffic server reset to default.");
     return true;
-  }
-
-  if (!params.m_query.starts_with(kSetCommand))
-    return false;
-
-  // Traffic data is laid out like the maps: <base URL>/<version>/<file>, so the same URL rules apply.
-  std::string normalizedUrl;
-  if (storage::NormalizeDebugMapDownloadServer(params.m_query.substr(sizeof(kSetCommand) - 1), normalizedUrl))
+  case Command::SetServer:
   {
-    traffic::SetBaseUrl(normalizedUrl);
-    m_trafficManager.Invalidate();
-    EmitDebugCommandResult(params, "Traffic server: " + normalizedUrl);
+    // Traffic data is laid out like the maps: <base URL>/<version>/<file>, so the same URL rules apply.
+    std::string normalizedUrl;
+    if (storage::NormalizeDebugMapDownloadServer(std::string(command.m_url), normalizedUrl) &&
+        traffic::IsAcceptableTrafficServerUrl(normalizedUrl))
+    {
+      traffic::SetBaseUrl(normalizedUrl);
+      m_trafficManager.Invalidate();
+      EmitDebugCommandResult(params, "Traffic server: " + normalizedUrl);
+    }
+    else
+    {
+      LOG(LWARNING, ("Refused traffic server URL", command.m_url));
+      EmitDebugCommandResult(
+          params,
+          "Invalid traffic server URL. Use https://, or http:// to 127.0.0.1, localhost or 10.0.2.2, "
+          "without query.");
+    }
+    return true;
   }
-  else
-  {
-    EmitDebugCommandResult(params, "Invalid traffic server URL. Use http:// or https:// without query.");
   }
-  return true;
+  UNREACHABLE();
 }
 
 bool Framework::ParseAllTypesDebugCommand(search::SearchParams const & params)

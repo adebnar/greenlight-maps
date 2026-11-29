@@ -16,6 +16,10 @@ of the request, which region files were asked for (so, roughly, where the map is
 and which region the device is in), and the `ETag` it issued itself coming back in the next request
 for the same file.
 
+A release build asks only the server it was built with (`TRAFFIC_DATA_BASE_URL` in `private.h`): the
+debug command that chooses another server, which a link could also enter, is not in it, and a server
+saved by a debug or an older build is ignored.
+
 While the layer is off, no traffic request is made.
 
 The one exception is sharing anonymous speeds, which is off by default and which the user has to
@@ -196,9 +200,13 @@ python3 -m http.server 8000 --directory /tmp/traffic
 Then point the app at the server with the [debug commands](DEBUG_COMMANDS.md#traffic), entered in the search field:
 
 ```
-?traffic-server:http://192.168.1.10:8000/
+?traffic-server:http://10.0.2.2:8000/
 ?traffic-layer
 ```
+
+These are commands of debug builds only. Over `http://` the server must be `127.0.0.1`, `localhost` or, from
+the Android emulator, `10.0.2.2`; a phone reaches a server on another computer over `https://` or through
+`adb reverse tcp:8000 tcp:8000` and `http://127.0.0.1:8000/`.
 
 On desktop the layer is also in the layers menu; on Android it is in the map layers sheet.
 

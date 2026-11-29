@@ -19,11 +19,41 @@ namespace traffic
 {
 inline constexpr std::string_view kBaseUrlSettingsKey = "TrafficBaseUrl";
 
-// Returns the runtime override of the traffic data URL if it is set, TRAFFIC_DATA_BASE_URL otherwise.
-// An empty result means that there is no traffic data source.
+// Whether a debug build takes |url| as the traffic server: https://, or http:// to this computer or to the computer
+// that runs the Android emulator (10.0.2.2), for a test server.
+bool IsAcceptableTrafficServerUrl(std::string_view url);
+
+// The traffic data URL for the runtime override |overrideUrl| (empty if none). A release build always uses
+// TRAFFIC_DATA_BASE_URL: an override saved by a debug or an older build is ignored there. A debug build uses
+// |overrideUrl| if IsAcceptableTrafficServerUrl().
+std::string ChooseBaseUrl(std::string const & overrideUrl, bool isDebugBuild);
+
+// ChooseBaseUrl() of the stored override for this build. An empty result means that there is no traffic data source.
 std::string GetBaseUrl();
 // Sets the runtime override of the traffic data URL. An empty |url| removes the override.
 void SetBaseUrl(std::string const & url);
+
+// A debug command about traffic, typed in the search bar.
+struct TrafficDebugCommand
+{
+  enum class Type
+  {
+    None,
+    LayerOn,
+    LayerOff,
+    ShowServer,
+    SetServer,
+    ResetServer
+  };
+
+  Type m_type = Type::None;
+  std::string_view m_url;  // SetServer only, as typed.
+};
+
+// A search query can also come from a link, from a web page or another app. The commands that turn the layer on and
+// choose the server would let a link send the traffic requests anywhere: they are recognised only when
+// |isDebugBuild|. Turning the layer off, removing the server and showing it are commands in every build.
+TrafficDebugCommand ParseTrafficDebugCommand(std::string_view query, bool isDebugBuild);
 
 // How a request of a file of a region ended, see RequestRegionFile().
 enum class RegionFileStatus

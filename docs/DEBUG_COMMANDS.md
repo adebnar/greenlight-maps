@@ -75,8 +75,10 @@ All the following commands require an app restart:
 - `?traffic-layer`: Enable the traffic layer and traffic-aware car routing. This setting persists across restarts.
 - `?no-traffic-layer`: Disable the traffic layer. No traffic data is requested while it is disabled.
 - `?traffic-server`: Shows the currently configured traffic data server, or `none`.
-- `?traffic-server:https://example.com/`: Downloads traffic data from the specified HTTP(S) server. The server must use the layout `<version>/<Region>.traffic` under the configured base URL, see [TRAFFIC.md](TRAFFIC.md). This setting persists across restarts.
+- `?traffic-server:https://example.com/`: Downloads traffic data from the specified server. The server must use the layout `<version>/<Region>.traffic` under the configured base URL, see [TRAFFIC.md](TRAFFIC.md). The URL must be `https://`, or `http://` to `127.0.0.1`, `localhost` or `10.0.2.2` (the computer that runs the Android emulator), for a test server. This setting persists across restarts.
 - `?no-traffic-server`: Removes the custom traffic data server.
+
+`?traffic-layer` and `?traffic-server:` are commands in debug builds only: a search query can come from a link (`om://search?query=…`, run at once without a tap), and in a release build a link must not choose where the traffic requests go. A release build also ignores a traffic server saved earlier (by a debug build or an older version) and uses `TRAFFIC_DATA_BASE_URL`. `?no-traffic-layer`, `?traffic-server` and `?no-traffic-server` work in every build; in a release build the layer is turned on in the app.
 - `?traffic-sharing`: Turns on the sharing of anonymous speeds during car navigation, as the switch in the app does. It stays off while the traffic layer is off. This setting persists across restarts.
 - `?no-traffic-sharing`: Turns the sharing of anonymous speeds off; reports not sent yet are dropped.
 - `?traffic-report-server:https://example.com/`: Sends crowd reports to `<URL>/report` instead of `TRAFFIC_REPORT_BASE_URL` (empty by default, and with no URL nothing is observed). A debug build accepts `http://` here, for a test server; a release build sends reports only to an `https://` URL. This setting persists across restarts.
