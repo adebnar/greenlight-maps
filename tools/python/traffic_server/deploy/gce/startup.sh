@@ -16,15 +16,22 @@ METADATA=http://metadata.google.internal/computeMetadata/v1
 export DEBIAN_FRONTEND=noninteractive
 
 # Caddy from its own Debian repository (https://caddyserver.com/docs/install#debian-ubuntu-raspbian),
-# and unattended upgrades for Debian and for Caddy.
+# and unattended upgrades for Debian and for Caddy. The source list is written here, not downloaded,
+# and again at every run.
+write_caddy_list() {
+  cat >/etc/apt/sources.list.d/caddy-stable.list <<'EOF'
+deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main
+EOF
+  chmod 644 /etc/apt/sources.list.d/caddy-stable.list
+}
 if ! command -v caddy >/dev/null || [ ! -f /etc/apt/apt.conf.d/52traffic-unattended-upgrades ]; then
   apt-get update
   apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg unattended-upgrades
+  # Caddy's install page gives no fingerprint for this key, so none is pinned here (README.md).
   curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
     | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-  curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
-    -o /etc/apt/sources.list.d/caddy-stable.list
-  chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+  chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  write_caddy_list
   apt-get update
   apt-get install -y caddy
   cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
@@ -36,6 +43,7 @@ EOF
 Unattended-Upgrade::Origins-Pattern:: "site=dl.cloudsmith.io,component=main";
 EOF
 fi
+write_caddy_list
 # The package needs Python 3.9 or newer; Debian 12 has 3.11.
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))'
 
@@ -85,5 +93,6 @@ printf '[Service]\nLogNamespace=caddy\n' >/etc/systemd/system/caddy.service.d/jo
 systemctl daemon-reload
 systemctl enable traffic-reports.service caddy.service
 systemctl restart traffic-reports.service
+# Restart, not reload: the packaged unit reloads through the admin API, which the Caddyfile turns off.
 systemctl restart caddy.service
 echo "traffic-reports and caddy (re)started for ${address//./-}.sslip.io"

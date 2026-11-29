@@ -4,14 +4,21 @@
 # Caddy is the only proxy in front of the server: the server takes the last entry of X-Forwarded-For,
 # which is the one Caddy writes (Caddy trusts no incoming X-Forwarded-For and replaces it).
 {
-	# No access log: there is no `log` directive in the site. The default logger is Caddy's own
-	# (start, certificates). http.log.error would hold the request of a failed proxying, with the
-	# client's address: it is left out.
+	# No admin API: nothing on the machine can reconfigure Caddy. `systemctl reload caddy` then
+	# fails (the packaged unit reloads through it); startup.sh restarts instead.
+	admin off
+
+	# No access log: there is no `log` directive in the site. Of Caddy's own log only the loggers
+	# under `tls` are kept (obtaining and renewing the certificate, and its failures). Everything
+	# else is left out, among it http.log.error and http.handlers.reverse_proxy, which can hold a
+	# request with the client's address, and the `http` logger's lines of the certificate's HTTP
+	# challenge, which name the address of the certificate authority's validators. Failures to
+	# start come on stderr outside this log, and systemd shows the unit failed.
 	log default {
 		output stderr
 		format console
 		level INFO
-		exclude http.log.error
+		include tls
 	}
 	servers {
 		# Slow clients are cut off here, not in the Python server.

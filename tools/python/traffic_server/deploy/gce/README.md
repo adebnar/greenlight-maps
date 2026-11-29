@@ -9,7 +9,7 @@ thing that faces the internet.
 | VM | `traffic-reports`, `us-central1-a`, `e2-micro`, Debian 12, 10 GB `pd-standard`, Shielded VM, network tag `traffic-reports` |
 | Address | `traffic-reports` (static, `us-central1`, Premium tier, the default): `34.28.196.30` |
 | URL | `https://34-28-196-30.sslip.io/report` (Let's Encrypt certificate, issued on the first try) |
-| Firewall | `traffic-reports-web`: tcp 80 and 443 from anywhere to the tag `traffic-reports`. SSH is the default network's `default-allow-ssh` |
+| Firewall | `traffic-reports-web`: tcp 80 and 443 from anywhere to the tag `traffic-reports`. SSH only through IAP: `default-allow-ssh` allows tcp 22 from `35.235.240.0/20` (Google's IAP range) only, and `default-allow-rdp` is deleted; `gcloud compute ssh … --tunnel-through-iap` |
 | Service account | `traffic-reports@greenlight-maps-traffic.iam.gserviceaccount.com`, no project role; scope `devstorage.read_write` only |
 | Bucket access | on `gs://greenlight-maps-traffic-private` only, by IAM conditions (below) |
 | Code | `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`: `traffic_server/*.py` and the unit and Caddyfile of this directory |
@@ -23,7 +23,24 @@ The files here:
 - `traffic-reports.service`: the report server as the system user `traffic` (no shell, no home),
   on `127.0.0.1:8081` only (not `::`), `--trust-forwarded`, `Restart=always`, hardened.
 - `Caddyfile`: `https://<address with dashes>.sslip.io`, `POST /report` to `127.0.0.1:8081`,
-  everything else 404; no access log.
+  everything else 404; no access log, no admin API (`admin off`), only the `tls` loggers.
+- `check-on-vm.sh`: what was looked at on the VM (run through `g compute ssh … --command 'bash -s'`).
+
+The unit's hardening: `UMask=0077`, `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+`PrivateTmp`, `PrivateDevices`, `ProtectProc=invisible`, `SystemCallFilter=@system-service`,
+`MemoryDenyWriteExecute`, `CapabilityBoundingSet=` (none), `RestrictAddressFamilies`, the
+`Protect*`/`Restrict*` kernel options and `MemoryMax=256M`. With all of them the server starts,
+serves and writes the state (checked on the VM).
+
+Caddy's admin API is off, so nothing on the machine can reconfigure it. The packaged unit's
+`ExecReload` (`caddy reload`) goes through that API and so fails: `startup.sh` restarts Caddy
+instead, and so should anyone (`systemctl restart caddy`; `stop` works, it is a signal).
+
+Caddy's repository key is fetched from Cloudsmith over HTTPS as Caddy's install page says
+(https://caddyserver.com/docs/install#debian-ubuntu-raspbian). That page gives no fingerprint, so
+none is pinned. (The key installed on 2026-11-28 is `6576 0C51 EDEA 2017 CEA2 CA15 155B 6D79 CA56 EA34`,
+`Caddy Web Server <contact@caddyserver.com>`, read from the key itself, which proves nothing.) The
+source list is written by `startup.sh`, not downloaded.
 
 ## Rules for running it
 
@@ -44,30 +61,33 @@ The files here:
 | Where | What | Client addresses? |
 | --- | --- | --- |
 | `journalctl -u traffic-reports` | start, stop, failures by exception type only | no |
-| `journalctl --namespace caddy -u caddy` | Caddy's own log at `INFO`: start, configuration, certificates. Kept in memory only (`Storage=volatile` for the journal namespace `caddy`), so gone at a reboot | no phone's: the certificate's HTTP challenge logs the addresses of Let's Encrypt's validators (`served key authentication … remote`) |
+| `journalctl --namespace caddy -u caddy` | Caddy's own log, only its `tls` loggers at `INFO` and above (certificate maintenance, obtaining, renewing, failures), and the environment Caddy prints at start (`--environ`). Kept in memory only (`Storage=volatile` for the journal namespace `caddy`), so gone at a reboot | no: neither a phone's nor anyone else's. (Before the allowlist, the `http` logger wrote the addresses of Let's Encrypt's validators at issuance; those lines were removed with `journalctl --namespace caddy --rotate --vacuum-time=1s`) |
 | `journalctl -u caddy` (default namespace, and `/var/log/syslog` through rsyslog) | systemd's start/stop lines of the unit | no |
-| `journalctl -u ssh`, `/var/log/auth.log` | sshd: the address of whoever logs in or tries (the Mac, internet scanners) | not phones' |
+| `journalctl -u ssh`, `/var/log/auth.log` | sshd: the address of whoever connects. Since port 22 is open to IAP only, that is Google's IAP range (`35.235.240.0/20`); before, the Mac and an internet scanner | not phones' |
 | Cloud Logging | nothing from the VM: the guest agent cannot write there (scope `devstorage.read_write` only; it says `Cannot connect to cloud logging`) | no |
 
 - No `log` directive in the site, so no access log. The Debian package's default Caddyfile is
   replaced; its global options add none either (`/etc/caddy/Caddyfile` is the only configuration).
-- `http.log.error` is excluded from Caddy's log: it is where Caddy writes the request (with
-  `remote_ip`) of a failed proxying. Checked by stopping the report server: `POST /report` gave 502
-  and the log had no line for it.
+- Caddy's log is an allowlist (`include tls`). Left out with everything else: `http.log.error` and
+  `http.handlers.reverse_proxy`, which can carry the request with `remote_ip`, and the `http`
+  logger, whose HTTP-challenge lines name the validators' addresses. A certificate that cannot be
+  obtained or renewed still shows (`tls.obtain`, `tls.renew`). A Caddy that cannot start writes
+  `Error: …` to stderr outside the logger, and the unit fails. Checked by stopping the report server:
+  `POST /report` gave 502 and Caddy logged no line (`check-on-vm.sh`).
 - Go's server messages (TLS handshake errors, with the remote address) are logged by Caddy at
-  `DEBUG`, below the level: garbage sent to port 443, a wrong SNI and a connection that sent nothing
-  for 8 s left no line.
+  `DEBUG` under `http.stdlib`, out of the allowlist anyway: garbage sent to port 443, a wrong SNI
+  and a connection that sent nothing for 8 s left no line.
 - Google: VPC flow logs are off on the `default` subnet of `us-central1`, logging is off on the
   firewall rules, Data Access audit logs are off (no `auditConfigs`), and no Ops Agent is installed.
   The Admin Activity audit log records the commands below (who, which resource).
 
 ## Commands, in order, as they were run on 2026-11-28
 
-`g` stands for `gcloud --configuration adebnar-gmail --project greenlight-maps-traffic`. Run from
+`g` stands for `gcloud --configuration <your gcloud configuration> --project greenlight-maps-traffic`. Run from
 the root of the repository.
 
 ```bash
-g(){ gcloud --configuration adebnar-gmail --project greenlight-maps-traffic "$@"; }
+g(){ gcloud --configuration <your gcloud configuration> --project greenlight-maps-traffic "$@"; }
 
 # Looking first. The private bucket has uniform bucket-level access (needed for IAM conditions).
 g storage buckets describe gs://greenlight-maps-traffic-private \
@@ -132,9 +152,10 @@ g compute instances get-serial-port-output traffic-reports --zone us-central1-a 
 # The checks (curl from the Mac: see docs/TRAFFIC_SERVER.md), then:
 g storage ls -l gs://greenlight-maps-traffic-private/crowd/
 g storage cat gs://greenlight-maps-traffic-private/crowd/state.json
-# On the VM, to look (versions, units, listening sockets, journals, the bucket access of the
-# account by curl with the metadata token). It put the Mac's key into the instance metadata.
-g compute ssh traffic-reports --zone us-central1-a --command 'bash -s' < <checks>
+# On the VM, to look: the first version of check-on-vm.sh (without the 502 step and the unit
+# properties added later). The first ssh put the Mac's key into the instance metadata.
+g compute ssh traffic-reports --zone us-central1-a --command 'bash -s' \
+  < tools/python/traffic_server/deploy/gce/check-on-vm.sh
 
 # Caddyfile changed twice (no Via, no "Server: Caddy" on the redirect and on errors): a new
 # tarball, then the startup script again on the VM. That is how the code is updated.
@@ -164,6 +185,27 @@ g logging read 'resource.type="cloud_run_revision" AND resource.labels.service_n
 g storage cat gs://greenlight-maps-traffic-private/crowd/state.json
 g compute instances describe traffic-reports --zone us-central1-a
 g compute disks describe traffic-reports --zone us-central1-a
+
+# Later the same evening (done by the project owner): no RDP, SSH from Google's IAP range only.
+g compute firewall-rules delete default-allow-rdp --quiet
+g compute firewall-rules update default-allow-ssh --source-ranges 35.235.240.0/20
+# IAP ssh then worked with nothing else: no API enabled, no role granted (the owner account has them).
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'echo iap-ok'
+
+# Closed down further: admin API off, Caddy's log an allowlist, more unit hardening, the source
+# list written inline. A new tarball and startup script, then the script again through IAP.
+g storage cp /tmp/traffic_server.tar.gz gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz
+g compute instances add-metadata traffic-reports --zone us-central1-a \
+  --metadata-from-file startup-script=tools/python/traffic_server/deploy/gce/startup.sh
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'sudo google_metadata_script_runner startup'
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'bash -s' \
+  < tools/python/traffic_server/deploy/gce/check-on-vm.sh
+# The validators' addresses of the first issuance out of Caddy's in-memory journal.
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap \
+  --command 'sudo journalctl --namespace caddy --rotate --vacuum-time=1s; sudo systemctl restart caddy'
+g storage cat gs://greenlight-maps-traffic-private/crowd/state.json
+g logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="traffic-publisher" AND jsonPayload.crowd_age:*' \
+  --freshness=5m --limit 1
 ```
 
 To roll the publisher back: `g run services update-traffic traffic-publisher --region us-central1
@@ -172,7 +214,7 @@ To roll the publisher back: `g run services update-traffic traffic-publisher --r
 ## Updating, stopping, removing
 
 - New code: build the tarball as above, `g storage cp` it, then
-  `g compute ssh traffic-reports --zone us-central1-a --command 'sudo google_metadata_script_runner startup'`
+  `g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'sudo google_metadata_script_runner startup'`
   (or `g compute instances reset`). The evidence in memory is lost.
 - New `startup.sh`: `g compute instances add-metadata traffic-reports --zone us-central1-a
   --metadata-from-file startup-script=tools/python/traffic_server/deploy/gce/startup.sh`, then as above.

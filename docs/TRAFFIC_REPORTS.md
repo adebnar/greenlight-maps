@@ -256,9 +256,11 @@ On one small virtual machine of Google Cloud (Compute Engine, `us-central1`, Iow
 `tools/python/traffic_server/deploy/gce/README.md` every command that made it.
 
 - **In front:** Caddy, on the same machine, ends TLS and passes `POST /report` to the server, which
-  listens on the loopback address only. Caddy writes no access log, and its own log (start,
-  certificates) has no client address; it is kept in memory only. Caddy is the only proxy: no CDN,
-  no load balancer.
+  listens on the loopback address only. Caddy writes no access log. Its own log keeps only the
+  lines about the certificate, is kept in memory only, and has no phone's address. Until the log
+  was narrowed to those lines on 2026-11-28, it also had the addresses of the certificate
+  authority's validators when the certificate was issued; no other addresses. Caddy is the only
+  proxy: no CDN, no load balancer.
 - **What Google, as the host, can see:** the address of every request at the network level (its
   network carries the packets to the VM; the TLS content it does not see in transit), and the VM's
   disk and memory, which it runs. Flow logs, firewall logging and data-access audit logs are off,

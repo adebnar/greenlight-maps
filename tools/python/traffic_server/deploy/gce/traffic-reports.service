@@ -18,7 +18,11 @@ ExecStart=/usr/bin/python3 -m traffic_server reports --private-bucket greenlight
 Restart=always
 RestartSec=5
 
+UMask=0077
 NoNewPrivileges=yes
+ProtectProc=invisible
+SystemCallFilter=@system-service
+MemoryDenyWriteExecute=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
