@@ -102,6 +102,12 @@ road (S1270 and S1271 of U.S.12 are 400 m from it).
   sample older than the last one, or more than two minutes ahead of the machine's clock, is ignored
   with a warning.
 - A failure of the feed or of one region's file is logged and does not stop the others or the loop.
+- The samples are read within 10 s from the start of the request (`sources.SAMPLES_DEADLINE_S`,
+  with a socket timeout of 5 s, the same mechanism as the incidents below), at most 1 MiB and 2 MiB
+  unpacked: about 70 and 20 times the feed of 2026-11-27 (14,598 bytes, 99,331 unpacked, 1,815
+  stations). They are parsed without a tree (`mndot.parse_samples`, expat's events), so a feed at
+  the bounds costs about nothing: measured, a feed of 2 MiB of the smallest elements raised the
+  peak RSS by 0.1 MiB, where the reader before (8 MiB, a tree) went from 54 to 233 MiB.
 - When `publish` ends (SIGTERM, Ctrl-C, or a crash it can still react to), it writes "no traffic"
   for every region, so that the last jam does not stay on the web server.
 - With `--once`, one sample is published whatever its age; if it cannot be read, the files are left

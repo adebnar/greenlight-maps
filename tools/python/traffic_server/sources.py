@@ -1,4 +1,5 @@
-"""Reading the feeds: a file or an http(s) URL, within bounds of size and time."""
+"""Reading the feeds: a file or an http(s) URL, within bounds of size and time. read() is for the configuration of
+match and rematch (metro_config.xml, 3.7 MB unpacked); the feeds of every cycle have their own, smaller bounds."""
 
 import gzip
 import http.client
@@ -7,25 +8,46 @@ import time
 import urllib.error
 import urllib.request
 import zlib
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 from traffic_server import incidents, mndot, runs
 
 # Says what the client is; nothing about who runs it.
 USER_AGENT = "traffic-server/1"
 TIMEOUT_S = 20
-# The feed is a few hundred kilobytes; anything much larger is not the feed.
+# metro_config.xml is 516,832 bytes, 3,719,674 unpacked (2026-11-27).
 MAX_DOWNLOAD = 8 << 20
 
-# The incidents are read after the speeds, in the same cycle: a server that answers slowly, or a byte at a time, must
-# not hold back the traffic files. The deadline is checked between reads of the socket, each of which waits at most
-# the time left (and never more than the socket timeout): past the connection, the read ends at the deadline.
+# A feed is read whole within a deadline: a server that answers slowly, or a byte at a time, must not hold back the
+# cycle. The deadline is checked between reads of the socket, each of which waits at most the time left (and never
+# more than the socket timeout): past the connection, the read ends at the deadline.
+#
+# The samples: 14,598 bytes, 99,331 unpacked, 1,815 stations on 2026-11-27 19:05Z. The bounds are about 70 and 20
+# times that, and the parser keeps no tree (mndot.parse_samples), so a feed at the bounds costs a few MiB at most.
+SAMPLES_DEADLINE_S = 10.0
+SAMPLES_SOCKET_TIMEOUT_S = 5.0
+SAMPLES_MAX_BYTES = 1 << 20
+SAMPLES_MAX_INFLATED = 2 << 20
+# The incidents are read after the speeds, in the same cycle. The feed is a few kilobytes (833 bytes on 2026-11-29,
+# 8 incidents).
 INCIDENTS_DEADLINE_S = 5.0
 INCIDENTS_SOCKET_TIMEOUT_S = 2.0
-# The feed is a few kilobytes (833 bytes on 2026-11-29, 8 incidents).
 INCIDENTS_MAX_BYTES = 1 << 20
 INCIDENTS_MAX_INFLATED = 4 << 20
 _BLOCK = 1 << 14
+
+
+class _Bounds(NamedTuple):
+    what: str  # "The samples", for the messages
+    deadline_s: float
+    socket_timeout_s: float
+    max_bytes: int
+    max_inflated: int
+
+
+_SAMPLES = _Bounds("The samples", SAMPLES_DEADLINE_S, SAMPLES_SOCKET_TIMEOUT_S, SAMPLES_MAX_BYTES, SAMPLES_MAX_INFLATED)
+_INCIDENTS = _Bounds("The incidents", INCIDENTS_DEADLINE_S, INCIDENTS_SOCKET_TIMEOUT_S, INCIDENTS_MAX_BYTES,
+                     INCIDENTS_MAX_INFLATED)
 
 
 def _is_url(source: str) -> bool:
@@ -69,13 +91,77 @@ def read(source: str, etag: Optional[str] = None) -> Tuple[Optional[bytes], Opti
     return data, etag
 
 
-def sample_reader(source: str) -> Callable[[], Optional[runs.Sample]]:
-    """The function that reads the next sample; it returns None if the feed has not changed."""
+def _set_timeout(response, timeout_s: float) -> None:
+    """The timeout of the socket under an http.client.HTTPResponse, which urllib does not offer to change."""
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    if sock is not None:
+        sock.settimeout(timeout_s)
+
+
+def _fetch(source: str, etag: Optional[str], bounds: _Bounds, clock: Callable[[], float],
+           opener) -> Tuple[Optional[bytes], Optional[str]]:
+    """A feed, a file or an http(s) URL, unpacked if it is gzip, within |bounds|: (None, etag) if the URL has not
+    changed since |etag|. TimeoutError after the deadline, ValueError beyond the sizes, OSError otherwise."""
+    started = clock()
+    if not _is_url(source):
+        with open(source, "rb") as f:
+            data = f.read(bounds.max_bytes + 1)
+    else:
+        request = urllib.request.Request(source, headers={"User-Agent": USER_AGENT})
+        if etag:
+            request.add_header("If-None-Match", etag)
+        blocks = []
+        size = 0
+        try:
+            with opener(request, timeout=min(bounds.socket_timeout_s, bounds.deadline_s)) as response:
+                etag = response.headers.get("ETag")
+                # read1(): what one read of the socket gives. read(n) waits for all n bytes, and a server that
+                # sends a byte at a time below the socket timeout would never let it look at the clock.
+                read_block = getattr(response, "read1", response.read)
+                while True:
+                    left = bounds.deadline_s - (clock() - started)
+                    if left <= 0:
+                        raise TimeoutError(f"{bounds.what} took more than {bounds.deadline_s} s")
+                    _set_timeout(response, min(bounds.socket_timeout_s, left))
+                    block = read_block(_BLOCK)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > bounds.max_bytes:
+                        break
+                    blocks.append(block)
+        except urllib.error.HTTPError as e:
+            if e.code == 304 and etag:
+                e.close()  # it holds the response
+                return None, etag
+            raise
+        except http.client.HTTPException as e:
+            raise OSError(f"{source}: {type(e).__name__}") from None
+        data = b"".join(blocks) + (b"?" if size > bounds.max_bytes else b"")
+    if len(data) > bounds.max_bytes:
+        raise ValueError(f"{bounds.what} are larger than {bounds.max_bytes} bytes")
+    if data[:2] == b"\x1f\x8b":
+        inflater = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        try:
+            data = inflater.decompress(data, bounds.max_inflated + 1)
+        except zlib.error as e:
+            raise ValueError(f"{bounds.what} are not gzip: {e}") from None
+        if len(data) > bounds.max_inflated:
+            raise ValueError(f"{bounds.what} unpack to more than {bounds.max_inflated} bytes")
+        if not inflater.eof:
+            raise ValueError(f"{bounds.what} are not a complete gzip file")
+    return data, etag
+
+
+def sample_reader(source: str, clock: Callable[[], float] = time.monotonic,
+                  opener=urllib.request.urlopen) -> Callable[[], Optional[runs.Sample]]:
+    """The function that reads the next sample, within SAMPLES_DEADLINE_S (TimeoutError after it); it returns None if
+    the feed has not changed."""
     etag: Optional[str] = None
 
     def read_sample() -> Optional[runs.Sample]:
         nonlocal etag
-        data, new_etag = read(source, etag)
+        data, new_etag = _fetch(source, etag, _SAMPLES, clock, opener)
         if data is None:
             return None
         timestamp, _, speeds = mndot.parse_samples(io.BytesIO(data))
@@ -87,57 +173,6 @@ def sample_reader(source: str) -> Callable[[], Optional[runs.Sample]]:
     return read_sample
 
 
-def _set_timeout(response, timeout_s: float) -> None:
-    """The timeout of the socket under an http.client.HTTPResponse, which urllib does not offer to change."""
-    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
-    if sock is not None:
-        sock.settimeout(timeout_s)
-
-
-def _read_incidents(source: str, deadline_s: float, clock: Callable[[], float], opener) -> bytes:
-    started = clock()
-    if not _is_url(source):
-        with open(source, "rb") as f:
-            data = f.read(INCIDENTS_MAX_BYTES + 1)
-    else:
-        request = urllib.request.Request(source, headers={"User-Agent": USER_AGENT})
-        blocks = []
-        size = 0
-        try:
-            with opener(request, timeout=min(INCIDENTS_SOCKET_TIMEOUT_S, deadline_s)) as response:
-                # read1(): what one read of the socket gives. read(n) waits for all n bytes, and a server that
-                # sends a byte at a time below the socket timeout would never let it look at the clock.
-                read_block = getattr(response, "read1", response.read)
-                while True:
-                    left = deadline_s - (clock() - started)
-                    if left <= 0:
-                        raise TimeoutError(f"The incidents took more than {deadline_s} s")
-                    _set_timeout(response, min(INCIDENTS_SOCKET_TIMEOUT_S, left))
-                    block = read_block(_BLOCK)
-                    if not block:
-                        break
-                    size += len(block)
-                    if size > INCIDENTS_MAX_BYTES:
-                        break
-                    blocks.append(block)
-        except http.client.HTTPException as e:
-            raise OSError(f"{source}: {type(e).__name__}") from None
-        data = b"".join(blocks) + (b"?" if size > INCIDENTS_MAX_BYTES else b"")
-    if len(data) > INCIDENTS_MAX_BYTES:
-        raise ValueError(f"The incidents are larger than {INCIDENTS_MAX_BYTES} bytes")
-    if data[:2] == b"\x1f\x8b":
-        inflater = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
-        try:
-            data = inflater.decompress(data, INCIDENTS_MAX_INFLATED + 1)
-        except zlib.error as e:
-            raise ValueError(f"The incidents are not gzip: {e}") from None
-        if len(data) > INCIDENTS_MAX_INFLATED:
-            raise ValueError(f"The incidents unpack to more than {INCIDENTS_MAX_INFLATED} bytes")
-        if not inflater.eof:
-            raise ValueError("The incidents are not a complete gzip file")
-    return data
-
-
 def incidents_reader(
     source: str,
     deadline_s: float = INCIDENTS_DEADLINE_S,
@@ -146,8 +181,10 @@ def incidents_reader(
 ) -> incidents.Feed:
     """The function that reads the incidents feed, whole every time (it is a few kilobytes), within |deadline_s|:
     TimeoutError after it."""
+    bounds = _INCIDENTS._replace(deadline_s=deadline_s)
 
     def read_feed() -> Tuple[int, List[mndot.Incident]]:
-        return mndot.parse_incidents(io.BytesIO(_read_incidents(source, deadline_s, clock, opener)))
+        data, _ = _fetch(source, None, bounds, clock, opener)
+        return mndot.parse_incidents(io.BytesIO(data))
 
     return read_feed

@@ -10,6 +10,7 @@ import calendar
 import datetime
 import math
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 from typing import BinaryIO, Dict, List, NamedTuple, Optional, Tuple
 
 BASE_URL = "https://data.dot.state.mn.us/iris_xml/"
@@ -136,18 +137,36 @@ def parse_samples(f: BinaryIO) -> Tuple[int, int, Dict[str, float]]:
 
     Stations without a speed (no vehicles in the period, or a failed detector) are left out.
     """
-    root = _parse(f, "traffic_sample")
-    timestamp = parse_timestamp(root.get("time_stamp", ""))
+    # By expat's events, without a tree: a tree of a large document of small elements costs many times its size.
+    # The same parser as ElementTree's (the same limits on entities), and its names: "{uri}local" with a namespace.
+    parser = expat.ParserCreate(namespace_separator="}")
+    root: List[Tuple[str, Dict[str, str]]] = []
+    speeds = {}
+
+    def start(name: str, attributes: Dict[str, str]) -> None:
+        if "}" in name:
+            name = "{" + name
+        if not root:
+            root.append((name, attributes))
+        elif name == "sample":
+            speed = _float(attributes.get("speed"))
+            sensor = attributes.get("sensor")
+            if sensor and speed is not None and speed >= 0:
+                speeds[sensor] = speed
+
+    parser.StartElementHandler = start
     try:
-        period = int(root.get("period", ""))
+        parser.ParseFile(f)
+    except (expat.ExpatError, UnicodeError, ValueError) as e:
+        raise ValueError(f"Not XML: {e}") from e
+    if root[0][0] != "traffic_sample":
+        raise ValueError(f"Expected <traffic_sample>, got <{root[0][0]}>")
+    attributes = root[0][1]
+    timestamp = parse_timestamp(attributes.get("time_stamp", ""))
+    try:
+        period = int(attributes.get("period", ""))
     except ValueError as e:
         raise ValueError("No period in the samples") from e
-    speeds = {}
-    for s in root.iter("sample"):
-        speed = _float(s.get("speed"))
-        sensor = s.get("sensor")
-        if sensor and speed is not None and speed >= 0:
-            speeds[sensor] = speed
     return timestamp, period, speeds
 
 

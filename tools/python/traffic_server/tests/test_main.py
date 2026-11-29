@@ -112,15 +112,54 @@ class ReadTest(unittest.TestCase):
 class SampleReaderTest(unittest.TestCase):
     def test_etag_is_adopted_only_after_the_body_parsed(self):
         good = samples_xml(1795806270, {"S1": 59})
-        answers = [(b"<html>Bad gateway</html>", '"bad"'), (good, '"good"'), (None, '"good"')]
-        with mock.patch.object(sources, "read", side_effect=answers) as read:
-            reader = sources.sample_reader(URL)
+        answers = [StreamResponse(b"<html>Bad gateway</html>", etag='"bad"'), StreamResponse(good, etag='"good"'),
+                   urllib.error.HTTPError(URL, 304, "Not Modified", {}, None)]
+        sent = []
+
+        def opener(request, timeout=None):
+            sent.append(request.get_header("If-none-match"))
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        reader = sources.sample_reader(URL, opener=opener)
+        with self.assertRaises(ValueError):
+            reader()
+        self.assertEqual(reader(), (1795806270, {"S1": 59.0}))
+        self.assertIsNone(reader())
+        # The ETag of the unreadable body is not sent: the server would answer "not modified" for ever.
+        self.assertEqual(sent, [None, None, '"good"'])
+
+    def test_the_bounds_are_a_multiple_of_the_feed(self):
+        # The feed of 2026-11-27 19:05Z: 14,598 bytes, 99,331 unpacked, 1,815 stations.
+        self.assertEqual((sources.SAMPLES_MAX_BYTES, sources.SAMPLES_MAX_INFLATED), (1 << 20, 2 << 20))
+        self.assertLessEqual(sources.SAMPLES_DEADLINE_S, 10)
+
+    def test_a_large_feed_is_refused(self):
+        for body in (gzip.compress(b" " * (sources.SAMPLES_MAX_INFLATED + 1)), b"x" * (sources.SAMPLES_MAX_BYTES + 1)):
+            reader = sources.sample_reader(URL, opener=lambda request, timeout=None: StreamResponse(body))
             with self.assertRaises(ValueError):
                 reader()
-            self.assertEqual(reader(), (1795806270, {"S1": 59.0}))
-            self.assertIsNone(reader())
-        # The ETag of the unreadable body is not sent: the server would answer "not modified" for ever.
-        self.assertEqual([c[0] for c in read.call_args_list], [(URL, None), (URL, None), (URL, '"good"')])
+
+    def test_a_slow_server_meets_a_deadline(self):
+        clock = [1000.0]
+        response = SlowResponse(clock)
+        reader = sources.sample_reader(URL, clock=lambda: clock[0], opener=lambda request, timeout=None: response)
+        with self.assertRaises(TimeoutError):
+            reader()
+        self.assertLessEqual(response.reads, sources.SAMPLES_DEADLINE_S + 1)
+
+    def test_a_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "stat_sample.xml.gz")
+            with open(path, "wb") as f:
+                f.write(gzip.compress(samples_xml(1795806270, {"S1": 59})))
+            self.assertEqual(sources.sample_reader(path)(), (1795806270, {"S1": 59.0}))
+            with open(path, "wb") as f:
+                f.write(b"x" * (sources.SAMPLES_MAX_BYTES + 1))
+            with self.assertRaises(ValueError):
+                sources.sample_reader(path)()
 
 
 def publish_args(match, out, samples, once=True, interval=30, crowd_state=None, incidents=None):

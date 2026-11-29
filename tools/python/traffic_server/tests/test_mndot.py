@@ -87,6 +87,29 @@ class MndotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mndot.parse_samples(io.BytesIO(SAMPLES.replace(b"Nov 27", b"Nov 99")))
 
+    def test_samples_are_read_without_a_tree(self):
+        # The largest feed the publisher reads, of the smallest elements: a tree of them took 180 MiB.
+        import tracemalloc
+        from traffic_server import sources
+
+        head = b"<traffic_sample time_stamp='Fri Nov 27 13:04:30 CST 2026' period='30'><sample sensor='S1' speed='5'/>"
+        body = head + b"<a/>" * ((sources.SAMPLES_MAX_INFLATED - len(head)) // 4 - 5) + b"</traffic_sample>"
+        tracemalloc.start()
+        try:
+            got = mndot.parse_samples(io.BytesIO(body))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(got, (1795806270, 30, {"S1": 5.0}))
+        self.assertLess(peak, 1 << 20)
+
+    def test_samples_parse_errors_come_first(self):
+        # As with a tree: what is not XML is "Not XML", wherever the mistake is.
+        with self.assertRaisesRegex(ValueError, "^Not XML"):
+            mndot.parse_samples(io.BytesIO(SAMPLES.replace(b"Nov 27", b"Nov 99") + b"<junk>"))
+        with self.assertRaisesRegex(ValueError, "^Expected <traffic_sample>"):
+            mndot.parse_samples(io.BytesIO(b"<html><sample sensor='S1' speed='5'/></html>"))
+
     def test_not_a_feed(self):
         with self.assertRaises(ValueError):
             mndot.parse_samples(io.BytesIO(b"<html>Service unavailable</html>"))
