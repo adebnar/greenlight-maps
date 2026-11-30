@@ -48,8 +48,13 @@ and how to build without it.
 1. `TrafficManager` (`libs/map/traffic_manager.cpp`) asks for the traffic of every active region once a minute.
 2. `traffic::TrafficInfo` (`libs/traffic/traffic_info.cpp`) downloads and decodes the files of a region.
 3. The result colours the roads and the route line (drape) and changes the cost of road segments in
-   car routing (`libs/routing/edge_estimator.cpp` through `routing::TrafficStash`). A change of the
-   traffic on an active route rebuilds the route.
+   car routing (`libs/routing/edge_estimator.cpp` through `routing::TrafficStash`). Every traffic
+   update calculates the active route again. A route in preview, or not started, is replaced by the
+   result. A route that is being followed is kept unless the new one saves 3 minutes or 10 % of the
+   time left, whichever is larger, or the followed route is closed and the new one is not
+   (`routing::ShouldReplaceRouteOnTraffic`, `libs/routing/routing_session.cpp`). A kept route only
+   takes the new traffic: the colours of the line and the arrival time change, the voice says
+   nothing and the turn and camera notifications go on.
 4. After the traffic of a region, `TrafficManager` asks for its incidents (`libs/traffic/incidents.cpp`)
    and hands them to `Framework`, which shows each as a mark on the map (`libs/map/traffic_incident_mark.cpp`,
    the red warning pin of the route warnings for every kind, no art of its own). A tap opens a place page:
