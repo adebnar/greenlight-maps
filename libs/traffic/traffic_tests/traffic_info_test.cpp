@@ -538,6 +538,9 @@ UNIT_TEST(TrafficInfo_MakeRemoteURL)
 
 UNIT_TEST(TrafficInfo_EmptyBaseUrlIsNoData)
 {
+  // A build with a server of its own has no empty base URL, and this test must not ask that server.
+  if (!std::string_view(TRAFFIC_DATA_BASE_URL).empty())
+    return;
   SetBaseUrl("");
   TrafficInfo info = TrafficInfo::BuildForTesting({});
   std::string etag;
