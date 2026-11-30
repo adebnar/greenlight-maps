@@ -108,6 +108,33 @@ class RunOnceTest(CloudTestCase):
         )
         json.dumps(summary)
 
+    def test_a_match_file_with_a_near_that_is_not_one_is_published_as_measured(self):
+        for near in ('[["S9"],null]', '[[],null]', '"S9"', '[["S9",1e400],null]', '[null,["S9",-5]]'):
+            with self.subTest(near=near):
+                self.public, self.private, self.memory = Store(), Store(), cloud.Memory()
+                put_match(self.private, "261110/A", MATCHING_A)
+                self.private.objects["match/261110/B.match.json"] = (
+                    '{"stations":{"S2":{"limit_mph":60.0,"runs":[[20,0,1,false]],"near":%s}}}' % near).encode()
+                with self.assertLogs("traffic_server", "WARNING") as logs:
+                    summary = cloud.run_once(self.public, self.private, lambda: (T0, SPEEDS), T0 + 20,
+                                             memory=self.memory)
+                self.assertEqual(len(logs.output), 1)
+                self.assertEqual(self.published(A), JAM_A)
+                self.assertEqual(self.published(B), FREE_B)
+                self.assertEqual((summary["ok"], summary["regions"], summary["failed"], summary["errors"]),
+                                 (True, 2, 0, []))
+
+    def test_a_match_file_that_cannot_be_read_does_not_stop_the_others(self):
+        # A number no float holds, and a run of one number: errors of other kinds than a missing key.
+        for station in ('{"limit_mph":1%s,"runs":[]}' % ("0" * 400), '{"limit_mph":60.0,"runs":[7]}'):
+            with self.subTest(station=station):
+                self.memory = cloud.Memory()
+                self.private.objects["match/261110/B.match.json"] = ('{"stations":{"S2":%s}}' % station).encode()
+                summary = self.run_once(T0 + 20, (T0, SPEEDS), level="ERROR")
+                self.assertEqual(self.published(A), JAM_A)
+                self.assertEqual((summary["ok"], summary["regions"]), (False, 1))
+                self.assertIn("match/261110/B.match.json", summary["errors"][0])
+
     def test_stations_without_a_speed_are_estimated_and_counted(self):
         def between(prefix, fid):
             """Three stations 500 m apart with four segments each; the one in the middle is |prefix|2."""

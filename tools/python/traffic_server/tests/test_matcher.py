@@ -468,6 +468,60 @@ class NearTest(unittest.TestCase):
         self.assertEqual(matcher.to_json(m), text)
 
 
+def match_file(near_json, more=""):
+    return '{"stations":{"S1":{"limit_mph":60.0,"runs":[[10,0,2,false]],"near":%s}%s}}' % (near_json, more)
+
+
+class NearFromJsonTest(unittest.TestCase):
+    """"near" is not needed to publish what is measured: one that is not what to_json() writes is read as none."""
+
+    BROKEN = {
+        "an entry without metres": '[["S41"],null]',
+        "an empty entry": '[[],null]',
+        "an entry of three": '[["S41",5,6],null]',
+        "a string": '"S41"',
+        "a string of two characters": '"ab"',
+        "a number": '7',
+        "an object": '{"up":["S41",5]}',
+        "one entry": '[["S41",5]]',
+        "three entries": '[["S41",5],null,null]',
+        "no entries": '[]',
+        "metres beyond a float": '[["S41",1e400],null]',
+        "metres that are not a number": '[["S41","5"],null]',
+        "metres that are true": '[["S41",true],null]',
+        "metres that are null": '[null,["S41",null]]',
+        "negative metres": '[null,["S41",-1]]',
+        "an id that is not a string": '[[41,5],null]',
+        "an empty id": '[["",5],null]',
+        "an entry that is a string": '["S4",null]',
+        "an entry that is a number": '[null,5]',
+    }
+
+    def test_a_near_that_is_not_one_is_read_as_none(self):
+        for case, near in self.BROKEN.items():
+            with self.subTest(case=case):
+                with self.assertLogs(matcher.log, "WARNING") as logs:
+                    m = matcher.from_json(match_file(near))
+                self.assertEqual(m, {"S1": matcher.Station(60.0, [(10, 0, 2, False)])})
+                self.assertEqual(len(logs.output), 1)
+
+    def test_one_warning_for_a_file_and_the_other_stations_keep_theirs(self):
+        more = ',"S2":{"limit_mph":60.0,"runs":[[10,2,2,false]],"near":[["S1",500],["S3",0]]}' \
+               ',"S3":{"limit_mph":60.0,"runs":[[10,4,2,false]],"near":[["S2"],null]}'
+        with self.assertLogs(matcher.log, "WARNING") as logs:
+            m = matcher.from_json(match_file('[null,["S2",-500]]', more))
+        self.assertEqual(logs.output, ['WARNING:traffic_server.matcher:The "near" of 2 stations is not one and is '
+                                       'read as none: S1, S3'])
+        self.assertEqual([m[s].near for s in ("S1", "S2", "S3")], [None, (("S1", 500), ("S3", 0)), None])
+
+    def test_what_is_written_is_read_without_a_word(self):
+        with self.assertNoLogs(matcher.log, "WARNING"):
+            m = matcher.from_json(match_file('[null,["S2",585.4]]') )
+            self.assertEqual(m["S1"].near, (None, ("S2", 585)))
+            self.assertEqual(matcher.from_json(match_file('[null,null]'))["S1"].near, (None, None))
+            self.assertIsNone(matcher.from_json(match_file('null'))["S1"].near)
+
+
 class ReportTest(unittest.TestCase):
     def test_report(self):
         other = corridor("I-394 CD", "WB", [(0, 5000, "X"), (1000, 5000, "Y", "Entrance"), (2000, 5000)])

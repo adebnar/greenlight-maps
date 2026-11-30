@@ -223,6 +223,30 @@ class RematchTest(unittest.TestCase):
         results = rematch.rematch(261201, ["R"], corridors(), Calls(), store)
         self.assertEqual(results[0].action, rematch.UPLOADED)
 
+    def test_a_match_file_with_a_near_that_is_not_one_is_replaced(self):
+        for near in ('[["S9"],null]', '[[],null]', '"S9"', '[["S9",1e400],null]', '[null,["S9",-5]]'):
+            with self.subTest(near=near):
+                store = storage.MemoryStore()
+                rematch.rematch(261201, ["R", "Q"], corridors(), Calls(), store)
+                good = store.objects[name(261201, "R")]
+                store.objects[name(261201, "R")] = good.replace(b'"near":[null,', b'"near":%s,"was":[null,'
+                                                                % near.encode(), 1)
+                self.assertNotEqual(store.objects[name(261201, "R")], good)
+                store.writes.clear()
+                with self.assertLogs(matcher.log, "WARNING"):
+                    results = rematch.rematch(261201, ["R", "Q"], corridors(), Calls(), store)
+                self.assertEqual([(r.region, r.action) for r in results],
+                                 [("R", rematch.UPLOADED), ("Q", rematch.UNCHANGED)])
+                self.assertEqual(store.objects[name(261201, "R")], good)
+
+    def test_a_reference_that_cannot_be_read_in_any_way_does_not_stop_the_run(self):
+        for station in ('{"limit_mph":1%s,"runs":[]}' % ("0" * 400), '{"limit_mph":60.0,"runs":[7]}'):
+            with self.subTest(station=station):
+                store = storage.MemoryStore()
+                store.objects[name(261201, "R")] = ('{"stations":{"S2":%s}}' % station).encode()
+                results = rematch.rematch(261201, ["R", "Q"], corridors(), Calls(), store)
+                self.assertEqual([r.action for r in results], [rematch.UPLOADED, rematch.UPLOADED])
+
     def test_failure_of_one_region_leaves_the_others(self):
         class Roads:
             def __call__(self, version, region):

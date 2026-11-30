@@ -119,7 +119,7 @@ def _reference(store: Store, names: List[Tuple[int, str]], version: int,
         return current, None
     try:
         return current, with_roads(matcher.from_json(data.decode("utf-8")))
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, LookupError, TypeError, AttributeError, ArithmeticError):
         return current, None
 
 

@@ -5,6 +5,7 @@ so it is computed once per map version and whenever the configuration changes.
 """
 
 import json
+import logging
 import math
 import re
 from collections import defaultdict
@@ -13,6 +14,8 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, TextIO, Tupl
 from traffic_server import mndot
 
 M_PER_DEG = 111320.0
+
+log = logging.getLogger(__name__)
 
 
 class Road(NamedTuple):
@@ -374,10 +377,23 @@ def _station_json(st: Station) -> dict:
     return out
 
 
-def _near_from_json(near: Optional[list]) -> Optional[Tuple[Optional[Neighbour], Optional[Neighbour]]]:
-    if near is None:
-        return None
-    up, down = (None if n is None else (str(n[0]), int(n[1])) for n in near)
+def _neighbour_from_json(raw: object) -> Optional[Neighbour]:
+    """[station id, metres] as to_json() writes it, or ValueError: not a name, or not a distance."""
+    if not isinstance(raw, list) or len(raw) != 2:
+        raise ValueError("not a station and its distance")
+    station_id, metres = raw
+    if not isinstance(station_id, str) or not station_id:
+        raise ValueError("not a station id")
+    if isinstance(metres, bool) or not isinstance(metres, (int, float)) or not math.isfinite(metres) or metres < 0:
+        raise ValueError("not a distance")
+    return station_id, round(metres)
+
+
+def _near_from_json(raw: object) -> Optional[Tuple[Optional[Neighbour], Optional[Neighbour]]]:
+    """Station.near of a list of two entries, each null or a neighbour; ValueError for anything else."""
+    if not isinstance(raw, list) or len(raw) != 2:
+        raise ValueError("not two neighbours")
+    up, down = (None if n is None else _neighbour_from_json(n) for n in raw)
     return up, down
 
 
@@ -389,12 +405,24 @@ def to_json(matching: Dict[str, Station]) -> str:
 
 
 def from_json(text: str) -> Dict[str, Station]:
-    """Reads what to_json() wrote, also a file of before "near": its stations have none, and none is estimated."""
-    return {
-        sid: Station(
-            float(st["limit_mph"]),
-            [(int(f), int(a), int(n), bool(r)) for f, a, n, r in st["runs"]],
-            _near_from_json(st.get("near")),
-        )
-        for sid, st in json.loads(text)["stations"].items()
-    }
+    """Reads what to_json() wrote, also a file of before "near": its stations have none, and none is estimated.
+
+    The roads of a station are needed to publish what is measured, its neighbours are not: a "near" that is not
+    what to_json() writes is read as none, with one warning for the file, and the rest of the file is used.
+    Anything else that is not as written raises, ValueError, KeyError, TypeError, AttributeError or OverflowError.
+    """
+    matching = {}
+    unreadable = []
+    for sid, st in json.loads(text)["stations"].items():
+        near = None
+        if st.get("near") is not None:
+            try:
+                near = _near_from_json(st["near"])
+            except ValueError:
+                unreadable.append(sid)
+        runs = [(int(f), int(a), int(n), bool(r)) for f, a, n, r in st["runs"]]
+        matching[sid] = Station(float(st["limit_mph"]), runs, near)
+    if unreadable:
+        log.warning('The "near" of %d stations is not one and is read as none: %s', len(unreadable),
+                    ", ".join(unreadable[:_REPORT_MAX_IDS]))
+    return matching

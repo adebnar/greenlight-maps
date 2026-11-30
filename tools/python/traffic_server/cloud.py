@@ -101,7 +101,7 @@ def _read_regions(memory: Memory, store: Store) -> None:
                 # Removed since the listing.
                 continue
             regions[key] = matcher.from_json(data.decode("utf-8"))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError) as e:
             log.error("Cannot read %s: %s", name, e)
             errors.append(f"{name}: {_short(e)}")
             # Better the roads of yesterday than none.
