@@ -98,7 +98,18 @@ segments are passed over and the distance goes on through them: those outside th
 an entrance or exit node, which is not on the line. Nodes more than 5 km apart break the chain as
 they break the corridor: `null` on both sides of the break. A station without segments has no
 `near`, and neither has a match file written before there was one; such a file is read as before,
-and nothing is estimated from it until `rematch` has replaced it (it does, the file differs). In Minneapolis `near` makes the match file 221 KB instead of 159 KB.
+and nothing is estimated from it until `rematch` has replaced it (it does, the file differs).
+In Minneapolis `near` makes the match file 221 KB instead of 159 KB.
+
+- The metres are along the line through the nodes, not along the road, so they are shorter than
+  the road in a curve, and they run across a hole of the matching as if the road were there. The
+  2,000 m of the estimate are somewhat generous for both.
+- A `near` that is not as above (not two entries, an entry that is not `null` or an id and a
+  distance of zero or more) is read as none for that station, with one warning for the file. The
+  station's roads are used all the same: neighbours are not needed to publish what is measured.
+- `rematch` from a checkout older than `near` writes match files without it, which differ from
+  those of the bucket and replace them: the estimates end without a word, but for
+  `filled_stations` going to 0. Run `rematch` from a checkout that has it.
 
 `matcher.report()` gives the totals and, by corridor, the number of stations without segments. Keep
 it from one map version to the next: a corridor that appears in it or grows has lost its roads.
@@ -163,7 +174,15 @@ station between two that work,
 - Per segment the measured value of the feed goes first, then a value of the crowd, then the
   estimate. A closure wins over all three.
 - An estimate is published like any value: the file does not mark it, and the app cannot tell.
-- Estimates that could take a file beyond the segments the app accepts are left out, with a warning.
+- At the limit: the app refuses a file of more than 262,144 segments whole, and what counts least
+  gives way first, each with a warning. The estimates are left out, then the crowd's values, and
+  only if the closures do not fit with the feed alone, the closures.
+- Making the estimates cannot cost what is measured: if it fails in any way, the file is written
+  without them, with the warning "no estimates" and the type of the error.
+- A station that never reports is estimated for as long as the stations around it report. Its
+  stretch then has a colour day after day that was never measured there: about 277 of the 1,745
+  stations of Minneapolis were silent in all three samples of 2026-11-30. A jam that begins and
+  ends within such a stretch is not seen.
 - The log line of a cycle of the service has `filled_stations`, the stations estimated in all
   regions (stations, not segments), and its message says "163 estimated" after the stations with a
   speed. `publish` logs "163 stations without a speed estimated".
