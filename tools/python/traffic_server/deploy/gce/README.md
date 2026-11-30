@@ -11,8 +11,8 @@ thing that faces the internet.
 | URL | `https://34-28-196-30.sslip.io/report` (Let's Encrypt certificate, issued on the first try) |
 | Firewall | `traffic-reports-web`: tcp 80 and 443 from anywhere to the tag `traffic-reports`. SSH only through IAP: `default-allow-ssh` allows tcp 22 from `35.235.240.0/20` (Google's IAP range) only, and `default-allow-rdp` is deleted; `gcloud compute ssh … --tunnel-through-iap` |
 | Service account | `traffic-reports@greenlight-maps-traffic.iam.gserviceaccount.com`, no project role; scope `devstorage.read_write` only |
-| Bucket access | on `gs://greenlight-maps-traffic-private`, by IAM conditions (below), and `roles/storage.objectViewer` on `gs://greenlight-maps-traffic-deploy` |
-| Code | `gs://greenlight-maps-traffic-deploy/traffic_server.tar.gz`: `traffic_server/*.py` and the unit and Caddyfile of this directory; installed only if it matches the instance metadata `traffic-code-sha256`. Until the steps of [After the security audit](#after-the-security-audit-2026-11-29) are done it is `gs://greenlight-maps-traffic-private/deploy/traffic_server.tar.gz`, unchecked |
+| Bucket access | on `gs://greenlight-maps-traffic-private`, by IAM conditions (below: `roads/` read, `crowd/` read and write), and `roles/storage.objectViewer` on `gs://greenlight-maps-traffic-deploy` |
+| Code | `gs://greenlight-maps-traffic-deploy/traffic_server.tar.gz`: `traffic_server/*.py` and the unit and Caddyfile of this directory; installed only if it matches the instance metadata `traffic-code-sha256` (since 2026-11-30 00:03Z, [After the security audit](#after-the-security-audit-2026-11-29)) |
 
 The files here:
 
@@ -47,6 +47,11 @@ none is pinned. (The key installed on 2026-11-28 is `6576 0C51 EDEA 2017 CEA2 CA
 `startup.sh` prints the fingerprint of the key it fetches to its log (the serial console). **To
 pin it:** once Caddy publishes the fingerprint on a page of its own (not Cloudsmith's), put it in
 `startup.sh` and refuse a key with another one; read 2026-11-29, the install page still gives none.
+On 2026-11-30 no boot log had the line any more (the journal starts at the reboot of 2026-11-29
+02:17Z and the serial console no longer holds it); the keyring installed on the VM shows the same
+primary key, `65760C51EDEA2017CEA2CA15155B6D79CA56EA34`, with the subkeys
+`15136FB52CCAE0C37FD951B45884A18B779C85D1`, `D59FC5219C50B989D95FCE4E531A6B20FA058A70` and
+`2F5C3BE9886ACD2913299EFBABA1F9B8875A6661` (read from the keyring, which proves nothing either).
 The source list is written by `startup.sh`, not downloaded.
 
 ## Rules for running it
@@ -301,15 +306,34 @@ g logging read 'resource.type="cloud_run_revision" AND resource.labels.service_n
 ```
 
 To roll the publisher back: `g run services update-traffic traffic-publisher --region us-central1
---to-revisions traffic-publisher-00007-sps=100` (revision `traffic-publisher-00008-gxb`, `publisher:v7`,
-serves since 2026-11-29 22:15Z; `00007-sps` is `publisher:v6`, `00006-vfh` is `publisher:v5`, `00005-xx2` is
-`publisher:v4`, `00004-89n` is `publisher:v3`).
+--to-revisions traffic-publisher-00008-gxb=100` (revision `traffic-publisher-00009-q7l`, `publisher:v8`,
+serves since 2026-11-29 23:56Z; `00008-gxb` is `publisher:v7`, `00007-sps` is `publisher:v6`, `00006-vfh` is
+`publisher:v5`, `00005-xx2` is `publisher:v4`, `00004-89n` is `publisher:v3`).
 
 ## After the security audit (2026-11-29)
 
-Not done yet: these are for the operator, in this order. The code is that of the commits after the
-audit (`docs/superpowers/specs/2026-11-28-traffic-project-3-addendum.md`, *After the security
-audit*); build the tarball with `git status --short tools/python` clean.
+Done on 2026-11-29/30 (UTC) with the tree of 982a7e5c3a, `git status --short tools/python` clean, the
+suite 475 tests OK. The code is that of the commits after the audit
+(`docs/superpowers/specs/2026-11-28-traffic-project-3-addendum.md`, *After the security audit*).
+Step 6 was run first: `publisher:v8`, revision `traffic-publisher-00009-q7l`, since 23:56Z. What
+happened at each step:
+
+1. `caddy version`: `v2.11.9`.
+2. The bucket in `US-CENTRAL1` (as the private bucket), uniform access, public access prevention
+   `enforced`. Its IAM policy: the project's default legacy bindings (owners and editors own the
+   bucket and its objects, viewers read them) and `roles/storage.objectViewer` for
+   `traffic-reports@…` only.
+3. Tarball SHA-256 `243c3a709d78d48797ca2b2854a57b6d14a530f1fa9072443a3e2e02fd1d5377`. bsdtar
+   still wrote `LIBARCHIVE.xattr.com.apple.provenance` headers despite `--no-mac-metadata`; GNU tar
+   on the VM printed "Ignoring unknown extended header keyword" for each file and installed them.
+4. Before the script, the new Caddyfile was validated on the VM: copied to a temporary file and
+   `sudo -u caddy env HOME=/var/lib/caddy TRAFFIC_HOST=34-28-196-30.sslip.io caddy validate --config
+   <file> --adapter caddyfile`: "Valid configuration". Then the script (exit 0) and
+   `check-on-vm.sh`: "installed:" and the metadata are the hash, the deploy bucket's read 200,
+   `roads/` 200, `match/`, `state/`, listing and writes 403, the stopped server 502 with no Caddy line.
+   The previous startup script and tarball were kept outside the repository for a rollback.
+5. The old object removed (the private bucket's soft delete keeps it 7 days); the binding
+   `traffic-reports-read` now `roads/` only.
 
 ```bash
 g(){ gcloud --configuration <your gcloud configuration> --project greenlight-maps-traffic "$@"; }
@@ -339,6 +363,10 @@ g compute instances add-metadata traffic-reports --zone us-central1-a \
   --metadata traffic-code-sha256="$(shasum -a 256 /tmp/traffic_server.tar.gz | cut -d' ' -f1)"
 
 # 4. The new startup script (it reads the new bucket and checks the hash), then run it; then look.
+#    First the new Caddyfile, validated on the VM (the script restarts Caddy with it):
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'f=$(mktemp); cat >"$f"; chmod 644 "$f";
+  sudo -u caddy env HOME=/var/lib/caddy TRAFFIC_HOST=34-28-196-30.sslip.io caddy validate --config "$f" --adapter caddyfile;
+  rm -f "$f"' < tools/python/traffic_server/deploy/gce/Caddyfile
 g compute instances add-metadata traffic-reports --zone us-central1-a \
   --metadata-from-file startup-script=tools/python/traffic_server/deploy/gce/startup.sh
 g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'sudo google_metadata_script_runner startup'
@@ -355,7 +383,8 @@ g storage buckets add-iam-policy-binding gs://greenlight-maps-traffic-private \
   --member=serviceAccount:$SA --role=roles/storage.objectViewer \
   --condition="title=traffic-reports-read,description=Road indexes,expression=resource.name.startsWith(\"$P/roads/\")"
 
-# 6. The publisher with the new samples reader (publisher:v8), as for publisher:v7 below.
+# 6. The publisher with the new samples reader (publisher:v8), as for publisher:v7 above. Run first,
+#    2026-11-29 23:56Z: revision traffic-publisher-00009-q7l.
 g builds submit tools/python/traffic_server --region us-central1 \
   --config tools/python/traffic_server/deploy/gcp/cloudbuild.yaml \
   --substitutions _IMAGE=us-central1-docker.pkg.dev/greenlight-maps-traffic/traffic/publisher:v8
