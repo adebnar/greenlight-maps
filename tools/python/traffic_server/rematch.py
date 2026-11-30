@@ -46,6 +46,8 @@ MAP_TIMEOUT_S = 60
 TOOL_TIMEOUT_S = 900
 TOKEN_COMMAND_TIMEOUT_S = 60
 _MAX_TOOL_TEXT = 300
+# Where a workflow keeps the access token for --token-command "printenv TRAFFIC_ACCESS_TOKEN".
+TOKEN_VARIABLE = "TRAFFIC_ACCESS_TOKEN"
 
 RoadsOf = Callable[[int, str], List[matcher.Road]]
 
@@ -256,13 +258,18 @@ def download(url: str, path: str, max_size: int = MAX_MAP_DOWNLOAD) -> None:
         raise OSError(f"{url}: HTTP {e.code} {e.reason}") from e
 
 
+def tool_environment() -> Dict[str, str]:
+    """The environment without the token for the bucket: the tool reads map files that were downloaded."""
+    return {name: value for name, value in os.environ.items() if name != TOKEN_VARIABLE}
+
+
 def roads_exporter(traffic_tool: str, resources: str) -> Callable[[str, str], None]:
     """traffic_tool --dump_roads, as a function of the map file and the output path."""
 
     def export(mwm: str, out: str) -> None:
         argv = [traffic_tool, "--mwm", mwm, "--resources_path", resources, "--dump_roads", out]
         try:
-            done = subprocess.run(argv, capture_output=True, text=True, timeout=TOOL_TIMEOUT_S)
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=TOOL_TIMEOUT_S, env=tool_environment())
         except subprocess.SubprocessError as e:
             raise OSError(f"{traffic_tool}: {type(e).__name__}") from None
         if done.returncode != 0:

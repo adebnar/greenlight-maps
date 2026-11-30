@@ -414,5 +414,18 @@ class RoadsOfTest(unittest.TestCase):
             self.roads_of(export=export)(261201, "R")
 
 
+class ToolEnvironmentTest(unittest.TestCase):
+    def test_tool_does_not_get_the_token_for_the_bucket(self):
+        old = dict(os.environ)
+        os.environ.update({rematch.TOKEN_VARIABLE: "secret", "TRAFFIC_OTHER": "kept"})
+        try:
+            env = rematch.tool_environment()
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertNotIn(rematch.TOKEN_VARIABLE, env)
+        self.assertEqual((env["TRAFFIC_OTHER"], env.get("PATH")), ("kept", old.get("PATH")))
+
+
 if __name__ == "__main__":
     unittest.main()

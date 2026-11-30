@@ -266,6 +266,51 @@ python3 -m traffic_server rematch --private-bucket <private> \
   --work <directory it may keep> --traffic-tool build/debug/traffic_tool
 ```
 
+#### As a GitHub Actions workflow
+
+`.github/workflows/traffic-rematch.yaml` does this once a day (12:30 UTC) on a runner of GitHub, so
+no machine of ours has to be on. It builds `traffic_tool` when what the tool is built from has
+changed and keeps it in a cache, as it keeps the exported roads of the map version. It has no stored
+key: GitHub signs a token that says which repository and workflow the run is, Google Cloud exchanges
+it (workload identity federation) for a one hour token of a service account that may read and write
+`match/` and `roads/` of the private bucket. It can also list the names of the other objects of the
+bucket, not read them: listing is asked of the bucket and cannot be limited to a prefix.
+
+A scheduled workflow runs only from the default branch of the repository, with the file as it is
+there. The file checks out `TRAFFIC_BRANCH`, so the default branch needs nothing but the file; a
+default branch that is reset to that of the repository it was forked from loses the file and the
+schedule. Start it by hand from the default branch only: Google Cloud refuses any other. It does
+nothing where the variables `TRAFFIC_WIF_PROVIDER` and `TRAFFIC_BRANCH` are not set.
+
+Set up once (`g` is `gcloud --configuration <your gcloud configuration> --project <project>`):
+
+```bash
+g services enable sts.googleapis.com iamcredentials.googleapis.com
+g iam service-accounts create traffic-rematch --display-name "Traffic re-matching (GitHub Actions)"
+SA=traffic-rematch@<project>.iam.gserviceaccount.com
+B=<private bucket>
+# Objects under match/ and roads/ only. The first clause is for listing, which is asked of the bucket.
+g storage buckets add-iam-policy-binding gs://$B --member serviceAccount:$SA --role roles/storage.objectUser \
+  --condition "title=match-and-roads,expression=resource.type == 'storage.googleapis.com/Bucket' || resource.name.startsWith('projects/_/buckets/$B/objects/match/') || resource.name.startsWith('projects/_/buckets/$B/objects/roads/')"
+# Only this workflow file on the default branch of this repository, by the id of the repository
+# (gh api repos/<owner>/<repository> -q .id): a name can be taken by someone else after a rename.
+g iam workload-identity-pools create github --location global
+g iam workload-identity-pools providers create-oidc traffic-rematch --location global \
+  --workload-identity-pool github --issuer-uri https://token.actions.githubusercontent.com \
+  --attribute-mapping "google.subject=assertion.sub,attribute.repository_id=assertion.repository_id" \
+  --attribute-condition "assertion.repository_id == '<id>' && assertion.workflow_ref == '<owner>/<repository>/.github/workflows/traffic-rematch.yaml@refs/heads/<default branch>'"
+g iam service-accounts add-iam-policy-binding $SA --role roles/iam.workloadIdentityUser \
+  --member "principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/github/attribute.repository_id/<id>"
+```
+
+Then the repository variables `TRAFFIC_WIF_PROVIDER`
+(`projects/<project number>/locations/global/workloadIdentityPools/github/providers/traffic-rematch`),
+`TRAFFIC_REMATCH_SA`, `TRAFFIC_PRIVATE_BUCKET` and `TRAFFIC_BRANCH`. None is a secret. To switch it
+off: delete the variable `TRAFFIC_WIF_PROVIDER`, or the provider.
+
+The workflow must run the code that the publisher runs: one that is older than a field of the match
+file writes files without it (see "near" above).
+
 - The map version is that of `data/countries.json`, the one an app built from the repository
   downloads (`--map-version` overrides it). The regions are those of the newest map version in the
   bucket (`--regions` overrides them).
