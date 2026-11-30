@@ -1,0 +1,104 @@
+name: Traffic re-matching
+
+# Keeps the match files of the traffic server up to date: docs/TRAFFIC_SERVER.md, "Re-matching".
+# A scheduled run uses this file as it is on the default branch and checks out the branch that has
+# the traffic server. It does nothing in a repository that has not set the variables below.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables), none of them secret:
+#   TRAFFIC_WIF_PROVIDER    projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+#   TRAFFIC_REMATCH_SA      the service account that may write match/ and roads/ of the private bucket
+#   TRAFFIC_PRIVATE_BUCKET  the private bucket
+#   TRAFFIC_BRANCH          the branch with tools/python/traffic_server
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 12 * * *' # 06:30 in Minnesota in winter
+
+concurrency:
+  group: traffic-rematch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rematch:
+    if: ${{ vars.TRAFFIC_WIF_PROVIDER != '' && vars.TRAFFIC_BRANCH != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write # To be the service account without a stored key.
+    env:
+      WORK: ${{ github.workspace }}/traffic-rematch-work
+      TOOL: ${{ github.workspace }}/traffic-tool-bin/traffic_tool
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ vars.TRAFFIC_BRANCH }}
+          persist-credentials: false
+
+      - name: Keys of the caches
+        id: keys
+        run: |
+          # The tool changes with what it is built from; the pointers of the submodules are in the tree of 3party.
+          tool=$(git rev-parse HEAD:libs HEAD:3party HEAD:cmake HEAD:CMakeLists.txt HEAD:tools/traffic_tool | sha256sum | cut -c1-32)
+          version=$(cd tools/python && python3 -c "from traffic_server import rematch; print(rematch.map_version('../../data/countries.json'))")
+          echo "tool=$tool" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The platform library needs Qt 6 Core and Network, to build the tool and to run it.
+      - name: Install Qt
+        run: |
+          sudo apt update -y
+          sudo apt install -y qt6-base-dev
+
+      - name: Restore traffic_tool
+        id: tool-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: traffic-tool-bin
+          key: traffic-tool-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.tool }}
+
+      - name: Build traffic_tool
+        if: ${{ steps.tool-cache.outputs.cache-hit != 'true' }}
+        env:
+          CC: clang-19
+          CXX: clang++-19
+        run: |
+          git submodule update --depth 1 --init --recursive --jobs=20
+          sudo apt install -y clang-19 ninja-build
+          cmake --preset release -B build-traffic-tool -DSKIP_QT_GUI=ON -DBUILD_TESTING=OFF -DBUILD_DEV_SANDBOX=OFF
+          cmake --build build-traffic-tool --target traffic_tool
+          mkdir -p traffic-tool-bin
+          cp build-traffic-tool/traffic_tool "$TOOL"
+
+      # The exported roads of a map version: without them every run downloads the map files again.
+      - name: Restore the exported roads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: traffic-rematch-work
+          key: traffic-roads-${{ steps.keys.outputs.version }}-${{ steps.keys.outputs.tool }}
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.TRAFFIC_WIF_PROVIDER }}
+          service_account: ${{ vars.TRAFFIC_REMATCH_SA }}
+          token_format: access_token
+          access_token_lifetime: 3600s
+          create_credentials_file: false
+
+      - name: Re-match
+        env:
+          TRAFFIC_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          TRAFFIC_PRIVATE_BUCKET: ${{ vars.TRAFFIC_PRIVATE_BUCKET }}
+        working-directory: tools/python
+        run: |
+          python3 -m traffic_server rematch \
+            --private-bucket "$TRAFFIC_PRIVATE_BUCKET" \
+            --token-command "printenv TRAFFIC_ACCESS_TOKEN" \
+            --work "$WORK" --traffic-tool "$TOOL"
