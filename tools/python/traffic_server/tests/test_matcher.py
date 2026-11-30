@@ -347,6 +347,83 @@ class CurveTest(unittest.TestCase):
         self.assertEqual(m["A"].runs, [(47, 0, 2, False)])
         self.assertEqual(m["B"].runs, [(47, 26, 2, False)])
 
+    # A feature that leaves the line at once and runs 120 m beside it: no segment of it is found by itself.
+    C = corridor("I-35W", "EB", [(-400, 0, "A"), (0, 0), (800, 0), (1200, 0, "B")])
+
+    def beside(self, x0=0, x1=800, y=120.0):
+        return [at(x0, 0)] + along(x0 + 50, x1 - 50, 50, y) + [at(x1, 0)]
+
+    def three(self, middle=None, **kwargs):
+        middle = middle or road(51, self.beside(), **kwargs)
+        return [road(50, along(-400, 0, 50)), middle, road(52, along(800, 1200, 50))]
+
+    def test_feature_beside_the_line_is_not_found_by_itself(self):
+        m = self.match(self.three()[1:], [self.C])
+        self.assertEqual((stations_of(m, 51), stations_of(m, 52)), ([], ["B"] * 8))
+
+    def test_hole_of_a_whole_feature_between_two_others_is_filled(self):
+        m = self.match(self.three(), [self.C])
+        got = stations_of(m, 51)
+        self.assertEqual((len(got), got[:7], got[9:]), (16, ["A"] * 7, ["B"] * 7))
+        self.assertEqual((stations_of(m, 50), stations_of(m, 52)), (["A"] * 8, ["B"] * 8))
+
+    def test_hole_over_several_features_is_filled_whatever_their_order(self):
+        roads = [
+            road(52, along(800, 1200, 50)),
+            road(53, along(400, 750, 50, 120.0) + [at(800, 0)]),
+            road(51, [at(0, 0)] + along(50, 400, 50, 120.0)),
+            road(50, along(-400, 0, 50)),
+        ]
+        m = self.match(roads, [self.C])
+        self.assertEqual((stations_of(m, 51), stations_of(m, 53)), (["A"] * 8, ["B"] * 8))
+
+    def test_hole_over_a_two_way_feature_is_filled_in_the_direction_of_the_corridor(self):
+        m = self.match(self.three(road(51, self.beside()[::-1], oneway=False)), [self.C])
+        got = stations_of(m, 51, reverse=True)
+        self.assertEqual((len(got), got[:7], got[9:]), (16, ["B"] * 7, ["A"] * 7))
+        self.assertEqual(stations_of(m, 51), [])
+
+    def test_hole_is_not_filled_where_the_road_forks(self):
+        m = self.match(self.three() + [road(54, self.beside(y=-120.0))], [self.C])
+        self.assertEqual((stations_of(m, 51), stations_of(m, 54)), ([], []))
+
+    def test_fork_to_a_road_of_another_number_or_a_link_does_not_stop_the_fill(self):
+        other = road(54, self.beside(y=-120.0), ref="MN 65")
+        ramp = road(55, self.beside(y=-150.0), link=True)
+        m = self.match(self.three() + [other, ramp], [self.C])
+        self.assertEqual(len(stations_of(m, 51)), 16)
+        self.assertEqual((stations_of(m, 54), stations_of(m, 55)), ([], []))
+
+    def test_hole_is_not_filled_through_a_road_of_another_number_or_a_link(self):
+        for kwargs in ({"ref": "MN 65"}, {"link": True}):
+            m = self.match(self.three(**kwargs), [self.C])
+            self.assertEqual(stations_of(m, 51), [], kwargs)
+
+    def test_hole_is_not_filled_by_a_road_much_longer_than_the_corridor(self):
+        # 800 m along the corridor, 2 km along the road.
+        m = self.match(self.three(road(51, self.beside(y=600.0))), [self.C])
+        self.assertEqual(stations_of(m, 51), [])
+
+    def test_hole_over_features_is_not_filled_between_two_pieces_of_a_corridor(self):
+        c = corridor("I-35W", "EB", [(-400, 0, "A"), (0, 0), (5800, 0), (6200, 0, "B")])
+        roads = [road(50, along(-400, 0, 50)), road(51, self.beside(0, 5800)), road(52, along(5800, 6200, 50))]
+        m = self.match(roads, [c])
+        self.assertEqual(stations_of(m, 51), [])
+
+    def test_hole_over_features_longer_than_the_gap_of_nodes_is_not_filled(self):
+        c = corridor("I-35W", "EB", [(-400, 0, "A"), (0, 0), (4900, 0), (5300, 0, "B")])
+        roads = [road(50, along(-400, 0, 50)), road(51, self.beside(0, 4900)), road(52, along(4900, 5300, 50))]
+        self.assertEqual(stations_of(self.match(roads, [c]), 51), [])
+        c = corridor("I-35W", "EB", [(-400, 0, "A"), (0, 0), (4500, 0), (4900, 0, "B")])
+        roads = [road(50, along(-400, 0, 50)), road(51, self.beside(0, 4500)), road(52, along(4500, 4900, 50))]
+        self.assertEqual(len(stations_of(self.match(roads, [c]), 51)), 90)
+
+    def test_filled_feature_keeps_the_reach_of_the_station(self):
+        # The only station is 3 km before the middle of the feature.
+        c = corridor("I-35W", "EB", [(-2600, 0, "A"), (0, 0), (800, 0), (1200, 0)])
+        m = self.match([road(50, along(-2600, 0, 50)), *self.three()[1:]], [c])
+        self.assertEqual(m["A"].runs, [(50, 0, 52, False), (51, 0, 8, False)])
+
 
 class GridTest(unittest.TestCase):
     def test_cell_size_does_not_change_the_result(self):

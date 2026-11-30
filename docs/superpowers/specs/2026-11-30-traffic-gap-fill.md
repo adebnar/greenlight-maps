@@ -66,3 +66,11 @@ from one side.
 4. No dead station, or a match file without `near`: the traffic file is byte for byte what the
    code before this change writes (the recorded cases in the existing tests).
 5. `filled_stations` is in the log line and counts stations, not segments.
+
+## Later the same day: holes of the matching across features
+
+`matcher._bridge` fills the segments between two stretches of one corridor that lie on different
+features (the rule is in `docs/TRAFFIC_SERVER.md`, "The line through the nodes is not the road").
+Measured on map 261110: 239 segments, 11.6 km (motorway 9.5 km), none lost, none with another station.
+Less than the 16 km estimated above: holes at the end of a corridor, at a break of its nodes, on a
+road of another ref and without a station in reach are left as they are.

@@ -228,6 +228,48 @@ def _fill(found: _Found, middles: List[float], taken: Set[int], reverse: bool, m
     return filled
 
 
+def _bridge(assigned, lengths, starts, ends, fits, params: Params) -> Dict[Tuple[int, bool, int], Tuple[int, float]]:
+    """The segments between two stretches of one corridor that lie on different features, as _fill() within one.
+
+    From the last segment a corridor was found for in a direction of a feature, the road is followed: to the end
+    of the feature and on through the features that start there, as long as there is exactly one whose ref suits
+    the corridor. If it comes to a segment of the same corridor farther along it, what was passed is on the
+    corridor. The way along the road has to be about as long as the way along the corridor: the line through the
+    nodes cuts curves, it does not leave a quarter out.
+    """
+    bridged = {}
+    for (fid, reverse), found in assigned.items():
+        idx = min(found) if reverse else max(found)
+        pa, sa = found[idx]
+        key = (fid, reverse)
+        visited = {key}
+        length = lengths[fid][idx] / 2
+        path = []
+        while True:
+            idx += -1 if key[1] else 1
+            if not 0 <= idx < len(lengths[key[0]]):
+                following = [k for k in starts.get(ends[key], ()) if k[0] != key[0] and fits(k[0], pa)]
+                if len(following) != 1 or following[0] in visited:
+                    break
+                key = following[0]
+                visited.add(key)
+                idx = len(lengths[key[0]]) - 1 if key[1] else 0
+            seg = lengths[key[0]][idx]
+            at = assigned.get(key, {}).get(idx)
+            if at is not None:
+                total = length + seg / 2
+                along = at[1] - sa
+                if path and at[0] == pa and along > 0 and abs(total - along) <= max(200.0, 0.25 * total):
+                    for k, i, middle in path:
+                        bridged.setdefault((*k, i), (pa, sa + along * middle / total))
+                break
+            path.append((key, idx, length + seg / 2))
+            length += seg
+            if length > params.max_gap_m:
+                break
+    return bridged
+
+
 def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) -> Dict[str, Station]:
     """Returns the road segments of every active station of |corridors|, and for a station that has any its
     neighbours on the corridor (_near()).
@@ -257,6 +299,11 @@ def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) ->
 
     min_cos = math.cos(math.radians(params.max_angle_deg))
     matched = defaultdict(list)
+    # By direction of a feature (feature id, reverse): segment -> (piece, distance along it).
+    assigned = {}
+    # What _bridge() needs of the roads: the lengths of the segments and the refs by feature, the directions of
+    # features that start at a point, and the point a direction of a feature ends at.
+    lengths, refs, starts, ends = {}, {}, defaultdict(list), {}
     seen = set()
     for road in roads:
         if road.link or len(road.points) < 2 or road.fid in seen:
@@ -310,15 +357,32 @@ def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) ->
 
         for reverse in (False, True):
             # The main road first, with its holes: what a side road corridor may take is what is left.
-            taken = set()
+            taken = {}
             for side in (False, True):
                 direct = {idx: at for idx, at in found[(reverse, side)].items() if idx not in taken}
-                for part in (direct, _fill(direct, middles, taken, reverse, params.max_gap_m)):
-                    taken.update(part)
-                    for idx, (pi, s) in part.items():
-                        near = min(pieces[pi].stations, key=lambda st: abs(st[0] - s), default=None)
-                        if near is not None and abs(near[0] - s) <= params.max_reach_m:
-                            matched[near[1]].append((road.fid, reverse, idx))
+                taken.update(direct)
+                taken.update(_fill(direct, middles, set(taken), reverse, params.max_gap_m))
+            if taken:
+                assigned[(road.fid, reverse)] = taken
+        lengths[road.fid] = [math.dist(xy[i], xy[i + 1]) for i in range(len(xy) - 1)]
+        refs[road.fid] = (numbers, express)
+        starts[road.points[0]].append((road.fid, False))
+        if not road.oneway:
+            starts[road.points[-1]].append((road.fid, True))
+        ends[(road.fid, False)] = road.points[-1]
+        ends[(road.fid, True)] = road.points[0]
+
+    def fits(fid: int, pi: int) -> bool:
+        return _fit(pieces[pi], *refs[fid], aliases) is not None
+
+    at_segment = _bridge(assigned, lengths, starts, ends, fits, params)
+    for (fid, reverse), part in assigned.items():
+        for idx, at in part.items():
+            at_segment[(fid, reverse, idx)] = at
+    for segment, (pi, s) in at_segment.items():
+        near = min(pieces[pi].stations, key=lambda st: abs(st[0] - s), default=None)
+        if near is not None and abs(near[0] - s) <= params.max_reach_m:
+            matched[near[1]].append(segment)
 
     for station_id, segments in matched.items():
         runs = result[station_id].runs

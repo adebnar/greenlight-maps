@@ -62,6 +62,12 @@ The line through the nodes is not the road. Half of the nodes are more than 275 
 2 km, so in a curve the road leaves the line; that is what the 80 m are for (at 150 m roads of other
 corridors come in). Where that is not enough, the segments of a feature that lie between two
 segments of the same corridor go to that corridor too, placed along it as they lie along the road.
+The same holds across features: from the last segment of a corridor on a feature the road is followed
+through the features that start where it ends, as long as exactly one of them is a road (not a link)
+whose ref suits the corridor, for at most 5 km. If it comes to a segment of the same corridor farther
+along it, and the way along the road is as long as the way along the corridor within a quarter (or
+200 m), the segments passed go to the corridor. On map 261110 that is 239 segments, 11.6 km, 9.5 km of
+them motorway (US 12 west of I-494, where the nodes are far apart), and no segment changes its station.
 
 The number alone is not the road:
 
@@ -623,8 +629,10 @@ one per region and minute, about $0.88 a month.
 
 - Incidents of other kinds than the four, planned roadwork, message signs and cameras.
 - A stretch whose detectors report no speed stays without traffic unless stations with a speed are
-  within 2,000 m on both sides; nothing is estimated from one side, and the holes of the matching
-  between two matched stretches of a road are not filled.
+  within 2,000 m on both sides; nothing is estimated from one side.
+- A hole of the matching is filled only between two stretches of one corridor without a break: not
+  past the end of a corridor, not where its nodes are more than 5 km apart, not where the road forks
+  into two roads of its number, and not where no station is within 3 km.
 - The matching has been checked by eye on the map, not against a reference.
 - MnDOT publishes the data without a licence text; its general disclaimer applies. Ask MnDOT before
   running a public service on it.
