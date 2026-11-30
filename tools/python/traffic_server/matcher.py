@@ -26,10 +26,17 @@ class Road(NamedTuple):
     points: List[Tuple[float, float]]
 
 
+# A station next to another on its corridor: (station id, metres along the line through the corridor's nodes).
+Neighbour = Tuple[str, int]
+
+
 class Station(NamedTuple):
     limit_mph: float
     # (feature id, first segment, number of segments, reverse direction)
     runs: List[Tuple[int, int, int, bool]]
+    # The nearest stations with road segments (upstream, downstream) on the corridor, each None if there is none
+    # before a break of the corridor. None as a whole: not known (a station without segments, or an older file).
+    near: Optional[Tuple[Optional[Neighbour], Optional[Neighbour]]] = None
 
 
 class Params(NamedTuple):
@@ -171,6 +178,28 @@ def _fit(piece: _Piece, numbers: Set[str], express: bool, aliases: Dict[str, Tup
     return 1 if numbers.intersection(aliases.get(piece.number, ())) else None
 
 
+def _near(pieces: List[_Piece], matching: Dict[str, Station]) -> Dict[str, Tuple]:
+    """Station.near of the stations of |matching| that have road segments.
+
+    The nodes of a corridor are in the order of travel, so the station before is upstream. Stations without segments
+    (outside the map, or on a road the map does not have) are passed over, and the distance goes on through them;
+    a station on an entrance or an exit is not on the line at all. A piece ends where the corridor breaks, and so
+    do the neighbours. An id on several nodes is one station, at its first node.
+    """
+    near = {}
+    for piece in pieces:
+        on_road = []
+        for s, sid in piece.stations:
+            if matching[sid].runs and sid not in near:
+                near[sid] = None
+                on_road.append((s, sid))
+        for i, (s, sid) in enumerate(on_road):
+            up = on_road[i - 1] if i else None
+            down = on_road[i + 1] if i + 1 < len(on_road) else None
+            near[sid] = (up and (up[1], round(s - up[0])), down and (down[1], round(down[0] - s)))
+    return near
+
+
 # The segments of one direction of a feature that a corridor was found for: segment -> (piece, distance along it).
 _Found = Dict[int, Tuple[int, float]]
 
@@ -197,7 +226,8 @@ def _fill(found: _Found, middles: List[float], taken: Set[int], reverse: bool, m
 
 
 def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) -> Dict[str, Station]:
-    """Returns the road segments of every active station of |corridors|.
+    """Returns the road segments of every active station of |corridors|, and for a station that has any its
+    neighbours on the corridor (_near()).
 
     No segment of a direction of a feature goes to two stations.
     """
@@ -294,6 +324,8 @@ def match(corridors: List[mndot.Corridor], roads: List[Road], params: Params) ->
                 runs[-1] = (fid, runs[-1][1], runs[-1][2] + 1, reverse)
             else:
                 runs.append((fid, idx, 1, reverse))
+    for station_id, near in _near(pieces, result).items():
+        result[station_id] = result[station_id]._replace(near=near)
     return result
 
 
@@ -334,15 +366,35 @@ def report(corridors: Iterable[mndot.Corridor], matching: Dict[str, Station]) ->
     return "\n".join(lines)
 
 
+def _station_json(st: Station) -> dict:
+    """"near" only where it is known: a matching without it is written as it was before there was one."""
+    out = {"limit_mph": st.limit_mph, "runs": st.runs}
+    if st.near is not None:
+        out["near"] = st.near
+    return out
+
+
+def _near_from_json(near: Optional[list]) -> Optional[Tuple[Optional[Neighbour], Optional[Neighbour]]]:
+    if near is None:
+        return None
+    up, down = (None if n is None else (str(n[0]), int(n[1])) for n in near)
+    return up, down
+
+
 def to_json(matching: Dict[str, Station]) -> str:
     return json.dumps(
-        {"stations": {sid: {"limit_mph": st.limit_mph, "runs": st.runs} for sid, st in sorted(matching.items())}},
+        {"stations": {sid: _station_json(st) for sid, st in sorted(matching.items())}},
         separators=(",", ":"),
     )
 
 
 def from_json(text: str) -> Dict[str, Station]:
+    """Reads what to_json() wrote, also a file of before "near": its stations have none, and none is estimated."""
     return {
-        sid: Station(float(st["limit_mph"]), [(int(f), int(a), int(n), bool(r)) for f, a, n, r in st["runs"]])
+        sid: Station(
+            float(st["limit_mph"]),
+            [(int(f), int(a), int(n), bool(r)) for f, a, n, r in st["runs"]],
+            _near_from_json(st.get("near")),
+        )
         for sid, st in json.loads(text)["stations"].items()
     }

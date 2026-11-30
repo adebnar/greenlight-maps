@@ -404,6 +404,70 @@ class InvariantTest(unittest.TestCase):
         self.assertEqual(matcher.from_json(matcher.to_json(m)), m)
 
 
+class NearTest(unittest.TestCase):
+    """The neighbours of a station on its corridor, for estimating it when it has no speed (runs.estimates())."""
+
+    def match(self, nodes, roads):
+        return matcher.match([corridor("I-35W", "EB", nodes)], roads, matcher.Params())
+
+    def test_every_station_gets_its_neighbours_and_their_distances(self):
+        m = self.match([(0, 0, "A"), (600, 0, "B"), (1000, 0), (1500, 0, "C"), (2500, 0, "D")],
+                       [road(10, along(0, 2500, 100))])
+        self.assertEqual(m["A"].near, (None, ("B", 600)))
+        self.assertEqual(m["B"].near, (("A", 600), ("C", 900)))
+        self.assertEqual(m["C"].near, (("B", 900), ("D", 1000)))
+        self.assertEqual(m["D"].near, (("C", 1000), None))
+
+    def test_the_distance_is_along_the_line_through_the_nodes(self):
+        m = self.match([(0, 0, "A"), (300, 400), (600, 0, "B")],
+                       [road(10, along(0, 600, 100, lambda x: (300 - abs(x - 300)) * 4 / 3))])
+        self.assertEqual(m["A"].near[1][0], "B")
+        self.assertAlmostEqual(m["A"].near[1][1], 1000, delta=1)
+
+    def test_a_station_on_an_entrance_is_passed_over(self):
+        m = self.match([(0, 0, "A"), (500, 60, "E", "Entrance"), (1000, 0, "B")], [road(10, along(0, 1000, 100))])
+        self.assertEqual(m["A"].near, (None, ("B", 1000)))
+        self.assertEqual(m["B"].near, (("A", 1000), None))
+        # It has no segments, so there is nothing to estimate for it.
+        self.assertEqual(m["E"], matcher.Station(60.0, []))
+
+    def test_a_station_without_segments_is_passed_over_and_its_distance_counted(self):
+        # M is on the road, but the map has no road there.
+        m = self.match([(0, 0, "A"), (4000, 0, "M"), (8000, 0, "B")],
+                       [road(10, along(0, 1000, 100)), road(11, along(7000, 8000, 100))])
+        self.assertEqual(m["M"], matcher.Station(60.0, []))
+        self.assertEqual(m["A"].near, (None, ("B", 8000)))
+        self.assertEqual(m["B"].near, (("A", 8000), None))
+
+    def test_a_gap_of_the_nodes_breaks_the_chain(self):
+        m = self.match([(0, 0, "A"), (1000, 0, "B"), (7000, 0, "C"), (8000, 0, "D")],
+                       [road(10, along(0, 1000, 100)), road(11, along(7000, 8000, 100))])
+        self.assertEqual(m["B"].near, (("A", 1000), None))
+        self.assertEqual(m["C"].near, (None, ("D", 1000)))
+
+    def test_an_id_on_two_nodes_is_one_station_at_the_first(self):
+        m = self.match([(0, 0, "A"), (500, 0, "B"), (1000, 0, "A"), (1500, 0, "C")], [road(10, along(0, 1500, 100))])
+        self.assertEqual(m["A"].near, (None, ("B", 500)))
+        self.assertEqual(m["B"].near, (("A", 500), ("C", 1000)))
+        self.assertEqual(m["C"].near, (("B", 1000), None))
+
+    def test_json_round_trip(self):
+        m = self.match([(0, 0, "A"), (600, 0, "B"), (1500, 0, "C", "Entrance")], [road(10, along(0, 600, 100))])
+        text = matcher.to_json(m)
+        self.assertIn('"A":{"limit_mph":60.0,"runs":[[10,0,3,false]],"near":[null,["B",600]]}', text)
+        self.assertIn('"C":{"limit_mph":60.0,"runs":[]}', text)
+        self.assertEqual(matcher.from_json(text), m)
+
+    def test_a_file_without_near_loads_and_is_written_as_it_was(self):
+        text = '{"stations":{"S1":{"limit_mph":60.0,"runs":[[10,0,2,false],[12,5,1,true]]},' \
+               '"S2":{"limit_mph":55.0,"runs":[]}}}'
+        m = matcher.from_json(text)
+        self.assertEqual(m, {"S1": matcher.Station(60.0, [(10, 0, 2, False), (12, 5, 1, True)]),
+                             "S2": matcher.Station(55.0, [])})
+        self.assertIsNone(m["S1"].near)
+        self.assertEqual(matcher.to_json(m), text)
+
+
 class ReportTest(unittest.TestCase):
     def test_report(self):
         other = corridor("I-394 CD", "WB", [(0, 5000, "X"), (1000, 5000, "Y", "Entrance"), (2000, 5000)])
