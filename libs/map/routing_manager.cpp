@@ -384,6 +384,11 @@ RoutingManager::RoutingManager(Callbacks && callbacks, Delegate & delegate)
 #endif
   });
 
+  // The followed route was kept through a traffic update and a colour ahead of the car changed: the line is drawn
+  // again as it is for a new engine. Nobody is told of a new route, the crowd reporter included.
+  m_routingSession.SetRouteTrafficChangedCallback([this]
+  { m_routingSession.RouteCall([this](RoutesResult const & result) { InsertRoute(result); }); });
+
   m_routingSession.SetCheckpointCallback([this](size_t passedCheckpointIdx)
   {
     CHECK_GREATER(passedCheckpointIdx, 0, ());
@@ -574,6 +579,8 @@ void RoutingManager::Init(std::shared_ptr<routing::NumMwmIds> ptr)
 {
   m_numMwmIDs = std::move(ptr);
   m_numMwmTree = MakeNumMwmTree(*m_numMwmIDs, m_callbacks.m_countryInfoGetter());
+  // To compare the followed route with a new one on a traffic update.
+  m_routingSession.SetNumMwmIds(m_numMwmIDs);
 
   SetRouterImpl(GetLastUsedRouter());
 
