@@ -274,6 +274,213 @@ class TrafficFileTest(unittest.TestCase):
         self.assertIn(tf.Run(11, 0, 1, False, tf.G1, True), got.runs)
 
 
+def chain(*stations):
+    """A corridor as the matcher describes it: (id, limit, metres from the start) in the order of travel, None for
+    a break. Station i has the segments 10 i to 10 i + 9 of feature 10."""
+    matching = {}
+    pieces = [[]]
+    for station in stations:
+        if station is None:
+            pieces.append([])
+        else:
+            pieces[-1].append(station)
+    index = 0
+    for piece in pieces:
+        for i, (sid, limit, at) in enumerate(piece):
+            up = (piece[i - 1][0], at - piece[i - 1][2]) if i else None
+            down = (piece[i + 1][0], piece[i + 1][2] - at) if i + 1 < len(piece) else None
+            matching[sid] = matcher.Station(limit, [(10, 10 * index, 10, False)], (up, down))
+            index += 1
+    return matching
+
+
+class EstimatesTest(unittest.TestCase):
+    """A station without a speed takes the value between its neighbours with one, both within FILL_MAX_M."""
+
+    def test_the_constant(self):
+        self.assertEqual(traffic_runs.FILL_MAX_M, 2000)
+
+    def test_halfway_between_two_stations_it_is_the_mean_of_their_fractions(self):
+        m = chain(("A", 60.0, 0), ("D", 60.0, 800), ("B", 60.0, 1600))
+        # 45 mph of 60.
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "B": 60.0}), {"D": traffic_runs.speed_group(45.0, 60.0)})
+        self.assertEqual(traffic_runs.speed_group(45.0, 60.0), tf.G4)
+
+    def test_it_leans_to_the_nearer_station(self):
+        speeds = {"A": 6.0, "B": 60.0}
+        # 10 % and 100 %: 55 % halfway, 32.5 % at 500 m from the slow one, 77.5 % at 500 m from the fast one.
+        self.assertEqual(traffic_runs.estimates(chain(("A", 60.0, 0), ("D", 60.0, 1000), ("B", 60.0, 2000)), speeds),
+                         {"D": tf.G3})
+        self.assertEqual(traffic_runs.estimates(chain(("A", 60.0, 0), ("D", 60.0, 500), ("B", 60.0, 2000)), speeds),
+                         {"D": tf.G2})
+        self.assertEqual(traffic_runs.estimates(chain(("A", 60.0, 0), ("D", 60.0, 1500), ("B", 60.0, 2000)), speeds),
+                         {"D": tf.G4})
+
+    def test_every_station_counts_by_its_own_limit(self):
+        # Both neighbours at their limit of 30: the station is at its own of 70, not at 30 of 70 (G3).
+        m = chain(("A", 30.0, 0), ("D", 70.0, 500), ("B", 30.0, 1000))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "B": 30.0}), {"D": tf.G5})
+        # 50 % of 70 and 100 % of 40 are 75 % of 60.
+        m = chain(("A", 70.0, 0), ("D", 60.0, 500), ("B", 40.0, 1000))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 35.0, "B": 40.0}), {"D": tf.G4})
+
+    def test_one_side_is_not_enough(self):
+        m = chain(("A", 60.0, 0), ("D", 60.0, 500), ("B", 60.0, 1000))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0}), {})
+        self.assertEqual(traffic_runs.estimates(m, {"B": 30.0}), {})
+        self.assertEqual(traffic_runs.estimates(m, {}), {})
+        # At the end of the corridor there is no other side.
+        self.assertEqual(traffic_runs.estimates(chain(("D", 60.0, 0), ("B", 60.0, 500)), {"B": 30.0}), {})
+
+    def test_a_side_farther_than_the_reach_is_none(self):
+        speeds = {"A": 30.0, "B": 30.0}
+        at_the_reach = chain(("A", 60.0, 0), ("D", 60.0, 2000), ("B", 60.0, 4000))
+        self.assertEqual(traffic_runs.estimates(at_the_reach, speeds), {"D": tf.G3})
+        self.assertEqual(traffic_runs.estimates(chain(("A", 60.0, 0), ("D", 60.0, 2001), ("B", 60.0, 2500)), speeds), {})
+        self.assertEqual(traffic_runs.estimates(chain(("A", 60.0, 0), ("D", 60.0, 500), ("B", 60.0, 2501)), speeds), {})
+
+    def test_two_in_a_row_are_estimated_from_the_same_two_stations(self):
+        m = chain(("A", 60.0, 0), ("D1", 60.0, 500), ("D2", 60.0, 1500), ("B", 60.0, 2000))
+        # 10 % and 100 %: 32.5 % at 500 m from the slow one, 77.5 % at 500 m from the fast one.
+        self.assertEqual(traffic_runs.estimates(m, {"A": 6.0, "B": 60.0}), {"D1": tf.G2, "D2": tf.G4})
+
+    def test_in_a_row_each_needs_both_within_the_reach(self):
+        m = chain(("A", 60.0, 0), ("D1", 60.0, 900), ("D2", 60.0, 2100), ("B", 60.0, 3000))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "B": 30.0}), {})
+        m = chain(("A", 60.0, 0), ("D1", 60.0, 900), ("D2", 60.0, 1900), ("B", 60.0, 3000))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "B": 30.0}), {"D2": tf.G3})
+
+    def test_the_chain_stops_at_a_break(self):
+        m = chain(("A", 60.0, 0), ("D1", 60.0, 500), None, ("D2", 60.0, 1000), ("B", 60.0, 1500))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "B": 30.0}), {})
+
+    def test_a_station_without_a_limit_has_no_value_and_gets_none(self):
+        m = chain(("A", 60.0, 0), ("Z", 0.0, 500), ("D", 60.0, 1000), ("B", 60.0, 1500))
+        # Z has a speed, but no group: it is passed over as one without, and nothing is estimated for it.
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "Z": 50.0, "B": 30.0}), {"D": tf.G3})
+
+    def test_a_station_with_a_speed_is_not_estimated(self):
+        m = chain(("A", 60.0, 0), ("D", 60.0, 500), ("B", 60.0, 1000))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "D": 3.0, "B": 30.0}), {})
+
+    def test_a_matching_without_neighbours_estimates_nothing(self):
+        self.assertEqual(traffic_runs.estimates(MATCHING, {"S1": 30.0, "S3": 30.0}), {})
+
+    def test_a_broken_chain_ends(self):
+        m = chain(("A", 60.0, 0), ("D", 60.0, 500), ("B", 60.0, 1000))
+        # A neighbour the file does not have, and neighbours that are each other's at no distance.
+        m["D"] = m["D"]._replace(near=(("A", 500), ("X", 100)))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "B": 30.0}), {})
+        m["D"] = m["D"]._replace(near=(("A", 500), ("D2", 0)))
+        m["D2"] = matcher.Station(60.0, [(11, 0, 1, False)], (("D", 0), ("D", 0)))
+        self.assertEqual(traffic_runs.estimates(m, {"A": 30.0, "B": 30.0}), {})
+
+
+class FillTest(unittest.TestCase):
+    """Per segment: the value of the feed, then that of the crowd, then the estimate; a closure wins over all."""
+
+    def setUp(self):
+        # Station i has the segments 10 i to 10 i + 9 of feature 10. D is at 55 % of its limit: G3.
+        self.matching = chain(("A", 60.0, 0), ("D", 60.0, 1000), ("B", 60.0, 2000))
+        self.speeds = {"A": 6.0, "B": 60.0}
+
+    def file(self, crowd_runs=(), entries=None, speeds=None, matching=None):
+        return traffic_runs.traffic_file(matching or self.matching, self.speeds if speeds is None else speeds,
+                                         list(crowd_runs), entries, 1795806000, "R")
+
+    def test_the_estimate_fills_the_segments_of_the_station(self):
+        got = self.file()
+        self.assertEqual(tf.decode(got.data), [tf.Run(10, 0, 10, False, tf.G1), tf.Run(10, 10, 10, False, tf.G3),
+                                               tf.Run(10, 20, 10, False, tf.G5)])
+        self.assertEqual(got.filled_stations, 1)
+
+    def test_a_measured_value_stays(self):
+        # A matching that gives a segment of D to A as well: what is measured there is not replaced.
+        self.matching["A"] = self.matching["A"]._replace(runs=[(10, 0, 12, False)])
+        values = segment_values(tf.decode(self.file().data))
+        self.assertEqual([values[(10, False, i)] for i in (9, 10, 11, 12, 19)], [tf.G1, tf.G1, tf.G1, tf.G3, tf.G3])
+
+    def test_a_crowd_value_stands_and_the_estimate_fills_the_rest(self):
+        got = self.file([crowd(10, 12, 3, tf.G0), crowd(10, 28, 1, tf.G0)])
+        self.assertEqual(tf.decode(got.data), [
+            tf.Run(10, 0, 10, False, tf.G1), tf.Run(10, 10, 2, False, tf.G3), crowd(10, 12, 3, tf.G0),
+            tf.Run(10, 15, 5, False, tf.G3), tf.Run(10, 20, 10, False, tf.G5)])
+        self.assertEqual((got.crowd_problem, got.filled_stations), (None, 1))
+
+    def test_a_crowd_run_that_is_not_used_does_not_keep_the_estimate_away(self):
+        # "Free" of the crowd is not published.
+        values = segment_values(tf.decode(self.file([crowd(10, 12, 3, tf.G5)]).data))
+        self.assertEqual(values[(10, False, 13)], tf.G3)
+
+    def test_a_closure_closes_an_estimated_segment(self):
+        got = self.file([], [closing(10, 14)])
+        self.assertEqual(sorted(tf.decode(got.data)), sorted([
+            tf.Run(10, 0, 10, False, tf.G1), tf.Run(10, 10, 4, False, tf.G3), tf.Run(10, 14, 1, False, tf.TEMP_BLOCK),
+            tf.Run(10, 15, 5, False, tf.G3), tf.Run(10, 20, 10, False, tf.G5)]))
+        self.assertIsNone(got.closure_problem)
+
+    def test_stations_are_counted_not_segments(self):
+        m = chain(("A", 60.0, 0), ("D1", 60.0, 500), ("D2", 60.0, 1000), ("B", 60.0, 1500), ("D3", 60.0, 1600))
+        got = self.file(matching=m)
+        self.assertEqual(got.filled_stations, 2)
+        self.assertEqual(sum(r.count for r in got.runs), 40)
+
+    def test_estimates_are_left_out_rather_than_exceed_the_limit_of_the_app(self):
+        with mock.patch.object(tf, "MAX_SEGMENTS", 29), self.assertLogs(traffic_runs.log, "WARNING") as logs:
+            got = self.file()
+        self.assertIn("R: no estimates", logs.output[0])
+        self.assertEqual(tf.decode(got.data), [tf.Run(10, 0, 10, False, tf.G1), tf.Run(10, 20, 10, False, tf.G5)])
+        self.assertEqual(got.filled_stations, 0)
+
+    def test_with_the_closures_beyond_the_limit_the_crowd_gives_way_and_the_estimates_stay(self):
+        with mock.patch.object(tf, "MAX_SEGMENTS", 31), self.assertLogs(traffic_runs.log, "WARNING"):
+            got = self.file([crowd(11, 0, 1, tf.G1)], [closing(12, 0)])
+        self.assertIn("31 segments", got.crowd_problem)
+        self.assertEqual(sorted(got.runs), sorted([
+            tf.Run(10, 0, 10, False, tf.G1), tf.Run(10, 10, 10, False, tf.G3), tf.Run(10, 20, 10, False, tf.G5),
+            tf.Run(12, 0, 1, False, tf.TEMP_BLOCK)]))
+        self.assertEqual((got.closure_problem, got.filled_stations), (None, 1))
+
+
+class NothingToFillTest(unittest.TestCase):
+    """Without a station to estimate the file is, byte for byte, what the code before the estimates wrote: the
+    bytes here are of that code."""
+
+    RUNS = {"S1": [(10, 0, 2, False), (12, 5, 1, True)], "S2": [(10, 2, 4, False)], "S3": [(10, 6, 2, False)]}
+    CROWD = [crowd(10, 3, 2, tf.G1), crowd(30, 0, 2, tf.G2)]
+    ALL = {"S1": 20.0, "S2": 31.0, "S3": 50.0}
+
+    def matching(self, near):
+        m = {sid: matcher.Station(55.0 if sid == "S3" else 60.0, runs) for sid, runs in self.RUNS.items()}
+        if near:
+            m["S1"] = m["S1"]._replace(near=(None, ("S2", 500)))
+            m["S2"] = m["S2"]._replace(near=(("S1", 500), ("S3", 500)))
+            m["S3"] = m["S3"]._replace(near=(("S2", 500), None))
+        return m
+
+    def data(self, near, speeds, crowd_runs, entries):
+        got = traffic_runs.traffic_file(self.matching(near), speeds, crowd_runs, entries, 1795806000, "R")
+        self.assertEqual(got.filled_stations, 0)
+        return got.data.hex()
+
+    def test_a_match_file_without_neighbours(self):
+        # S2 has no speed, and stays without a value.
+        self.assertEqual(self.data(False, {"S1": 20.0, "S3": 50.0}, self.CROWD, [closing(10, 7)]),
+                         "78da63deb06cf90d36362e0646660666464e0636065606760636265606612106462e005655034f")
+
+    def test_no_station_without_a_speed(self):
+        for near in (False, True):
+            self.assertEqual(self.data(near, self.ALL, self.CROWD, [closing(10, 7)]),
+                             "78da63deb06cf90d36562e0656660636065606760636265606612106462e0049d80345")
+            self.assertEqual(self.data(near, self.ALL, [], None),
+                             "78da63deb06cf90d36162e064666062666660636465626560661003c75031f")
+
+    def test_the_runs_of_the_feed_are_the_same_list(self):
+        with mock.patch.object(traffic_runs, "merge_crowd", side_effect=AssertionError("merged")):
+            got = traffic_runs.traffic_file(self.matching(True), self.ALL, [], None, 1795806000, "R")
+        self.assertEqual(got.runs, traffic_runs.build_runs(self.matching(True), self.ALL))
+
+
 T_INC = 1795806010
 
 

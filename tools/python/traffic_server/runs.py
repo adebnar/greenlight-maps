@@ -1,5 +1,5 @@
 """The runs of a traffic file, whatever the publisher writes it to: the speeds of the feed, with the jams of the crowd
-merged in and the closures of the incidents cut out.
+merged in, the stations without a speed estimated from their neighbours and the closures of the incidents cut out.
 
 Both publishers, publisher.Publisher (a directory, a process that keeps running) and cloud.run_once (a bucket, one
 cycle per call), take a sample by accept_sample() and make every file by traffic_file().
@@ -27,6 +27,11 @@ MAX_AHEAD_S = 120
 # "not modified". The app takes traffic older than 15 minutes for none (TrafficInfo::kMaxDataAgeSec),
 # so three steps may be missed before it does.
 REFRESH_S = 300
+
+# A station without a speed is estimated from the nearest stations with one on its corridor, if there is one on
+# each side at most this many metres away. The matching says 3 km for how far a station's speed holds along the
+# road (matcher.Params.max_reach_m); between two stations that agree or differ, less is a guess already.
+FILL_MAX_M = 2000
 
 # The names of the files, the same in a directory and in a store: <map version>/<Region> and one of these.
 MATCH_SUFFIX = ".match.json"
@@ -121,6 +126,65 @@ def build_runs(matching: Dict[str, matcher.Station], speeds: Dict[str, float]) -
     return runs
 
 
+def _fraction(matching: Dict[str, matcher.Station], speeds: Dict[str, float], station_id: str) -> Optional[float]:
+    """The speed of a station as a fraction of its limit; None for a station without a value: no speed in |speeds|,
+    or no limit to tell its speed group by."""
+    station = matching.get(station_id)
+    if station is None or station_id not in speeds or speed_group(speeds[station_id], station.limit_mph) is None:
+        return None
+    return speeds[station_id] / station.limit_mph
+
+
+def _nearest_value(matching: Dict[str, matcher.Station], speeds: Dict[str, float], station_id: str,
+                   side: int) -> Optional[Tuple[float, int]]:
+    """(_fraction(), metres away) of the nearest station with a value on a side of a station, 0 upstream and 1
+    downstream, or None: the corridor breaks or ends first, or FILL_MAX_M do. Stations without a value on the way
+    are passed over, with their distance."""
+    metres = 0
+    seen = {station_id}
+    while True:
+        station = matching.get(station_id)
+        step = station.near[side] if station is not None and station.near is not None else None
+        if step is None:
+            return None
+        station_id, away = step
+        metres += away
+        # A station twice: neighbours that do not make a line, in a file that was not written by the matcher.
+        if metres > FILL_MAX_M or station_id in seen:
+            return None
+        seen.add(station_id)
+        fraction = _fraction(matching, speeds, station_id)
+        if fraction is not None:
+            return fraction, metres
+
+
+def estimates(matching: Dict[str, matcher.Station], speeds: Dict[str, float]) -> Dict[str, int]:
+    """The speed group of every station that has road segments and no value, estimated from its neighbours.
+
+    It takes a station with a value on each side (_nearest_value()): one side says nothing about where a jam ends,
+    and no value is better than a guess. The estimate is the fraction of the limit, interpolated by distance,
+    f = (f_up * d_down + f_down * d_up) / (d_up + d_down), as a speed at the station's own limit. Several stations
+    without a value in a row are each estimated from the same two with one. A matching without Station.near (a
+    match file of before it) gives none.
+    """
+    groups = {}
+    for station_id, station in matching.items():
+        if not station.runs or station.near is None or station.limit_mph <= 0:
+            continue
+        if _fraction(matching, speeds, station_id) is not None:
+            continue
+        up = _nearest_value(matching, speeds, station_id, 0)
+        down = _nearest_value(matching, speeds, station_id, 1)
+        if up is None or down is None:
+            continue
+        (f_up, d_up), (f_down, d_down) = up, down
+        fraction = (f_up * d_down + f_down * d_up) / (d_up + d_down) if d_up + d_down else (f_up + f_down) / 2
+        group = speed_group(fraction * station.limit_mph, station.limit_mph)
+        if group is not None:
+            groups[station_id] = group
+    return groups
+
+
 def _usable_crowd_run(r: tf.Run) -> bool:
     """A jam within its feature: a crowd never closes a road, and "free" (G4 and above) is not published."""
     return r.group < tf.G4 and r.first >= 0 and r.count >= 1 and r.first + r.count <= tf.MAX_SEGMENTS_IN_FEATURE
@@ -140,11 +204,20 @@ def merge_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> List[tf.Run]:
         if r.count < 1 or r.first < 0 or r.first + r.count > tf.MAX_SEGMENTS_IN_FEATURE:
             # As tf.encode() would: a broken matching is not left out without a word.
             raise ValueError(f"Segments out of range: {r}")
-    usable = [r for r in crowd_runs if _usable_crowd_run(r)]
-    ordered_feed = sorted(feed, key=lambda r: (r.fid, r.reverse, r.first))
-    # (fid, reverse) -> (first, end, priority, group, crowd); every feed run outranks every crowd run.
+    return _layered([r for r in crowd_runs if _usable_crowd_run(r)], _in_file_order(feed))
+
+
+def _in_file_order(runs: List[tf.Run]) -> List[tf.Run]:
+    """As tf.encode() orders them, and so as the app reads them: of runs that share a segment the later one counts."""
+    return sorted(runs, key=lambda r: (r.fid, r.reverse, r.first))
+
+
+def _layered(below: List[tf.Run], above: List[tf.Run]) -> List[tf.Run]:
+    """One value per segment and direction: that of the last run of |above| that has the segment, or else of the last
+    of |below|. The result is as merge_crowd() says."""
+    # (fid, reverse) -> (first, end, priority, group, crowd); every run of |above| outranks every run of |below|.
     by_road: Dict[Tuple[int, bool], List[Tuple[int, int, int, int, bool]]] = {}
-    for priority, r in enumerate(usable + ordered_feed):
+    for priority, r in enumerate(below + above):
         by_road.setdefault((r.fid, r.reverse), []).append((r.first, r.first + r.count, priority, r.group, r.crowd))
     merged: List[tf.Run] = []
     for (fid, reverse), intervals in sorted(by_road.items()):
@@ -190,9 +263,15 @@ def runs_with_crowd(feed: List[tf.Run], crowd_runs: List[tf.Run]) -> Tuple[List[
         return feed, f"crowd runs left out: {type(e).__name__}"
 
 
+def filled(runs: List[tf.Run], estimated: List[tf.Run]) -> List[tf.Run]:
+    """|runs| with those of |estimated| on the segments that have no value in |runs|, of the feed or of the crowd.
+    Without |estimated| the runs are as they were."""
+    return _layered(estimated, _in_file_order(runs)) if estimated else runs
+
+
 def with_closures(runs: List[tf.Run], entries: List[inf.Entry]) -> List[tf.Run]:
     """|runs| with a one-segment TEMP_BLOCK run for every entry that closes its segment, which wins over the value
-    of the feed and of the crowd there: the runs that had the segment no longer have it."""
+    of the feed, of the crowd and of an estimate there: the runs that had the segment no longer have it."""
     closed = sorted({(e.segment[0], bool(e.segment[2]), e.segment[1]) for e in entries
                      if e.closes and e.segment is not None})
     if not closed:
@@ -231,23 +310,36 @@ class TrafficFile(NamedTuple):
     crowd_problem: Optional[str]
     # The type of the exception of the closures, or None.
     closure_problem: Optional[str]
+    # How many stations without a speed have an estimate in the file (estimates()).
+    filled_stations: int = 0
 
 
 def traffic_file(matching: Dict[str, matcher.Station], speeds: Dict[str, float], crowd_runs: List[tf.Run],
                  entries: Optional[List[inf.Entry]], timestamp: int, name: str) -> TrafficFile:
     """The traffic file of a region, named |name| in the log: the runs of |speeds| on |matching|, with |crowd_runs|
-    merged in (runs_with_crowd()) and, with the incidents |entries|, the closures (closed_runs()).
+    merged in (runs_with_crowd()), then the stations without a speed estimated on the segments that still have no
+    value (estimates(), filled()) and, with the incidents |entries|, the closures (closed_runs()).
 
-    The closures may add segments: if they take the file beyond tf.MAX_SEGMENTS, which the app would refuse whole,
-    the crowd runs are left out first, and then the closures (closure_problem "TooManySegments"). Raises what
-    build_runs() and tf.encode() raise: a failure of the region (only a feed beyond tf.MAX_SEGMENTS on its own)."""
+    Per segment: the value of the feed, then that of the crowd, then the estimate; a closure wins over all. An
+    estimate is published like any value. Estimates that could take the file beyond tf.MAX_SEGMENTS, which the app
+    would refuse whole, are left out. The closures may add segments: if they take the file beyond it, the crowd runs
+    are left out first, and then the closures (closure_problem "TooManySegments"). Raises what build_runs() and
+    tf.encode() raise: a failure of the region (only a feed beyond tf.MAX_SEGMENTS on its own)."""
     feed = build_runs(matching, speeds)
+    groups = estimates(matching, speeds)
+    estimated = [tf.Run(fid, first, count, reverse, group) for station_id, group in groups.items()
+                 for fid, first, count, reverse in matching[station_id].runs]
     runs, crowd_problem = runs_with_crowd(feed, crowd_runs)
+    merged = runs is not feed
+    if _segments(runs) + _segments(estimated) > tf.MAX_SEGMENTS:
+        log.warning("%s: no estimates: with them more than %d segments", name, tf.MAX_SEGMENTS)
+        groups, estimated = {}, []
+    runs = filled(runs, estimated)
     closure_problem = None
     if entries is not None:
         closed, closure_problem = closed_runs(runs, entries, name)
-        if _segments(closed) > tf.MAX_SEGMENTS and runs is not feed:
-            without_crowd, problem = closed_runs(feed, entries, name)
+        if _segments(closed) > tf.MAX_SEGMENTS and merged:
+            without_crowd, problem = closed_runs(filled(feed, estimated), entries, name)
             if _segments(without_crowd) <= tf.MAX_SEGMENTS:
                 crowd_problem = f"crowd runs left out: with them and the closures more than {tf.MAX_SEGMENTS} segments"
                 closed, closure_problem = without_crowd, problem
@@ -258,7 +350,7 @@ def traffic_file(matching: Dict[str, matcher.Station], speeds: Dict[str, float],
             runs = closed
     if crowd_problem:
         log.warning("%s: %s", name, crowd_problem)
-    return TrafficFile(runs, tf.encode(runs, timestamp), crowd_problem, closure_problem)
+    return TrafficFile(runs, tf.encode(runs, timestamp), crowd_problem, closure_problem, len(groups))
 
 
 def _segments(runs: List[tf.Run]) -> int:
