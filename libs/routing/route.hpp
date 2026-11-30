@@ -22,6 +22,7 @@
 #include "base/assert.hpp"
 #include "base/math.hpp"
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -179,6 +180,7 @@ public:
   double GetDistFromBeginningMeters() const { return m_distFromBeginningMeters; }
   double GetDistFromBeginningMerc() const { return m_distFromBeginningMerc; }
   double GetTimeFromBeginningSec() const { return m_timeFromBeginningS; }
+  void SetTimeFromBeginningSec(double timeFromBeginningS) { m_timeFromBeginningS = timeFromBeginningS; }
 
   bool HasTransitInfo() const { return m_transitInfo.HasTransitInfo(); }
   TransitInfo const & GetTransitInfo() const { return m_transitInfo.Get(); }
@@ -291,6 +293,19 @@ public:
     size_t m_endSegmentIdx = 0;
   };
 
+  /// The traffic of a real segment.
+  using TrafficGetter = std::function<traffic::SpeedGroup(Segment const &)>;
+
+  /// Some last segments of a route under another traffic than the one their times were calculated with.
+  struct TrafficEstimate
+  {
+    // Time to pass the segments, of that the first one.
+    double m_timeSec = 0.0;
+    double m_firstSegmentSec = 0.0;
+    // One of the segments is traffic::SpeedGroup::TempBlock.
+    bool m_closed = false;
+  };
+
   RouteBase() = default;
 
   void SetRoadRoutingPreferences(RoadRoutingPreferences const & preferences) { m_roadRoutingPreferences = preferences; }
@@ -363,6 +378,14 @@ public:
   bool IsTrack() const { return m_trackStartDistanceM.has_value(); }
   void SetTrackStartDistanceMeters(double distance) { m_trackStartDistanceM = distance; }
   traffic::SpeedGroup GetTraffic(size_t segmentIdx) const;
+
+  /// \brief Gives the segments from |fromIdx| on the traffic of |getter|: the colour, and the time scaled by the
+  /// car estimator's factors of the new and the old colour (GetCarTrafficEtaFactor), which is reversible.
+  /// The times before |fromIdx| stay, the later ones follow.
+  /// \returns true if a colour changed.
+  bool UpdateTraffic(size_t fromIdx, TrafficGetter const & getter);
+  /// \returns What UpdateTraffic() would make of the segments from |fromIdx| on, the route left as it is.
+  TrafficEstimate EstimateTraffic(size_t fromIdx, TrafficGetter const & getter) const;
 
   void GetTurnsForTesting(std::vector<turns::TurnItem> & turns) const;
 
@@ -479,6 +502,9 @@ public:
 
   /// \brief estimated time to reach segment.
   double GetCurrentTimeToSegmentSec(size_t segIdx) const;
+
+  /// \returns EstimateTraffic() of the way from the current position to the route end.
+  TrafficEstimate EstimateTrafficAhead(TrafficGetter const & getter) const;
 
   /// \brief estimated time to the nearest turn.
   double GetCurrentTimeToNearestTurnSec() const;

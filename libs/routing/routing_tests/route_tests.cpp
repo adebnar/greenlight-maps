@@ -6,6 +6,8 @@
 
 #include "routing/routing_tests/tools.hpp"
 
+#include "traffic/speed_groups.hpp"
+
 #include "platform/location.hpp"
 
 #include "geometry/mercator.hpp"
@@ -579,5 +581,139 @@ UNIT_TEST(RouteBase_FindMaxDiffMidpoint_AboveThreshold)
   TEST(mid.has_value(), ());
   TEST_ALMOST_EQUAL_ABS(mid->x, 4.0, 1e-6, (*mid));
   TEST_ALMOST_EQUAL_ABS(mid->y, 0.0, 1e-6, (*mid));
+}
+
+// A route of kTestGeometry with |segments|, times {5, 10, 20, 40, 80} and every segment in |group|.
+Route MakeTrafficRoute(vector<Segment> const & segments, traffic::SpeedGroup group)
+{
+  auto route = MakeRoute(kTestGeometry, segments);
+  FillSegmentInfo({5.0, 10.0, 20.0, 40.0, 80.0}, route.GetRouteSegments());
+  for (auto & s : route.GetRouteSegments())
+    s.SetTraffic(group);
+  return route;
+}
+
+vector<double> GetTimes(RouteBase const & route)
+{
+  vector<double> times;
+  for (auto const & s : route.GetRouteSegments())
+    times.push_back(s.GetTimeFromBeginningSec());
+  return times;
+}
+
+RouteBase::TrafficGetter GetterOf(traffic::SpeedGroup group)
+{
+  return [group](Segment const &) { return group; };
+}
+
+UNIT_TEST(RouteBase_UpdateTraffic)
+{
+  using traffic::SpeedGroup;
+  double constexpr kEps = 1e-9;
+  // 12.5 of the group and 1.8 of the car estimator.
+  double constexpr kG0 = 22.5;
+  auto route = MakeTrafficRoute(kTestSegments, SpeedGroup::G5);
+  auto const before = GetTimes(route);
+
+  TEST(!route.UpdateTraffic(0, GetterOf(SpeedGroup::G5)), ("No colour changed."));
+  TEST_EQUAL(GetTimes(route), before, ());
+
+  // The const form says what the update is going to do.
+  auto const estimate = route.EstimateTraffic(2, GetterOf(SpeedGroup::G0));
+  TEST_ALMOST_EQUAL_ABS(estimate.m_timeSec, kG0 * 70.0, kEps, ());
+  TEST_ALMOST_EQUAL_ABS(estimate.m_firstSegmentSec, kG0 * 10.0, kEps, ());
+  TEST(!estimate.m_closed, ());
+  TEST_EQUAL(GetTimes(route), before, ());
+
+  TEST(route.UpdateTraffic(2, GetterOf(SpeedGroup::G0)), ());
+  auto const jammed = GetTimes(route);
+  for (size_t i = 0; i < jammed.size(); ++i)
+  {
+    TEST_EQUAL(route.GetTraffic(i), i < 2 ? SpeedGroup::G5 : SpeedGroup::G0, (i));
+    if (i < 2)
+      TEST_EQUAL(jammed[i], before[i], (i));
+    else
+      TEST_ALMOST_EQUAL_ABS(jammed[i], 10.0 + kG0 * (before[i] - 10.0), kEps, (i));
+    if (i > 0)
+      TEST_LESS(jammed[i - 1], jammed[i], (i));
+  }
+  TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec() - jammed[1], estimate.m_timeSec, kEps, ());
+
+  // Reversible: the same update again changes nothing, the old traffic gives the old times.
+  TEST(!route.UpdateTraffic(2, GetterOf(SpeedGroup::G0)), ());
+  TEST_EQUAL(GetTimes(route), jammed, ());
+  TEST(route.UpdateTraffic(2, GetterOf(SpeedGroup::G5)), ());
+  auto const restored = GetTimes(route);
+  for (size_t i = 0; i < restored.size(); ++i)
+    TEST_ALMOST_EQUAL_ABS(restored[i], before[i], kEps, (i));
+
+  // A closed segment takes the time of a standing one.
+  TEST(route.UpdateTraffic(4, GetterOf(SpeedGroup::TempBlock)), ());
+  TEST_EQUAL(route.GetTraffic(4), SpeedGroup::TempBlock, ());
+  TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec(), 40.0 + kG0 * 40.0, kEps, ());
+  TEST(route.UpdateTraffic(4, GetterOf(SpeedGroup::G0)), ());
+  TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec(), 40.0 + kG0 * 40.0, kEps, ());
+}
+
+UNIT_TEST(RouteBase_EstimateTrafficClosed)
+{
+  using traffic::SpeedGroup;
+  auto const route = MakeTrafficRoute(kTestSegments, SpeedGroup::Unknown);
+  auto const closedAt = [](uint32_t segmentIdx)
+  {
+    return [segmentIdx](Segment const & segment)
+    { return segment.GetSegmentIdx() == segmentIdx ? SpeedGroup::TempBlock : SpeedGroup::Unknown; };
+  };
+  TEST(route.EstimateTraffic(0, closedAt(1)).m_closed, ());
+  TEST(route.EstimateTraffic(1, closedAt(1)).m_closed, ());
+  TEST(!route.EstimateTraffic(2, closedAt(1)).m_closed, ("Only the segments from the index on count."));
+  TEST(route.EstimateTraffic(2, closedAt(4)).m_closed, ());
+  TEST_ALMOST_EQUAL_ABS(route.EstimateTraffic(2, closedAt(4)).m_timeSec, 30.0 + 22.5 * 40.0, 1e-9, ());
+}
+
+// The ends of a leg which are not a part of a road have no traffic.
+UNIT_TEST(RouteBase_UpdateTrafficSkipsFakeSegments)
+{
+  using traffic::SpeedGroup;
+  auto route = MakeTrafficRoute(GetSegments()[1] /* fake head and tail */, SpeedGroup::Unknown);
+  auto const before = GetTimes(route);
+  auto const getter = [](Segment const & segment)
+  {
+    TEST(segment.IsRealSegment(), (segment));
+    return SpeedGroup::G0;
+  };
+  TEST_ALMOST_EQUAL_ABS(route.EstimateTraffic(0, getter).m_timeSec, 5.0 + 22.5 * 35.0 + 40.0, 1e-9, ());
+  TEST(route.UpdateTraffic(0, getter), ());
+  TEST_EQUAL(route.GetTraffic(0), SpeedGroup::Unknown, ());
+  TEST_EQUAL(route.GetTraffic(4), SpeedGroup::Unknown, ());
+  TEST_EQUAL(route.GetTraffic(2), SpeedGroup::G0, ());
+  TEST_EQUAL(GetTimes(route)[0], before[0], ());
+  TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec(), 5.0 + 22.5 * 35.0 + 40.0, 1e-9, ());
+}
+
+UNIT_TEST(Route_EstimateTrafficAhead)
+{
+  using traffic::SpeedGroup;
+  double constexpr kEps = 1e-6;
+  // The promotion makes the polyline to follow.
+  Route route(static_cast<RouteBase const &>(MakeTrafficRoute(kTestSegments, SpeedGroup::G5)));
+  // In the middle of the segment of 20 s to 40 s.
+  TEST(route.MoveIterator(GetGps(1.0, 2.5)), ());
+  TEST_EQUAL(route.GetCurrentIter().m_ind, 3, ());
+  double const leftSec = route.GetCurrentTimeToEndSec();
+  TEST_ALMOST_EQUAL_ABS(leftSec, 50.0, 0.1, ());
+
+  // The same traffic: the time the route shows.
+  auto const same = route.EstimateTrafficAhead(GetterOf(SpeedGroup::G5));
+  TEST_ALMOST_EQUAL_ABS(same.m_timeSec, leftSec, kEps, ());
+  TEST(!same.m_closed, ());
+
+  auto const jammed = route.EstimateTrafficAhead(GetterOf(SpeedGroup::G0));
+  TEST_ALMOST_EQUAL_ABS(jammed.m_timeSec, 22.5 * leftSec, kEps, ());
+  TEST(route.EstimateTrafficAhead(GetterOf(SpeedGroup::TempBlock)).m_closed, ());
+
+  // And the time it shows after the update.
+  TEST(route.UpdateTraffic(route.GetCurrentIter().m_ind, GetterOf(SpeedGroup::G0)), ());
+  TEST_ALMOST_EQUAL_ABS(route.GetCurrentTimeToEndSec(), jammed.m_timeSec, kEps, ());
 }
 }  // namespace route_tests

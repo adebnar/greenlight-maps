@@ -1,4 +1,5 @@
 #include "routing/route.hpp"
+#include "routing/edge_estimator.hpp"
 #include "routing/road_access.hpp"
 
 #include "traffic/speed_groups.hpp"
@@ -22,6 +23,22 @@ namespace
 {
 double constexpr kOnEndToleranceM = 10.0;
 double constexpr kSteetNameLinkMeters = 400.0;
+
+// The traffic of |segment| by |getter| and the time to pass it under that traffic. |startSec| is the time its start
+// is reached at.
+std::pair<traffic::SpeedGroup, double> GetSegmentTraffic(RouteSegment const & segment, double startSec,
+                                                         RouteBase::TrafficGetter const & getter)
+{
+  double const segmentSec = segment.GetTimeFromBeginningSec() - startSec;
+  auto const baked = segment.GetTraffic();
+  // The ends of a leg which are not a part of a road were priced without traffic.
+  if (!segment.GetSegment().IsRealSegment())
+    return {baked, segmentSec};
+  auto const group = getter(segment.GetSegment());
+  if (group == baked)
+    return {baked, segmentSec};
+  return {group, segmentSec * GetCarTrafficEtaFactor(group) / GetCarTrafficEtaFactor(baked)};
+}
 }  //  namespace
 
 std::string DebugPrint(RouteSegment::RoadNameInfo const & rni)
@@ -297,6 +314,39 @@ std::vector<platform::CountryFile> const & RouteBase::GetMwmsPartlyProhibitedFor
 {
   return m_speedCamPartlyProhibitedMwms;
 }
+bool RouteBase::UpdateTraffic(size_t fromIdx, TrafficGetter const & getter)
+{
+  bool changed = false;
+  // The time of the previous segment before and after the update.
+  double bakedSec = fromIdx == 0 ? 0.0 : m_routeSegments[fromIdx - 1].GetTimeFromBeginningSec();
+  double timeSec = bakedSec;
+  for (size_t i = fromIdx; i < m_routeSegments.size(); ++i)
+  {
+    auto & segment = m_routeSegments[i];
+    auto const [group, segmentSec] = GetSegmentTraffic(segment, bakedSec, getter);
+    bakedSec = segment.GetTimeFromBeginningSec();
+    timeSec += segmentSec;
+    changed = changed || group != segment.GetTraffic();
+    segment.SetTraffic(group);
+    segment.SetTimeFromBeginningSec(timeSec);
+  }
+  return changed;
+}
+
+RouteBase::TrafficEstimate RouteBase::EstimateTraffic(size_t fromIdx, TrafficGetter const & getter) const
+{
+  TrafficEstimate estimate;
+  for (size_t i = fromIdx; i < m_routeSegments.size(); ++i)
+  {
+    double const startSec = i == 0 ? 0.0 : m_routeSegments[i - 1].GetTimeFromBeginningSec();
+    auto const [group, segmentSec] = GetSegmentTraffic(m_routeSegments[i], startSec, getter);
+    if (i == fromIdx)
+      estimate.m_firstSegmentSec = segmentSec;
+    estimate.m_timeSec += segmentSec;
+    estimate.m_closed = estimate.m_closed || group == traffic::SpeedGroup::TempBlock;
+  }
+  return estimate;
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // Route implementation (follow-state methods)
@@ -419,6 +469,21 @@ double Route::GetCurrentTimeFromBeginSec() const
   }
 
   return toLastPointSec + passedSegMeters / curSegLenMeters * (toNextPointSec - toLastPointSec);
+}
+
+RouteBase::TrafficEstimate Route::EstimateTrafficAhead(TrafficGetter const & getter) const
+{
+  ASSERT(IsValid(), ());
+  size_t const idx = m_poly.GetCurrentIter().m_ind;
+  auto estimate = EstimateTraffic(idx, getter);
+  if (idx >= m_routeSegments.size())
+    return estimate;
+
+  // The passed part of the current segment, as GetCurrentTimeFromBeginSec() takes it.
+  double const segLenMeters = GetSegLenMeters(idx);
+  if (segLenMeters >= 1.0)
+    estimate.m_timeSec -= m_poly.GetDistFromCurPointToRoutePointMeters() / segLenMeters * estimate.m_firstSegmentSec;
+  return estimate;
 }
 
 double Route::GetCurrentTimeToSegmentSec(size_t segIdx) const
