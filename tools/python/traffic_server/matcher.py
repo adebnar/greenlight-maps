@@ -228,6 +228,12 @@ def _fill(found: _Found, middles: List[float], taken: Set[int], reverse: bool, m
     return filled
 
 
+def _last(item) -> Tuple[int, float]:
+    """(piece, distance along it) of the last segment a corridor was found for in a direction of a feature."""
+    (_, reverse), found = item
+    return found[min(found) if reverse else max(found)]
+
+
 def _bridge(assigned, lengths, starts, ends, fits, params: Params) -> Dict[Tuple[int, bool, int], Tuple[int, float]]:
     """The segments between two stretches of one corridor that lie on different features, as _fill() within one.
 
@@ -238,7 +244,8 @@ def _bridge(assigned, lengths, starts, ends, fits, params: Params) -> Dict[Tuple
     nodes cuts curves, it does not leave a quarter out.
     """
     bridged = {}
-    for (fid, reverse), found in assigned.items():
+    # Where two ways pass a segment, the first in this order has it, whatever the order of the roads.
+    for (fid, reverse), found in sorted(assigned.items(), key=lambda item: (_last(item)[0], item[0])):
         idx = min(found) if reverse else max(found)
         pa, sa = found[idx]
         key = (fid, reverse)

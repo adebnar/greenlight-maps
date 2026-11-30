@@ -418,6 +418,37 @@ class CurveTest(unittest.TestCase):
         roads = [road(50, along(-400, 0, 50)), road(51, self.beside(0, 4500)), road(52, along(4500, 4900, 50))]
         self.assertEqual(len(stations_of(self.match(roads, [c]), 51)), 90)
 
+    def test_hole_is_filled_from_a_two_way_feature_against_its_direction(self):
+        roads = [
+            road(50, along(0, -400, 50), oneway=False),
+            road(51, self.beside()[::-1], oneway=False),
+            road(52, along(1200, 800, 50), oneway=False),
+        ]
+        m = self.match(roads, [self.C])
+        got = stations_of(m, 51, reverse=True)
+        self.assertEqual((len(got), got[:7], got[9:]), (16, ["B"] * 7, ["A"] * 7))
+
+    def test_hole_is_not_filled_against_a_one_way_feature(self):
+        m = self.match(self.three(road(51, self.beside()[::-1])), [self.C])
+        self.assertEqual(owners(m).keys() & {(51, i, r) for i in range(16) for r in (False, True)}, set())
+
+    def test_hole_is_not_filled_up_to_a_segment_of_another_corridor(self):
+        # The corridor of the road ends where the hole begins; behind the hole another one of its number begins.
+        a = corridor("I-35W", "EB", [(-400, 0, "A"), (0, 0)])
+        b = corridor("I-35W", "EB", [(800, 0), (1200, 0, "B")])
+        m = self.match(self.three(), [a, b])
+        self.assertEqual(stations_of(m, 51), [])
+
+    def test_hole_where_two_roads_of_the_corridor_join_does_not_depend_on_the_order_of_the_roads(self):
+        # A second road of the number joins at x = 0, from a part of the corridor that is 100 m longer.
+        c = corridor("I-35W", "EB", [(-400, 0, "A"), (0, 0), (800, 0), (1200, 0, "B")])
+        joining = road(56, [at(-300, -60), at(-200, -60), at(-100, -60), at(0, 0)])
+        roads = self.three() + [joining]
+        want = owners(self.match(roads, [c]))
+        self.assertEqual(len([k for k in want if k[0] == 51]), 16)
+        for other in (roads[::-1], roads[1:] + roads[:1], [roads[3], roads[0], roads[2], roads[1]]):
+            self.assertEqual(owners(self.match(other, [c])), want)
+
     def test_filled_feature_keeps_the_reach_of_the_station(self):
         # The only station is 3 km before the middle of the feature.
         c = corridor("I-35W", "EB", [(-2600, 0, "A"), (0, 0), (800, 0), (1200, 0)])
