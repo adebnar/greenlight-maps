@@ -84,6 +84,22 @@ A station on an entrance or exit node (15 of them) is listed without segments: t
 ramp, and most of these have merge or exit detectors. A station id on two nodes is one station with
 the limit of the first; there is none today.
 
+A station that has segments also gets its neighbours, for the publisher to estimate it when it has
+no speed (see [A station without a speed](#a-station-without-a-speed)). In the match file:
+
+```json
+"S42":{"limit_mph":60.0,"runs":[[1234,0,7,false]],"near":[["S41",585],null]}
+```
+
+`near` is the nearest station with segments upstream and the nearest downstream, each with the
+metres to it along the line through the corridor's nodes, or `null`. MnDOT lists the nodes of a
+corridor in the order of travel, so the station before is the one upstream. Stations without
+segments are passed over and the distance goes on through them: those outside the map, and those on
+an entrance or exit node, which is not on the line. Nodes more than 5 km apart break the chain as
+they break the corridor: `null` on both sides of the break. A station without segments has no
+`near`, and neither has a match file written before there was one; such a file is read as before,
+and nothing is estimated from it until `rematch` has replaced it (it does, the file differs). In Minneapolis `near` makes the match file 221 KB instead of 159 KB.
+
 `matcher.report()` gives the totals and, by corridor, the number of stations without segments. Keep
 it from one map version to the next: a corridor that appears in it or grows has lost its roads.
 Besides the above, stations stay without segments where they are outside the map, where several
@@ -95,7 +111,9 @@ road (S1270 and S1271 of U.S.12 are 400 m from it).
 - The speed of a station is the median of the samples of the last 90 seconds.
 - The speed group is the speed as a share of the speed limit at the station, with the thresholds of
   `libs/traffic/speed_groups.cpp`.
-- A station without a speed (no vehicles, or a failed detector) publishes nothing for its segments.
+- A station without a speed (no vehicles, or a failed detector) publishes nothing for its segments,
+  unless the stations around it give an estimate: see
+  [A station without a speed](#a-station-without-a-speed).
 - If the feed stops, the last sample is published for five minutes and then the files say "no traffic".
   The feed has stopped when no sample with a newer time stamp has arrived for that long, by the
   monotonic clock of the machine: neither the feed's clock nor the machine's has to be right. A
@@ -120,9 +138,40 @@ road (S1270 and S1271 of U.S.12 are 400 m from it).
   an app that is asking for a region stops using the files of a dead publisher 10 to 15 minutes later.
 
 For Minneapolis (map version 261110) the matching covers 1,745 stations and 22,678 road segments,
-and the published file is about 4.7 KB.
+and the published file is about 4.7 KB, or 3.5 KB with the estimates below (they join stretches).
 The other three map files of Minnesota have few detectors: 128 stations in Saint Cloud (I-94), 31 in
 North (Duluth) and 27 in Rochester, with files of 100 to 350 bytes.
+
+### A station without a speed
+
+About 280 of the 1,745 stations of Minneapolis had no speed in each of three samples of a Monday
+morning, 277 of them in all three: a `sample` without attributes in the feed. Most are a single
+station between two that work,
+0.2 to 1 km of road without a colour. The stretch of such a station is estimated
+(`runs.estimates`):
+
+- The station gets an estimate if, along its corridor, the nearest station with a speed upstream
+  and the nearest downstream are each at most 2,000 m away (`runs.FILL_MAX_M`), with no break of the
+  corridor in between: the `near` of the match file, followed from station to station. Both sides
+  are needed. One side says nothing about where a jam ends, and no value is better than a guess.
+- The estimate is the share of the speed limit, interpolated by distance:
+  `f = (f_up × d_down + f_down × d_up) / (d_up + d_down)` with `f_x = speed_x / limit_x`. The
+  station's segments get the speed group of `f` times its own limit. Halfway between 30 and 60 mph,
+  all three with a limit of 60, that is the group of 45 mph.
+- Several stations without a speed in a row are each estimated from the same two stations with one,
+  if both are within the 2,000 m of each.
+- Per segment the measured value of the feed goes first, then a value of the crowd, then the
+  estimate. A closure wins over all three.
+- An estimate is published like any value: the file does not mark it, and the app cannot tell.
+- Estimates that could take a file beyond the segments the app accepts are left out, with a warning.
+- The log line of a cycle of the service has `filled_stations`, the stations estimated in all
+  regions (stations, not segments), and its message says "163 estimated" after the stations with a
+  speed. `publish` logs "163 stations without a speed estimated".
+
+On the samples of 2026-11-30 08:36 to 08:44 CST, 162 to 167 stations of Minneapolis were estimated,
+83 to 88 km of motorway, nearly all of them free flowing. What stays without a colour: a station
+with a station that works on one side only or on none, or farther than 2,000 m, and the holes of the
+matching itself.
 
 ## Running it as a service
 
@@ -554,7 +603,9 @@ one per region and minute, about $0.88 a month.
 ## Not there yet
 
 - Incidents of other kinds than the four, planned roadwork, message signs and cameras.
-- Stretches whose detectors report no speed stay without traffic; neighbours are not used to fill them.
+- A stretch whose detectors report no speed stays without traffic unless stations with a speed are
+  within 2,000 m on both sides; nothing is estimated from one side, and the holes of the matching
+  between two matched stretches of a road are not filled.
 - The matching has been checked by eye on the map, not against a reference.
 - MnDOT publishes the data without a licence text; its general disclaimer applies. Ask MnDOT before
   running a public service on it.
