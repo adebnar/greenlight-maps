@@ -457,3 +457,15 @@ g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --comman
 Caddy obtained the certificate in 5 s. From outside: a well-formed report 204, garbage 400, `GET /` 404,
 `http://` 308; the `sslip.io` name fails the TLS handshake. To go back: remove the key
 (`remove-metadata --keys traffic-host`) and run the script again.
+
+## Publisher v9: stations without a speed are estimated (2026-11-30)
+
+Tree of 3ac0879602, `git status --short tools/python` clean, the suite 528 tests OK. The same two
+commands as for v8 with `publisher:v9`: revision `traffic-publisher-00010-2sq`, serving since 15:14Z.
+With the match files as they were it estimated nothing (`filled_stations` 0, five cycles). Then the
+daily re-matching script was run by hand (15:16Z: all four regions "uploaded", now with `near`); the
+publisher read them at its next reading of the regions and the cycles of 15:26Z and 15:27Z say
+"170 estimated". The Minneapolis file then had 20,110 segments (about 18,600 before).
+
+To roll back: `g run services update-traffic traffic-publisher --region us-central1
+--to-revisions traffic-publisher-00009-q7l=100`; the match files stay.
