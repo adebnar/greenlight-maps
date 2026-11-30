@@ -2004,9 +2004,6 @@ RouterResultCode IndexRouter::RedressRoute(std::vector<Segment> const & segments
         if (!AreSpeedCamerasProhibited(segment.GetMwmId()))
           routeSegment.SetSpeedCameraInfo(worldGraph.GetSpeedCamInfo(segment));
 
-        if (m_trafficStash)
-          routeSegment.SetTraffic(m_trafficStash->GetSpeedGroup(segment));
-
         routeSegment.SetSpeedLimit(worldGraph.GetSpeedLimit(segment));
       }
     }
@@ -2016,6 +2013,11 @@ RouterResultCode IndexRouter::RedressRoute(std::vector<Segment> const & segments
     /// speed_camera_notifications_tests.cpp
     if (!segment.IsRealSegment())
       starter.ConvertToReal(segment);
+
+    // After the conversion: the time of the part of a road at either end of a leg is priced with the traffic of
+    // the whole segment (IndexGraphStarter::CalcSegmentWeight), and a later traffic update rescales it from this.
+    if (m_vehicleType == VehicleType::Car && m_trafficStash && segment.IsRealSegment())
+      routeSegment.SetTraffic(m_trafficStash->GetSpeedGroup(segment));
   }
 
   std::vector<platform::CountryFile> speedCamProhibited;
