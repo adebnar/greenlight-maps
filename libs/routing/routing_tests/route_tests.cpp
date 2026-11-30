@@ -618,13 +618,6 @@ UNIT_TEST(RouteBase_UpdateTraffic)
   TEST(!route.UpdateTraffic(0, GetterOf(SpeedGroup::G5)), ("No colour changed."));
   TEST_EQUAL(GetTimes(route), before, ());
 
-  // The const form says what the update is going to do.
-  auto const estimate = route.EstimateTraffic(2, GetterOf(SpeedGroup::G0));
-  TEST_ALMOST_EQUAL_ABS(estimate.m_timeSec, kG0 * 70.0, kEps, ());
-  TEST_ALMOST_EQUAL_ABS(estimate.m_firstSegmentSec, kG0 * 10.0, kEps, ());
-  TEST(!estimate.m_closed, ());
-  TEST_EQUAL(GetTimes(route), before, ());
-
   TEST(route.UpdateTraffic(2, GetterOf(SpeedGroup::G0)), ());
   auto const jammed = GetTimes(route);
   for (size_t i = 0; i < jammed.size(); ++i)
@@ -637,7 +630,7 @@ UNIT_TEST(RouteBase_UpdateTraffic)
     if (i > 0)
       TEST_LESS(jammed[i - 1], jammed[i], (i));
   }
-  TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec() - jammed[1], estimate.m_timeSec, kEps, ());
+  TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec(), 10.0 + kG0 * 70.0, kEps, ());
 
   // Reversible: the same update again changes nothing, the old traffic gives the old times.
   TEST(!route.UpdateTraffic(2, GetterOf(SpeedGroup::G0)), ());
@@ -655,7 +648,7 @@ UNIT_TEST(RouteBase_UpdateTraffic)
   TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec(), 40.0 + kG0 * 40.0, kEps, ());
 }
 
-UNIT_TEST(RouteBase_EstimateTrafficClosed)
+UNIT_TEST(RouteBase_IsClosedByTraffic)
 {
   using traffic::SpeedGroup;
   auto const route = MakeTrafficRoute(kTestSegments, SpeedGroup::Unknown);
@@ -664,11 +657,17 @@ UNIT_TEST(RouteBase_EstimateTrafficClosed)
     return [segmentIdx](Segment const & segment)
     { return segment.GetSegmentIdx() == segmentIdx ? SpeedGroup::TempBlock : SpeedGroup::Unknown; };
   };
-  TEST(route.EstimateTraffic(0, closedAt(1)).m_closed, ());
-  TEST(route.EstimateTraffic(1, closedAt(1)).m_closed, ());
-  TEST(!route.EstimateTraffic(2, closedAt(1)).m_closed, ("Only the segments from the index on count."));
-  TEST(route.EstimateTraffic(2, closedAt(4)).m_closed, ());
-  TEST_ALMOST_EQUAL_ABS(route.EstimateTraffic(2, closedAt(4)).m_timeSec, 30.0 + 22.5 * 40.0, 1e-9, ());
+  TEST(route.IsClosedByTraffic(0, closedAt(1)), ());
+  TEST(route.IsClosedByTraffic(1, closedAt(1)), ());
+  TEST(!route.IsClosedByTraffic(2, closedAt(1)), ("Only the segments from the index on count."));
+  TEST(route.IsClosedByTraffic(2, closedAt(4)), ());
+  TEST(!route.IsClosedByTraffic(5, closedAt(4)), ());
+  TEST(!route.IsClosedByTraffic(0, GetterOf(SpeedGroup::G0)), ());
+  // The baked colour does not count, and a segment which is not a part of a road is not looked up.
+  TEST(!MakeTrafficRoute(kTestSegments, SpeedGroup::TempBlock).IsClosedByTraffic(0, GetterOf(SpeedGroup::G5)), ());
+  TEST(!MakeTrafficRoute(GetSegments()[2] /* all fake */, SpeedGroup::Unknown)
+            .IsClosedByTraffic(0, GetterOf(SpeedGroup::TempBlock)),
+       ());
 }
 
 // The ends of a leg which are not a part of a road have no traffic.
@@ -682,7 +681,6 @@ UNIT_TEST(RouteBase_UpdateTrafficSkipsFakeSegments)
     TEST(segment.IsRealSegment(), (segment));
     return SpeedGroup::G0;
   };
-  TEST_ALMOST_EQUAL_ABS(route.EstimateTraffic(0, getter).m_timeSec, 5.0 + 22.5 * 35.0 + 40.0, 1e-9, ());
   TEST(route.UpdateTraffic(0, getter), ());
   TEST_EQUAL(route.GetTraffic(0), SpeedGroup::Unknown, ());
   TEST_EQUAL(route.GetTraffic(4), SpeedGroup::Unknown, ());
@@ -691,10 +689,10 @@ UNIT_TEST(RouteBase_UpdateTrafficSkipsFakeSegments)
   TEST_ALMOST_EQUAL_ABS(route.GetTotalTimeSec(), 5.0 + 22.5 * 35.0 + 40.0, 1e-9, ());
 }
 
-UNIT_TEST(Route_EstimateTrafficAhead)
+// The time left follows the traffic from the current segment on, the passed part of it included.
+UNIT_TEST(Route_UpdateTrafficAhead)
 {
   using traffic::SpeedGroup;
-  double constexpr kEps = 1e-6;
   // The promotion makes the polyline to follow.
   Route route(static_cast<RouteBase const &>(MakeTrafficRoute(kTestSegments, SpeedGroup::G5)));
   // In the middle of the segment of 20 s to 40 s.
@@ -703,17 +701,7 @@ UNIT_TEST(Route_EstimateTrafficAhead)
   double const leftSec = route.GetCurrentTimeToEndSec();
   TEST_ALMOST_EQUAL_ABS(leftSec, 50.0, 0.1, ());
 
-  // The same traffic: the time the route shows.
-  auto const same = route.EstimateTrafficAhead(GetterOf(SpeedGroup::G5));
-  TEST_ALMOST_EQUAL_ABS(same.m_timeSec, leftSec, kEps, ());
-  TEST(!same.m_closed, ());
-
-  auto const jammed = route.EstimateTrafficAhead(GetterOf(SpeedGroup::G0));
-  TEST_ALMOST_EQUAL_ABS(jammed.m_timeSec, 22.5 * leftSec, kEps, ());
-  TEST(route.EstimateTrafficAhead(GetterOf(SpeedGroup::TempBlock)).m_closed, ());
-
-  // And the time it shows after the update.
   TEST(route.UpdateTraffic(route.GetCurrentIter().m_ind, GetterOf(SpeedGroup::G0)), ());
-  TEST_ALMOST_EQUAL_ABS(route.GetCurrentTimeToEndSec(), jammed.m_timeSec, kEps, ());
+  TEST_ALMOST_EQUAL_ABS(route.GetCurrentTimeToEndSec(), 22.5 * leftSec, 1e-6, ());
 }
 }  // namespace route_tests

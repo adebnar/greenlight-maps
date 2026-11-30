@@ -34,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace routing_session_test
@@ -1179,17 +1180,21 @@ struct TestRouteSpec
 {
   vector<double> m_times;
   vector<Segment> m_segments = kTestSegments;
+  RouterResultCode m_code = RouterResultCode::NoError;
 };
 
 // Router returning the test geometry with the times and the segments of |routes|: one of them a calculation, the
-// last one from then on.
+// last one from then on. |blockedRequest| holds its second calculation.
 class ScriptedRouter : public DummyRouter
 {
 public:
-  ScriptedRouter(size_t & buildCounter, vector<TestRouteSpec> routes)
+  ScriptedRouter(size_t & buildCounter, vector<TestRouteSpec> routes,
+                 shared_ptr<BlockedTrafficRequest> blockedRequest = {}, shared_ptr<atomic<size_t>> returned = {})
     : DummyRouter(buildCounter)
     , m_routes(std::move(routes))
     , m_calls(buildCounter)
+    , m_blockedRequest(std::move(blockedRequest))
+    , m_returned(std::move(returned))
   {}
 
   RouterResultCode CalculateRoute(Checkpoints const & /* checkpoints */, m2::PointD const & /* startDirection */,
@@ -1197,16 +1202,29 @@ public:
                                   RoutesResult & result) override
   {
     auto const & spec = m_routes[min(m_calls++, m_routes.size() - 1)];
+    if (m_blockedRequest && m_calls == 2)
+    {
+      m_blockedRequest->m_started.set_value();
+      CHECK(m_blockedRequest->m_resumeFuture.wait_for(kRouteBuildingMaxDuration) == future_status::ready, ());
+    }
     Route route;
     route.SetGeometry(kTestRoute.begin(), kTestRoute.end());
     FillSubroutesInfo(route, kTestTurnsReachOnly, spec.m_times, spec.m_segments);
     result.MakeFrom(GetName(), std::move(route));
-    return RouterResultCode::NoError;
+    if (m_returned)
+      ++*m_returned;
+    return spec.m_code;
   }
+
+  bool IsTrafficSensitive() const override { return m_isTrafficSensitive; }
+
+  bool m_isTrafficSensitive = true;
 
 private:
   vector<TestRouteSpec> m_routes;
   size_t & m_calls;
+  shared_ptr<BlockedTrafficRequest> m_blockedRequest;
+  shared_ptr<atomic<size_t>> m_returned;
 };
 
 // A route of 3 x 600 s is followed to the middle of its second segment: 900 s are left. Then the traffic changes.
@@ -1216,11 +1234,13 @@ public:
   static inline vector<double> const kTimes = {600.0, 1200.0, 1800.0};
   static inline vector<Segment> const kOtherSegments = {{0, 1, 0, true}, {0, 1, 1, true}, {0, 1, 2, true}};
   static inline string const kRecalculating = "Recalculating route.";
+  // The last 600 s of the route in G4.
+  static constexpr double kLastSecInG4 = 600.0 * 1.8 / 0.83;
 
   struct Outcome
   {
-    bool m_rebuilt = false;
-    bool m_trafficChanged = false;
+    size_t m_rebuilds = 0;
+    size_t m_trafficChanges = 0;
     bool m_sameRoute = false;
     vector<SessionState> m_states;
     vector<string> m_notifications;
@@ -1232,64 +1252,101 @@ public:
     double m_totalSecDrawn = 0.0;
   };
 
-  // |newRoute| is what the router calculates for the traffic update, |getter| the traffic after it.
-  Outcome UpdateTraffic(TestRouteSpec const & newRoute, RouteBase::TrafficGetter getter)
+  ~TrafficDampingTest()
   {
+    if (m_blockedRequest && !m_resumed)
+      Resume();
+  }
+
+  // Follows the first route of the router, which calculates |newRoute| from then on; |getter| is the traffic.
+  // With |blockSecond| the calculation for the first traffic update waits for Resume().
+  void Follow(TestRouteSpec const & newRoute, RouteBase::TrafficGetter getter, bool blockSecond = false,
+              bool isTrafficSensitive = true)
+  {
+    m_getter = std::move(getter);
+    if (blockSecond)
+      m_blockedRequest = make_shared<BlockedTrafficRequest>();
     RunOnGuiAndWait([&]
     {
       InitRoutingSession();
-      m_session->SetRouter(make_unique<ScriptedRouter>(m_buildCount, vector<TestRouteSpec>{{kTimes}, newRoute}),
-                           nullptr);
+      auto router = make_unique<ScriptedRouter>(m_buildCount, vector<TestRouteSpec>{{kTimes}, newRoute},
+                                                m_blockedRequest, m_returned);
+      router->m_isTrafficSensitive = isTrafficSensitive;
+      m_session->SetRouter(std::move(router), nullptr);
       m_session->SetLocaleWithJsonForTesting(R"({"route_recalculating":"Recalculating route."})", "en");
-      m_session->SetTrafficGetterForTesting(getter);
+      m_session->SetTrafficGetterForTesting([this](Segment const & segment) { return m_getter(segment); });
     });
     WaitForRoute(*m_session, [this]
     { m_session->BuildRoute(Checkpoints(kTestRoute.front(), kTestRoute.back()), RouterDelegate::kNoTimeout); });
 
-    Outcome outcome;
-    Route const * followed = nullptr;
-    auto handled = make_shared<promise<void>>();
-    auto future = handled->get_future();
     RunOnGuiAndWait([&]
     {
       TEST(m_session->EnableFollowMode(), ());
-      location::GpsInfo info;
-      info.m_horizontalAccuracy = 0.01;
-      info.m_verticalAccuracy = 0.01;
-      info.m_longitude = 0.0;
-      for (double const lat : {1.0, 2.0})
-      {
-        info.m_latitude = lat;
-        TEST_EQUAL(m_session->OnLocationPositionChanged(info), SessionState::OnRoute, ());
-      }
-      followed = m_session->GetRoute();
-      TEST_ALMOST_EQUAL_ABS(followed->GetCurrentTimeToEndSec(), 900.0, 1.0, ());
+      MoveTo({1.0, 2.0}, SessionState::OnRoute);
+      m_followed = m_session->GetRoute();
+      TEST_ALMOST_EQUAL_ABS(m_followed->GetCurrentTimeToEndSec(), 900.0, 1.0, ());
       vector<string> notifications;
       m_session->GenerateNotifications(notifications, false /* announceStreets */);
       TEST(notifications.empty(), (notifications));
 
-      m_session->SetChangeSessionStateCallback([&outcome](SessionState, SessionState state)
-      { outcome.m_states.push_back(state); });
-      m_session->SetRoutingCallbacks(nullptr, [&outcome, handled](RoutesResult const &, RouterResultCode code)
+      m_session->SetChangeSessionStateCallback([this](SessionState, SessionState state)
+      { m_outcome.m_states.push_back(state); });
+      m_session->SetRoutingCallbacks(nullptr, [this](RoutesResult const &, RouterResultCode code)
       {
         TEST_EQUAL(code, RouterResultCode::NoError, ());
-        outcome.m_rebuilt = true;
-        handled->set_value();
+        ++m_outcome.m_rebuilds;
       }, nullptr, nullptr);
-      m_session->SetRouteTrafficChangedCallback([&outcome, handled]
-      {
-        outcome.m_trafficChanged = true;
-        handled->set_value();
-      });
-      m_session->OnTrafficInfoClear();
+      m_session->SetRouteTrafficChangedCallback([this] { ++m_outcome.m_trafficChanges; });
     });
-    TEST(future.wait_for(kRouteBuildingMaxDuration) == future_status::ready, ("The traffic update was not handled."));
+  }
 
+  // On the GUI thread.
+  void MoveTo(initializer_list<double> lats, SessionState expected)
+  {
+    location::GpsInfo info;
+    info.m_horizontalAccuracy = 0.01;
+    info.m_verticalAccuracy = 0.01;
+    info.m_longitude = 0.0;
+    SessionState state = SessionState::NoValidRoute;
+    for (double const lat : lats)
+    {
+      info.m_latitude = lat;
+      state = m_session->OnLocationPositionChanged(info);
+    }
+    TEST_EQUAL(state, expected, ());
+  }
+
+  void SendTrafficUpdate()
+  {
+    RunOnGuiAndWait([this] { m_session->OnTrafficInfoClear(); });
+  }
+
+  void Resume()
+  {
+    m_blockedRequest->m_resume.set_value();
+    m_resumed = true;
+  }
+
+  // Waits until the router has returned |count| routes and the session has had the last one. The router thread
+  // hands a result to the GUI thread right after the calculation, with nothing to wait on: hence the pause.
+  void WaitForCalculations(size_t count)
+  {
+    auto const deadline = steady_clock::now() + kRouteBuildingMaxDuration;
+    while (m_returned->load() < count && steady_clock::now() < deadline)
+      this_thread::sleep_for(chrono::milliseconds(5));
+    TEST_EQUAL(m_returned->load(), count, ());
+    this_thread::sleep_for(chrono::milliseconds(200));
+    RunOnGuiAndWait([] {});
+  }
+
+  Outcome GetOutcome()
+  {
+    Outcome outcome;
     RunOnGuiAndWait([&]
     {
-      m_session->SetChangeSessionStateCallback(nullptr);
+      outcome = m_outcome;
       auto const * route = m_session->GetRoute();
-      outcome.m_sameRoute = route == followed;
+      outcome.m_sameRoute = route == m_followed;
       m_session->GenerateNotifications(outcome.m_notifications, false /* announceStreets */);
       outcome.m_timeToEndSec = route->GetCurrentTimeToEndSec();
       outcome.m_completionPercent = m_session->GetCompletionPercent();
@@ -1303,21 +1360,28 @@ public:
     return outcome;
   }
 
-  void TestKept(Outcome const & outcome)
+  // |newRoute| is what the router calculates for the traffic update, |getter| the traffic after it.
+  Outcome UpdateTraffic(TestRouteSpec const & newRoute, RouteBase::TrafficGetter getter)
   {
-    TEST(outcome.m_trafficChanged, ());
-    TEST(!outcome.m_rebuilt, ("The rebuild callback must not be called."));
+    Follow(newRoute, std::move(getter));
+    SendTrafficUpdate();
+    WaitForCalculations(2);
+    return GetOutcome();
+  }
+
+  void TestKept(Outcome const & outcome, size_t trafficChanges = 1)
+  {
+    TEST_EQUAL(outcome.m_trafficChanges, trafficChanges, ());
+    TEST_EQUAL(outcome.m_rebuilds, 0, ("The rebuild callback must not be called."));
     TEST(outcome.m_sameRoute, ());
     TEST(outcome.m_states.empty(), (outcome.m_states));
     TEST(outcome.m_notifications.empty(), (outcome.m_notifications));
     TEST_ALMOST_EQUAL_ABS(outcome.m_completionPercent, 33.3, 0.5, ());
-    TEST_EQUAL(m_buildCount, 2, ("A route is calculated for the update."));
   }
 
   void TestReplaced(Outcome const & outcome)
   {
-    TEST(outcome.m_rebuilt, ());
-    TEST(!outcome.m_trafficChanged, ());
+    TEST_EQUAL(outcome.m_rebuilds, 1, ());
     TEST(!outcome.m_sameRoute, ());
     TEST_EQUAL(outcome.m_states, vector<SessionState>({SessionState::RouteRebuilding, SessionState::RouteNotStarted}),
                ());
@@ -1337,6 +1401,13 @@ public:
   }
 
   size_t m_buildCount = 0;
+  shared_ptr<atomic<size_t>> m_returned = make_shared<atomic<size_t>>(0);
+  shared_ptr<BlockedTrafficRequest> m_blockedRequest;
+  bool m_resumed = false;
+  // Used on the GUI thread.
+  RouteBase::TrafficGetter m_getter;
+  Route const * m_followed = nullptr;
+  Outcome m_outcome;
 };
 
 UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateKeepsRoute)
@@ -1344,6 +1415,7 @@ UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateKeepsRoute)
   // The new route is 60 s faster than what is left. G5 has the time of no traffic, but another colour.
   auto const outcome = UpdateTraffic({{280.0, 560.0, 840.0}}, LastSegmentIn(traffic::SpeedGroup::G5));
   TestKept(outcome);
+  TEST_EQUAL(m_buildCount, 2, ("A route is calculated for the update."));
   TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::G5, ());
   TEST_EQUAL(outcome.m_lastTrafficDrawn, traffic::SpeedGroup::G5, ());
   TEST_ALMOST_EQUAL_ABS(outcome.m_timeToEndSec, 900.0, 1.0, ());
@@ -1353,7 +1425,7 @@ UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateKeepsRoute)
 UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateKeepsRouteWithNewTimes)
 {
   // The last 600 s take 2.17 times longer in G4: 1601 s are left, and the new route takes 1500 s.
-  double const lastSec = 600.0 * 1.8 / 0.83;
+  double const lastSec = kLastSecInG4;
   auto const outcome = UpdateTraffic({{500.0, 1000.0, 1500.0}, kOtherSegments}, LastSegmentIn(traffic::SpeedGroup::G4));
   TestKept(outcome);
   TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::G4, ());
@@ -1379,7 +1451,9 @@ UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateReplacesRouteByFasterOne)
   // 600 s faster than what is left.
   auto const outcome = UpdateTraffic({{100.0, 200.0, 300.0}}, LastSegmentIn(traffic::SpeedGroup::G5));
   TestReplaced(outcome);
-  TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::Unknown, ("The new route has its own traffic."));
+  // The followed route took the new colour at the update; the new route has its own traffic.
+  TEST_EQUAL(outcome.m_trafficChanges, 1, ());
+  TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::Unknown, ());
 }
 
 UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateReplacesClosedRoute)
@@ -1389,6 +1463,105 @@ UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateReplacesClosedRoute)
       UpdateTraffic({{6000.0, 12000.0, 20000.0}, kOtherSegments}, LastSegmentIn(traffic::SpeedGroup::TempBlock));
   TestReplaced(outcome);
   TEST_ALMOST_EQUAL_ABS(outcome.m_totalSecDrawn, 20000.0, 1e-6, ());
+}
+
+// The calculation may fail or be superseded: the colours and the times do not wait for it.
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateShowsAtOnce)
+{
+  Follow({{500.0, 1000.0, 1500.0}, kOtherSegments}, LastSegmentIn(traffic::SpeedGroup::G4), true /* blockSecond */);
+  SendTrafficUpdate();
+  TEST(m_blockedRequest->m_started.get_future().wait_for(kRouteBuildingMaxDuration) == future_status::ready, ());
+  auto const checkUpdated = [this](Outcome const & outcome)
+  {
+    TestKept(outcome);
+    TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::G4, ());
+    TEST_EQUAL(outcome.m_lastTrafficDrawn, traffic::SpeedGroup::G4, ());
+    TEST_ALMOST_EQUAL_ABS(outcome.m_timeToEndSec, 300.0 + kLastSecInG4, 1.0, ());
+    TEST_ALMOST_EQUAL_ABS(outcome.m_totalSecDrawn, 1200.0 + kLastSecInG4, 1e-6, ());
+  };
+  checkUpdated(GetOutcome());
+
+  // The update of another region supersedes the calculation.
+  SendTrafficUpdate();
+  Resume();
+  WaitForCalculations(3);
+  checkUpdated(GetOutcome());
+}
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateWithFailedCalculationKeepsRoute)
+{
+  auto const outcome = UpdateTraffic({{100.0, 200.0, 300.0}, kTestSegments, RouterResultCode::RouteNotFound},
+                                     LastSegmentIn(traffic::SpeedGroup::G4));
+  TestKept(outcome);
+  TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::G4, ());
+  TEST_EQUAL(outcome.m_lastTrafficDrawn, traffic::SpeedGroup::G4, ());
+  TEST_ALMOST_EQUAL_ABS(outcome.m_timeToEndSec, 300.0 + kLastSecInG4, 1.0, ());
+}
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateWithoutColourChangeIsSilent)
+{
+  // 60 s faster and no traffic anywhere.
+  auto const outcome = UpdateTraffic({{280.0, 560.0, 840.0}}, LastSegmentIn(traffic::SpeedGroup::Unknown));
+  TestKept(outcome, 0 /* trafficChanges */);
+  TEST_EQUAL(m_buildCount, 2, ("A route is calculated for the update."));
+  TEST_ALMOST_EQUAL_ABS(outcome.m_timeToEndSec, 900.0, 1.0, ());
+}
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateRepeatedDoesNotDrift)
+{
+  auto const first = UpdateTraffic({{500.0, 1000.0, 1500.0}, kOtherSegments}, LastSegmentIn(traffic::SpeedGroup::G4));
+  TestKept(first);
+
+  SendTrafficUpdate();
+  WaitForCalculations(3);
+  auto const second = GetOutcome();
+  TestKept(second);
+  TEST_EQUAL(second.m_timeToEndSec, first.m_timeToEndSec, ());
+  TEST_EQUAL(second.m_totalSecDrawn, first.m_totalSecDrawn, ());
+
+  // The jam is gone: the first times are back, and the slower new route does not win.
+  RunOnGuiAndWait([this] { m_getter = LastSegmentIn(traffic::SpeedGroup::Unknown); });
+  SendTrafficUpdate();
+  WaitForCalculations(4);
+  auto const third = GetOutcome();
+  TestKept(third, 2 /* trafficChanges */);
+  TEST_EQUAL(third.m_lastTraffic, traffic::SpeedGroup::Unknown, ());
+  TEST_ALMOST_EQUAL_ABS(third.m_timeToEndSec, 900.0, 1.0, ());
+  TEST_ALMOST_EQUAL_ABS(third.m_totalSecDrawn, 1800.0, 1e-6, ());
+}
+
+// The destination is reached while the route for a traffic update is calculated.
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateAfterFinishInstallsNothing)
+{
+  Follow({{100.0, 200.0, 300.0}}, LastSegmentIn(traffic::SpeedGroup::Unknown), true /* blockSecond */);
+  SendTrafficUpdate();
+  TEST(m_blockedRequest->m_started.get_future().wait_for(kRouteBuildingMaxDuration) == future_status::ready, ());
+  RunOnGuiAndWait([this] { MoveTo({3.0, mercator::YToLat(4.0)}, SessionState::RouteFinished); });
+  Resume();
+  WaitForCalculations(2);
+
+  RunOnGuiAndWait([this]
+  {
+    TEST(m_session->IsFinished(), ());
+    TEST(m_session->GetRoute() == m_followed, ());
+    TEST_EQUAL(m_outcome.m_rebuilds, 0, ());
+    TEST_EQUAL(m_outcome.m_states, vector<SessionState>({SessionState::RouteFinished}), ());
+  });
+}
+
+// Traffic is for cars: the route of another router is left alone.
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateLeavesTrafficInsensitiveRouteAlone)
+{
+  Follow({{100.0, 200.0, 300.0}}, LastSegmentIn(traffic::SpeedGroup::G0), false /* blockSecond */,
+         false /* isTrafficSensitive */);
+  SendTrafficUpdate();
+  WaitForCalculations(1);
+  auto const outcome = GetOutcome();
+  TestKept(outcome, 0 /* trafficChanges */);
+  TEST_EQUAL(m_buildCount, 1, ());
+  TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::Unknown, ());
+  TEST_ALMOST_EQUAL_ABS(outcome.m_timeToEndSec, 900.0, 1.0, ());
+  TEST_ALMOST_EQUAL_ABS(outcome.m_totalSecDrawn, 1800.0, 1e-6, ());
 }
 
 // The map ids are what the session looks a route segment up in its own traffic with: they turn the damping on.

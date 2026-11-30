@@ -36,11 +36,9 @@ class RouteMatchingInfo;
 
 namespace routing
 {
-/// \returns true if a traffic update is to replace the followed route by the one just calculated, which stops the
-/// route from flapping. A route with a closed segment gives way to an open one; otherwise the new route has to save
-/// 3 minutes or 10 % of the time left, whichever is larger.
-/// \param oldRemainingSec is the time left on the followed route under the new traffic.
-/// \param newTotalSec is the time of the route just calculated.
+/// \returns true if the route calculated for a traffic update is to replace the followed one: a closed route gives
+/// way to an open one, otherwise the new route has to save 3 minutes or 10 % of the time left, whichever is larger.
+/// Both times are under the new traffic.
 bool ShouldReplaceRouteOnTraffic(double oldRemainingSec, double newTotalSec, bool oldClosed, bool newClosed);
 
 /// Owns the active route and its following state.
@@ -67,8 +65,7 @@ public:
   void BuildRoute(Checkpoints const & checkpoints, uint32_t timeoutSec);
   void RebuildRoute(m2::PointD const & startPoint, ReadyCallback const & readyCallback,
                     NeedMoreMapsCallback const & needMoreMapsCallback, RemoveRouteCallback const & removeRouteCallback,
-                    uint32_t timeoutSec, SessionState routeRebuildingState, bool adjustToPrevRoute,
-                    bool dampTraffic = false);
+                    uint32_t timeoutSec, SessionState routeRebuildingState, bool adjustToPrevRoute);
 
   m2::PointD GetEndPoint() const;
 
@@ -169,9 +166,8 @@ public:
   /// Replaces the traffic incidents of |mwmId|; empty |incidents| remove them. They stay across routes.
   void SetTrafficIncidents(NumMwmId mwmId, std::vector<traffic::Incident> const & incidents);
 
-  /// Lets the session look a route segment up in its traffic. Without it a traffic update always replaces the route.
+  /// Without the ids a segment cannot be looked up in the traffic, and a traffic update always replaces the route.
   void SetNumMwmIds(std::shared_ptr<NumMwmIds> numMwmIds);
-  /// Stands for the traffic of the session where a followed route is compared with a new one.
   void SetTrafficGetterForTesting(RouteBase::TrafficGetter getter) { m_trafficGetterForTesting = std::move(getter); }
 
   void AssignRouteForTesting(Route && route, RouterResultCode e);
@@ -196,11 +192,16 @@ private:
   /// Retains track reach observations and pending speech across rebuilds.
   void RemoveRoute();
   void RebuildRouteOnTrafficUpdate();
-  /// Decides what a traffic update does with the route calculated for it while a route is followed.
-  /// \returns true if it is to replace the route of the session, which the caller does. If not, a route still
-  /// followed has taken the new traffic.
-  bool OnTrafficRebuildResult(std::shared_ptr<RoutesResult> const & result, RouterResultCode code,
-                              SessionState routeRebuildingState);
+  /// With |dampTraffic| the request is not a rebuild the driver notices until its route is installed.
+  void RebuildRoute(m2::PointD const & startPoint, ReadyCallback const & readyCallback,
+                    NeedMoreMapsCallback const & needMoreMapsCallback, RemoveRouteCallback const & removeRouteCallback,
+                    uint32_t timeoutSec, SessionState routeRebuildingState, bool adjustToPrevRoute, bool dampTraffic);
+  /// A route is followed and its segments can be looked up in the traffic.
+  bool CanDampTraffic() const;
+  /// The traffic by route segment; to be used under a TrafficStash::Guard of |m_trafficStash|.
+  RouteBase::TrafficGetter GetTrafficGetter() const;
+  /// \returns true if the route calculated for a traffic update is to replace the one of the session.
+  bool ShouldInstallTrafficRoute(std::shared_ptr<RoutesResult> const & result, RouterResultCode code);
   bool IsTrackRoute() const;
   bool IsOffTrack() const;
   void ResetTrackGuidance();
@@ -262,7 +263,7 @@ private:
   OnNewTurn m_onNewTurn;
   RouteTrafficChangedCallback m_routeTrafficChangedCallback;
 
-  // The traffic of this session by route segment; filled while a decision on a traffic update is made.
+  // Filled only while a traffic update is applied to the followed route.
   std::shared_ptr<TrafficStash> m_trafficStash;
   RouteBase::TrafficGetter m_trafficGetterForTesting;
 

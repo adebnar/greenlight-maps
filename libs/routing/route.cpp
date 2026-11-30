@@ -314,6 +314,7 @@ std::vector<platform::CountryFile> const & RouteBase::GetMwmsPartlyProhibitedFor
 {
   return m_speedCamPartlyProhibitedMwms;
 }
+
 bool RouteBase::UpdateTraffic(size_t fromIdx, TrafficGetter const & getter)
 {
   bool changed = false;
@@ -333,19 +334,11 @@ bool RouteBase::UpdateTraffic(size_t fromIdx, TrafficGetter const & getter)
   return changed;
 }
 
-RouteBase::TrafficEstimate RouteBase::EstimateTraffic(size_t fromIdx, TrafficGetter const & getter) const
+bool RouteBase::IsClosedByTraffic(size_t fromIdx, TrafficGetter const & getter) const
 {
-  TrafficEstimate estimate;
-  for (size_t i = fromIdx; i < m_routeSegments.size(); ++i)
-  {
-    double const startSec = i == 0 ? 0.0 : m_routeSegments[i - 1].GetTimeFromBeginningSec();
-    auto const [group, segmentSec] = GetSegmentTraffic(m_routeSegments[i], startSec, getter);
-    if (i == fromIdx)
-      estimate.m_firstSegmentSec = segmentSec;
-    estimate.m_timeSec += segmentSec;
-    estimate.m_closed = estimate.m_closed || group == traffic::SpeedGroup::TempBlock;
-  }
-  return estimate;
+  return std::any_of(m_routeSegments.begin() + std::min(fromIdx, m_routeSegments.size()), m_routeSegments.end(),
+                     [&getter](RouteSegment const & segment)
+  { return segment.GetSegment().IsRealSegment() && getter(segment.GetSegment()) == traffic::SpeedGroup::TempBlock; });
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -469,21 +462,6 @@ double Route::GetCurrentTimeFromBeginSec() const
   }
 
   return toLastPointSec + passedSegMeters / curSegLenMeters * (toNextPointSec - toLastPointSec);
-}
-
-RouteBase::TrafficEstimate Route::EstimateTrafficAhead(TrafficGetter const & getter) const
-{
-  ASSERT(IsValid(), ());
-  size_t const idx = m_poly.GetCurrentIter().m_ind;
-  auto estimate = EstimateTraffic(idx, getter);
-  if (idx >= m_routeSegments.size())
-    return estimate;
-
-  // The passed part of the current segment, as GetCurrentTimeFromBeginSec() takes it.
-  double const segLenMeters = GetSegLenMeters(idx);
-  if (segLenMeters >= 1.0)
-    estimate.m_timeSec -= m_poly.GetDistFromCurPointToRoutePointMeters() / segLenMeters * estimate.m_firstSegmentSec;
-  return estimate;
 }
 
 double Route::GetCurrentTimeToSegmentSec(size_t segIdx) const
