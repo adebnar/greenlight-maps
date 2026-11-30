@@ -8,7 +8,7 @@ thing that faces the internet.
 | --- | --- |
 | VM | `traffic-reports`, `us-central1-a`, `e2-micro`, Debian 12, 10 GB `pd-standard`, Shielded VM, network tag `traffic-reports` |
 | Address | `traffic-reports` (static, `us-central1`, Premium tier, the default): `34.28.196.30` |
-| URL | `https://34-28-196-30.sslip.io/report` (Let's Encrypt certificate, issued on the first try) |
+| URL | `https://greenlight.syntroit.com/report` since 2026-11-30 (A record at the domain's registrar, metadata key `traffic-host`; Let's Encrypt certificate, issued on the first try). Before: `https://34-28-196-30.sslip.io/report`, which `startup.sh` still uses when `traffic-host` is not set. Commands below that name the `sslip.io` host are as they were run then |
 | Firewall | `traffic-reports-web`: tcp 80 and 443 from anywhere to the tag `traffic-reports`. SSH only through IAP: `default-allow-ssh` allows tcp 22 from `35.235.240.0/20` (Google's IAP range) only, and `default-allow-rdp` is deleted; `gcloud compute ssh … --tunnel-through-iap` |
 | Service account | `traffic-reports@greenlight-maps-traffic.iam.gserviceaccount.com`, no project role; scope `devstorage.read_write` only |
 | Bucket access | on `gs://greenlight-maps-traffic-private`, by IAM conditions (below: `roads/` read, `crowd/` read and write), and `roles/storage.objectViewer` on `gs://greenlight-maps-traffic-deploy` |
@@ -24,7 +24,7 @@ The files here:
   and the Caddyfile and restarts both services.
 - `traffic-reports.service`: the report server as the system user `traffic` (no shell, no home),
   on `127.0.0.1:8081` only (not `::`), `--trust-forwarded`, `Restart=always`, hardened.
-- `Caddyfile`: `https://<address with dashes>.sslip.io`, `POST /report` to `127.0.0.1:8081`,
+- `Caddyfile`: `https://<TRAFFIC_HOST>`, `POST /report` to `127.0.0.1:8081`,
   everything else 404; no access log, no admin API (`admin off`), only the `tls` loggers.
 - `check-on-vm.sh`: what was looked at on the VM (run through `g compute ssh … --command 'bash -s'`).
 
@@ -441,3 +441,19 @@ By the pricing pages read on 2026-11-28:
 About **$3.87 a month**: $3.65 for the address, $0.22 for the writes. Premium is the default tier; the Free Tier's 1 GB of
 egress is a Premium-tier allowance ("Always Free usage limits do not apply to Standard Tier", which
 has its own 200 GiB), and either is far more than the server sends, so the default was kept.
+
+## A name of our own (2026-11-30)
+
+`greenlight.syntroit.com` (A record `34.28.196.30`, made by the operator at the registrar). `startup.sh`
+reads the name from the metadata key `traffic-host`; the tarball is unchanged.
+
+```bash
+g compute instances add-metadata traffic-reports --zone us-central1-a \
+  --metadata traffic-host=greenlight.syntroit.com \
+  --metadata-from-file startup-script=tools/python/traffic_server/deploy/gce/startup.sh
+g compute ssh traffic-reports --zone us-central1-a --tunnel-through-iap --command 'sudo google_metadata_script_runner startup'
+```
+
+Caddy obtained the certificate in 5 s. From outside: a well-formed report 204, garbage 400, `GET /` 404,
+`http://` 308; the `sslip.io` name fails the TLS handshake. To go back: remove the key
+(`remove-metadata --keys traffic-host`) and run the script again.

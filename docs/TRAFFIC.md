@@ -19,8 +19,8 @@ for the same file.
 A release build asks only the server it was built with (`TRAFFIC_DATA_BASE_URL` in `private.h`): the
 debug command that chooses another server, which a link could also enter, is not in it, and a server
 saved by a debug or an older build is ignored. This fork is built with
-`https://storage.googleapis.com/greenlight-maps-traffic/`; `TRAFFIC_REPORT_BASE_URL` stays empty, so no
-build sends crowd reports unless a debug build is told a report server.
+`https://storage.googleapis.com/greenlight-maps-traffic/`; and with `TRAFFIC_REPORT_BASE_URL`
+`https://greenlight.syntroit.com/`, where crowd reports go once the user turns sharing on.
 
 While the layer is off, no traffic request is made.
 

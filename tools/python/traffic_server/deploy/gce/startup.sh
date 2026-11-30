@@ -89,8 +89,9 @@ if [ -d /opt/traffic ]; then mv /opt/traffic /opt/traffic.old; fi
 mv /opt/traffic.new /opt/traffic
 rm -rf /opt/traffic.old
 
-# The unit and the Caddyfile come with the code. The name of the site is the external address with
-# dashes, at sslip.io; Caddy reads it from TRAFFIC_HOST.
+# The unit and the Caddyfile come with the code. The name of the site is the metadata key traffic-host
+# (a name whose A record is the external address); without it, the external address with dashes at
+# sslip.io, for development. Caddy reads it from TRAFFIC_HOST.
 deploy=/opt/traffic/traffic_server/deploy/gce
 address=$(curl -sSf --retry 5 -H 'Metadata-Flavor: Google' \
   "$METADATA/instance/network-interfaces/0/access-configs/0/external-ip")
@@ -100,8 +101,12 @@ esac
 install -m 644 "$deploy/traffic-reports.service" /etc/systemd/system/traffic-reports.service
 install -m 644 "$deploy/Caddyfile" /etc/caddy/Caddyfile
 install -d /etc/systemd/system/caddy.service.d /etc/systemd/journald@caddy.conf.d
-printf '[Service]\nEnvironment=TRAFFIC_HOST=%s.sslip.io\n' "${address//./-}" \
-  >/etc/systemd/system/caddy.service.d/traffic.conf
+host=$(curl -sSf --retry 5 -H 'Metadata-Flavor: Google' "$METADATA/instance/attributes/traffic-host" || true)
+case "$host" in
+  "") host="${address//./-}.sslip.io" ;;
+  *[!a-z0-9.-]* | .* | *. | -*) echo "Not a host name in traffic-host: $host" >&2; exit 1 ;;
+esac
+printf '[Service]\nEnvironment=TRAFFIC_HOST=%s\n' "$host" >/etc/systemd/system/caddy.service.d/traffic.conf
 # Caddy's journal is its own namespace and stays in memory: gone at a reboot. See README.md, "What is logged".
 cat >/etc/systemd/journald@caddy.conf.d/traffic.conf <<'EOF'
 [Journal]
@@ -114,4 +119,4 @@ systemctl enable traffic-reports.service caddy.service
 systemctl restart traffic-reports.service
 # Restart, not reload: the packaged unit reloads through the admin API, which the Caddyfile turns off.
 systemctl restart caddy.service
-echo "traffic-reports and caddy (re)started for ${address//./-}.sslip.io"
+echo "traffic-reports and caddy (re)started for $host"

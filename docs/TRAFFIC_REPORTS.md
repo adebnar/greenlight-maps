@@ -380,8 +380,8 @@ segments the official feed says nothing about: where the feed has a value, it st
 ### Where it runs
 
 On one small virtual machine of Google Cloud (Compute Engine, `us-central1`, Iowa), since
-2026-11-28, at the development address `https://34-28-196-30.sslip.io/` (set it with
-`?traffic-report-server:` in a debug build; no build has it).
+2026-11-28, at `https://greenlight.syntroit.com/` since 2026-11-30 (`TRAFFIC_REPORT_BASE_URL` in
+`private.h` of this fork; before, a development name at sslip.io, which no longer answers).
 [TRAFFIC_SERVER.md](TRAFFIC_SERVER.md#running-it-as-a-service-1) has the setup, and
 `tools/python/traffic_server/deploy/gce/README.md` every command that made it.
 
@@ -391,10 +391,10 @@ On one small virtual machine of Google Cloud (Compute Engine, `us-central1`, Iow
   was narrowed to those lines on 2026-11-28, it also had the addresses of the certificate
   authority's validators when the certificate was issued; no other addresses. Caddy is the only
   proxy: no CDN, no load balancer.
-- **The name:** `34-28-196-30.sslip.io` is a name of the free DNS service sslip.io. Whoever runs that
-  service could point the name at another machine and get a certificate for it there; a phone set
-  to the development URL would then send its reports to that machine. A risk of development only: a
-  domain of our own comes before any build points at a server.
+- **The name:** `greenlight.syntroit.com`, an A record in the operator's own domain (DNS at the
+  registrar). Whoever controls that domain's DNS could point the name at another machine and get a
+  certificate for it there. Without the instance metadata key `traffic-host` the VM falls back to
+  `<address with dashes>.sslip.io`, a name of a free DNS service, for development only.
 - **What Google, as the host, can see:** the address of every request at the network level (its
   network carries the packets to the VM; the TLS content it does not see in transit), and the VM's
   disk and memory, which it runs. Flow logs, firewall logging and data-access audit logs are off,
@@ -450,7 +450,8 @@ roads traffic is matched for, which `traffic_tool` needs.
 - A car standing on the hard shoulder or parked within matching distance of the route looks like a
   jam: it can give one `G0` report. The server keeps a stretch only when three senders report it,
   which bounds this.
-- The report server runs only as a development server, so `TRAFFIC_REPORT_BASE_URL` is empty.
+- `TRAFFIC_REPORT_BASE_URL` is `https://greenlight.syntroit.com/` in this fork since 2026-11-30; sharing
+  is still off until the user turns it on.
 
 ## Trying it with a local server
 

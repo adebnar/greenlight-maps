@@ -16,6 +16,8 @@
 #include "platform/measurement_utils.hpp"
 #include "platform/settings.hpp"
 
+#include "private.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -572,18 +574,20 @@ UNIT_TEST(CrowdReporter_SharingRestoredOnStart)
 UNIT_TEST(CrowdReporter_ReportUrlSetting)
 {
   ScopedSettings const guard;
-  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+  // What the build has in private.h: nothing by default.
+  std::string const builtIn = TRAFFIC_REPORT_BASE_URL;
+  TEST_EQUAL(traffic::GetReportBaseUrl(), builtIn, ());
   traffic::SetReportBaseUrl("https://reports.example.org/");
   // A release build uses only the built-in URL; a debug build an override over https, or plain HTTP to this computer.
-  TEST_EQUAL(traffic::GetReportBaseUrl(), IF_DEBUG_ELSE("https://reports.example.org/", ""), ());
+  TEST_EQUAL(traffic::GetReportBaseUrl(), IF_DEBUG_ELSE("https://reports.example.org/", builtIn), ());
   traffic::SetReportBaseUrl("http://127.0.0.1:8000/");
-  TEST_EQUAL(traffic::GetReportBaseUrl(), IF_DEBUG_ELSE("http://127.0.0.1:8000/", ""), ());
+  TEST_EQUAL(traffic::GetReportBaseUrl(), IF_DEBUG_ELSE("http://127.0.0.1:8000/", builtIn), ());
   traffic::SetReportBaseUrl("http://192.168.1.10:8000/");
-  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+  TEST_EQUAL(traffic::GetReportBaseUrl(), builtIn, ());
   traffic::SetReportBaseUrl("ftp://127.0.0.1:8000/");
-  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+  TEST_EQUAL(traffic::GetReportBaseUrl(), builtIn, ());
   traffic::SetReportBaseUrl({});
-  TEST_EQUAL(traffic::GetReportBaseUrl(), std::string(), ());
+  TEST_EQUAL(traffic::GetReportBaseUrl(), builtIn, ());
 }
 
 // A route segment of map 1; |limitKmPH| 0 for none.

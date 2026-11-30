@@ -480,7 +480,7 @@ and every command that was run are in
 
 | Piece | Setting |
 | --- | --- |
-| Report URL (development) | `https://34-28-196-30.sslip.io/` (the app adds `report`). Only for the debug command `?traffic-report-server:`; it is **not** in `private.h`: no release build points at a development name |
+| Report URL | `https://greenlight.syntroit.com/` (the app adds `report`), since 2026-11-30; in `private.h` as `TRAFFIC_REPORT_BASE_URL`. The VM takes the name from its metadata key `traffic-host`; the earlier `sslip.io` name no longer answers |
 | VM | `traffic-reports`, `e2-micro` in `us-central1-a`, Debian 12 (Python 3.11), 10 GB standard disk, static address `34.28.196.30` (`traffic-reports`), network tag `traffic-reports` |
 | Firewall | `traffic-reports-web`: tcp 80 and 443 to that tag |
 | In front | Caddy from its Debian repository: certificate from Let's Encrypt for the `sslip.io` name, `POST /report` to `127.0.0.1:8081`, everything else 404, no access log, no admin API, a body of at most 1 KB read whole before it is passed on, header/body timeouts of 5/10 s, at most 32 connections to the server, no `Server` or `Via` header |
