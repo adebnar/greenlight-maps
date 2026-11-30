@@ -35,20 +35,27 @@ bool ShouldReplaceRouteOnTraffic(double oldRemainingSec, double newTotalSec, boo
 
 It applies only to a rebuild caused by a traffic update while following (`m_isFollowing` and state
 `OnRoute` when the request is made, and a valid route in state `OnRoute` when the result arrives).
-Route preview, a route not started and an off-route rebuild behave as before.
+Route preview, a route not started and an off-route rebuild behave as before. A result that arrives
+in state `RouteFinished` installs nothing. Only the car router is traffic sensitive
+(`IndexRouter::IsTrafficSensitive`): the route of another one is neither recalculated nor rescaled.
 
 ## When the route is kept
 
 Nothing the driver can notice happens except what the traffic changed: no state `RouteRebuilding`,
 no count of rebuilds (so no "recalculating"), no reset of turn notifications or cameras, the rebuild
 callback is not called. The kept route takes the new traffic: the colour of each remaining segment
-and its times, so the arrival time follows. The route line is drawn again only if a colour changed.
+and its times, so the arrival time follows. It takes it when the update arrives, before the route
+is calculated: a calculation that fails or is superseded by the update of the next region never
+reports back (`AsyncRouter` calls back only for `NoError` and `InternalError`). The route line is
+drawn again only if a colour changed, and only the line: the marks of the route stay (the one of a
+speed camera is created once per camera and would not come back).
 
 The time of a remaining segment under new traffic is its baked time scaled by
 `F(new group) / F(old group)`, `F` being the car estimator's factor for the arrival time (the traffic
 factor times the 1.8 the estimator applies to every known group but `G5`; `TempBlock` as `G0`). This
-is exact for the segment weight, scales turn penalties with it and ignores time-dependent speeds,
-both small against the threshold; it is reversible, so repeating it does not drift.
+is exact for the segment weight and ignores time-dependent speeds, which is small against the
+threshold. It also scales the penalties baked into the time of a segment, which is not always small
+(see "Known and accepted"). It is reversible, so repeating it does not drift.
 
 ## When the route is replaced
 
@@ -63,17 +70,23 @@ callback), plus the passed distance carried over as the off-route rebuild does.
    after `ConvertToReal`, so the first and last segment of a leg have the colour their time was
    priced with (today they are `Unknown`).
 3. `libs/routing/route.{hpp,cpp}`: `UpdateTraffic(fromIdx, getter)` rewrites the colours and the
-   cumulative times from `fromIdx` on and says whether a colour changed; a const form only evaluates
-   the remaining time and whether a segment is closed.
-4. `libs/routing/routing_session.{hpp,cpp}`: `RebuildRoute` gets `bool dampTraffic = false`, captured
-   by value in its result lambda (a member flag would be wrong when an off-route rebuild supersedes
-   the request). With it: no `SetState`/count up front; on a valid result decide by the rule, under a
-   `TrafficStash::Guard`; keep → `UpdateTraffic` on `*m_route` and on `m_lastResult`'s active route
-   (two copies; the second is drawn) and a new "route traffic changed" callback if a colour changed;
-   replace → as above. `SetNumMwmIds(std::shared_ptr<NumMwmIds>)` gives the session what it needs to
-   look a `routing::Segment` up in its traffic; a getter for tests, as `AssignRouteForTesting`.
-5. `libs/map/routing_manager.cpp`: `SetNumMwmIds` in `Init`; the new callback draws the route again
-   through the path used when the engine is re-created (`InsertRoute`).
+   cumulative times from `fromIdx` on and says whether a colour changed; the const
+   `IsClosedByTraffic(fromIdx, getter)` says whether a segment from `fromIdx` on is closed.
+4. `libs/routing/routing_session.{hpp,cpp}`: on a traffic update while following,
+   `RebuildRouteOnTrafficUpdate` first calls `UpdateTraffic` on `*m_route` and on `m_lastResult`'s
+   active route (two copies; the second is drawn), under a `TrafficStash::Guard`, and a new "route
+   traffic changed" callback if a colour changed. Then it asks for the route through a private
+   `RebuildRoute` with `bool dampTraffic`, captured by value in its result lambda (a member flag
+   would be wrong when an off-route rebuild supersedes the request): no `SetState`/count up front.
+   On a valid result `ShouldInstallTrafficRoute` decides by the rule, with
+   `GetCurrentTimeToEndSec()` as the time left and both closed flags looked up at that moment;
+   replace → as above. `SetNumMwmIds(std::shared_ptr<NumMwmIds>)` gives the session what it needs
+   to look a `routing::Segment` up in its traffic (without it a traffic update replaces the route as
+   before); a getter for tests, as `AssignRouteForTesting`.
+5. `libs/map/routing_manager.cpp`: `SetNumMwmIds` in `Init`; the new callback removes the drape
+   subroutes of the route and adds the active route again (`RedrawRouteLine`), without the
+   `RemoveRoute`/`InsertRoute` pair that clears the mark groups.
+5a. `libs/routing/index_router.hpp`: `IsTrafficSensitive()` is true for the car only.
 6. `docs/TRAFFIC.md`: the sentence "A change of the traffic on an active route rebuilds the route".
 
 ## Known and accepted
@@ -84,6 +97,12 @@ callback), plus the passed distance carried over as the off-route rebuild does.
 - The new time is from the position of the request, the old from the moment of the decision: a
   small bias towards keeping.
 - Route preview still redraws its alternatives on every update.
+- The 120 s U-turn penalty of the car estimator is baked into the time of the segment after the
+  U-turn and is scaled with it: `Unknown` → `G0` makes it 2,700 s. A followed route with a U-turn
+  onto a segment that gets jammed can look far worse than it is and be replaced. The same holds, on
+  a smaller scale, for the turn penalties onto and off service roads.
+- Between a replacement and the next position the state is `RouteNotStarted`: a traffic update in
+  that window is not damped.
 
 ## Tests
 
@@ -91,10 +110,13 @@ callback), plus the passed distance carried over as the off-route rebuild does.
    replaces; old closed and new open replaces whatever the times; old open and new closed keeps; both
    closed uses the times; a slower new route keeps.
 2. `UpdateTraffic`: `G5` → `G0` scales only the segments from `fromIdx`, times stay increasing,
-   `G0` → `G5` restores the first times; the const form agrees with it.
+   `G0` → `G5` restores the first times; `IsClosedByTraffic` counts only the segments from its index.
 3. `GetCarTrafficEtaFactor`: `TempBlock` = `G0` = 22.5; `Unknown` = `G5` = 1.
 4. Session, kept: following and on the route, the router returns a route 60 s faster, a traffic
    update arrives: the route object is the same, the rebuild callback was not called, the state was
    never `RouteRebuilding`, no "recalculating".
 5. Session, replaced: the same with 600 s faster; and with a closed segment on the old route only.
 6. The existing traffic tests of the session still pass or are adjusted with the reason stated.
+7. Session, at once: with the calculation held back, failed or superseded the kept route has the
+   new colours and times; a repeated update does not drift; no colour change, no callback; a result
+   at the destination installs nothing; the route of a traffic insensitive router is left alone.
