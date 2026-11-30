@@ -665,6 +665,19 @@ class WriteFilesIncidentsTest(unittest.TestCase):
 
 
 class PublisherTest(unittest.TestCase):
+    def test_the_estimated_stations_are_logged_as_stations_of_all_regions(self):
+        regions = {(261110, "R"): chain(("A", 60.0, 0), ("D", 60.0, 500), ("B", 60.0, 1000)),
+                   (261110, "Q"): chain(("A", 60.0, 0), ("D1", 60.0, 500), ("D2", 60.0, 900), ("B", 60.0, 1000))}
+        with tempfile.TemporaryDirectory() as out:
+            with self.assertLogs(publisher.log, "INFO") as logs:
+                self.assertEqual(publisher.write_files(regions, {"A": 30.0, "B": 30.0}, out, T_INC), (2, 0))
+            self.assertEqual(logs.output, ["INFO:traffic_server.publisher:3 stations without a speed estimated"])
+            with open(os.path.join(out, "261110", "R.traffic"), "rb") as f:
+                self.assertEqual(tf.decode(f.read()), [tf.Run(10, 0, 30, False, tf.G3)])
+            # Nothing is said when there is nothing to say.
+            with self.assertNoLogs(publisher.log, "INFO"):
+                publisher.write_files(regions, {"A": 30.0, "D": 30.0, "D1": 30.0, "D2": 30.0, "B": 30.0}, out, T_INC)
+
     def test_runs(self):
         runs = traffic_runs.build_runs(MATCHING, {"S1": 20.0, "S3": 50.0, "S9": 1.0})
         self.assertEqual(

@@ -209,14 +209,14 @@ def _write_files(
     now: float,
     crowd_jams: Optional[runs.CrowdRuns] = None,
     incident_files: Optional[incident_files.Files] = None,
-) -> Tuple[Dict[str, str], int, int, int, Optional[str]]:
+) -> Tuple[Dict[str, str], int, int, int, int, Optional[str]]:
     """Writes the files of runs.traffic_file() that are not what |hashes| says, with |crowd_jams| and the closures
     and incidents files of |incident_files|. Returns the hashes of what the store has now, the numbers of traffic
-    files that changed and that failed, the number of crowd runs in the files, and the type of the first error of an
-    incidents file.
+    files that changed and that failed, the number of crowd runs in the files, the number of stations estimated
+    in them, and the type of the first error of an incidents file.
     """
     written: Dict[str, str] = {}
-    changed = failed = merged = 0
+    changed = failed = merged = filled = 0
     incidents_error: Optional[str] = None
     # In steps: traffic that does not change is written again once per step, not once per cycle.
     timestamp = runs.file_timestamp(now)
@@ -244,6 +244,7 @@ def _write_files(
             incidents_error = incidents_error or traffic.closure_problem
             changed += put(name, traffic.data)
             merged += sum(r.crowd for r in traffic.runs)
+            filled += traffic.filled_stations
             if incident is not None:
                 incidents_name = f"{version}/{region}{runs.INCIDENTS_SUFFIX}"
                 try:
@@ -257,7 +258,7 @@ def _write_files(
             failed += 1
             errors.append(f"{name}: {_short(e)}")
             log.error("Cannot publish %s: %s", name, e, exc_info=not isinstance(e, (OSError, ValueError)))
-    return written, changed, failed, merged, incidents_error
+    return written, changed, failed, merged, filled, incidents_error
 
 
 def run_once(
@@ -322,7 +323,7 @@ def run_once(
         found = incident_files.publish(read_incidents, memory.incident_roads.get, regions, now, memory.incidents_feed)
         memory.incidents_feed = found.feed
     hashes = {} if memory.state_lost else state.hashes
-    state.hashes, changed, failed, merged, incidents_error = _write_files(
+    state.hashes, changed, failed, merged, filled, incidents_error = _write_files(
         regions, speeds, public_store, hashes, errors, now, crowd_jams, None if found is None else found.files)
     state.samples = smoother.samples
 
@@ -349,6 +350,8 @@ def run_once(
         # Seconds, None without a state that could be used; and the crowd runs in the files.
         "crowd_age": crowd_age,
         "crowd_runs": merged,
+        # The stations without a speed that have an estimate from their neighbours in the files, of all regions.
+        "filled_stations": filled,
     }
     if found is not None:
         # The number of incidents, None if there were none to be had; the type of what went wrong, if anything did.

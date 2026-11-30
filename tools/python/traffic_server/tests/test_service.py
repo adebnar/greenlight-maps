@@ -105,6 +105,15 @@ class ServiceTest(unittest.TestCase):
             "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed",
         )
 
+    def test_log_line_tells_of_the_estimated_stations(self):
+        line = json.loads(service._log_line({**SUMMARY, "regions": 2, "filled_stations": 163}))
+        self.assertEqual(line["message"],
+                         "Cycle: 2 stations with a speed, 163 estimated, 1 of 2 files changed, 0 failed")
+        self.assertEqual(line["filled_stations"], 163)
+        none = json.loads(service._log_line({**SUMMARY, "regions": 2, "filled_stations": 0}))
+        self.assertEqual(none["message"], "Cycle: 2 stations with a speed, 1 of 2 files changed, 0 failed")
+        self.assertEqual(none["filled_stations"], 0)
+
     def test_log_line_tells_of_the_incidents(self):
         base = {**SUMMARY, "regions": 2, "crowd_age": 40, "crowd_runs": 0}
         line = json.loads(service._log_line({**base, "incidents": 7, "incidents_error": None, "incidents_placed": 5,

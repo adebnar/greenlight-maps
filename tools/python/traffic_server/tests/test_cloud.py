@@ -103,9 +103,30 @@ class RunOnceTest(CloudTestCase):
                 "errors": [],
                 "crowd_age": None,
                 "crowd_runs": 0,
+                "filled_stations": 0,
             },
         )
         json.dumps(summary)
+
+    def test_stations_without_a_speed_are_estimated_and_counted(self):
+        def between(prefix, fid):
+            """Three stations 500 m apart with four segments each; the one in the middle is |prefix|2."""
+            a, d, b = (prefix + n for n in "123")
+            return {a: matcher.Station(60.0, [(fid, 0, 4, False)], (None, (d, 500))),
+                    d: matcher.Station(60.0, [(fid, 4, 4, False)], ((a, 500), (b, 500))),
+                    b: matcher.Station(60.0, [(fid, 8, 4, False)], ((d, 500), None))}
+
+        put_match(self.private, "261110/A", {**between("S", 10), **between("T", 11)})
+        put_match(self.private, "261110/B", between("U", 20))
+        speeds = {s: 30.0 for s in ("S1", "S3", "T1", "T3", "U1", "U3")}
+        summary = self.run_once(T0 + 20, (T0, speeds))
+        self.assertEqual(self.published(A), [tf.Run(10, 0, 12, False, tf.G3), tf.Run(11, 0, 12, False, tf.G3)])
+        self.assertEqual(self.published(B), [tf.Run(20, 0, 12, False, tf.G3)])
+        # Stations, of all regions: not their 12 segments, and not the 6 with a speed.
+        self.assertEqual((summary["stations"], summary["filled_stations"], summary["ok"]), (6, 3, True))
+        # With a speed again, none is estimated.
+        summary = self.run_once(T0 + 50, (T0 + 30, {**speeds, "S2": 30.0, "T2": 30.0, "U2": 30.0}))
+        self.assertEqual(summary["filled_stations"], 0)
 
     def test_unchanged_traffic_writes_nothing(self):
         self.run_once(T0 + 20, (T0, SPEEDS))

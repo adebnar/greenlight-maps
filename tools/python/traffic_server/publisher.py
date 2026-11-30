@@ -98,20 +98,22 @@ def write_files(
 ) -> Tuple[int, int]:
     """Writes <out_dir>/<map version>/<Region>.traffic (runs.traffic_file(), with |crowd_runs| and the closures of
     |incident_files|), and with these <Region>.incidents beside it. Returns the numbers of traffic files that changed
-    and that failed; an incidents file is not counted.
+    and that failed; an incidents file is not counted. The stations that were estimated (runs.estimates()) are
+    logged, all regions in one number.
 
     A file is replaced in one step, so a web server never sends half of it, and a file that
     did not change is left alone, so the web server keeps answering "not modified". The files say
     that they were made at |now|, by default the clock of this machine: see runs.file_timestamp().
     """
     timestamp = runs.file_timestamp(time.time() if now is None else now)
-    changed = failed = 0
+    changed = failed = filled = 0
     for (version, region), matching in regions.items():
         # A region that cannot be written must not keep the others from being written.
         try:
             incident = None if incident_files is None else incident_files.get((version, region))
             traffic = runs.traffic_file(matching, speeds, (crowd_runs or {}).get((version, region), []),
                                         None if incident is None else incident[0], timestamp, f"{version}/{region}")
+            filled += traffic.filled_stations
             version_dir = os.path.join(out_dir, str(version))
             os.makedirs(version_dir, exist_ok=True)
             changed += _write_file(os.path.join(version_dir, region + runs.TRAFFIC_SUFFIX), traffic.data, out_dir)
@@ -124,6 +126,8 @@ def write_files(
         except Exception as e:
             failed += 1
             log.error("Cannot publish %d/%s: %s", version, region, e, exc_info=not isinstance(e, (OSError, ValueError)))
+    if filled:
+        log.info("%d stations without a speed estimated", filled)
     return changed, failed
 
 

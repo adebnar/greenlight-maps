@@ -31,8 +31,10 @@ def _log_line(summary: dict) -> str:
     if "error" in summary:
         message = f"Cycle failed: {summary['error']}"
     else:
-        message = "Cycle: %s stations with a speed, %s of %s files changed, %s failed%s" % (
+        message = "Cycle: %s stations with a speed, %s%s of %s files changed, %s failed%s" % (
             summary.get("stations"),
+            # Stations without a speed that have an estimate from their neighbours in the files.
+            f"{summary['filled_stations']} estimated, " if summary.get("filled_stations") else "",
             summary.get("changed"),
             summary.get("regions"),
             summary.get("failed"),
