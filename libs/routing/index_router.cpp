@@ -2016,7 +2016,7 @@ RouterResultCode IndexRouter::RedressRoute(std::vector<Segment> const & segments
 
     // After the conversion: the time of the part of a road at either end of a leg is priced with the traffic of
     // the whole segment (IndexGraphStarter::CalcSegmentWeight), and a later traffic update rescales it from this.
-    if (m_vehicleType == VehicleType::Car && m_trafficStash && segment.IsRealSegment())
+    if (m_trafficStash && segment.IsRealSegment())
       routeSegment.SetTraffic(m_trafficStash->GetSpeedGroup(segment));
   }
 

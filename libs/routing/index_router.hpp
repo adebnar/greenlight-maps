@@ -87,6 +87,8 @@ public:
   // IRouter overrides:
   std::string GetName() const override { return m_name; }
   void ClearState() override;
+  // Only car routes are priced with traffic (CreateTrafficStash).
+  bool IsTrafficSensitive() const override { return m_vehicleType == VehicleType::Car; }
 
   void SetGuides(GuidesTracks && guides) override;
   RouterResultCode CalculateRoute(Checkpoints const & checkpoints, m2::PointD const & startDirection,
