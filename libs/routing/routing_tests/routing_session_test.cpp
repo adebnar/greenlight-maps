@@ -10,7 +10,12 @@
 #include "routing/ruler_router.hpp"
 
 #include "traffic/incidents.hpp"
+#include "traffic/speed_groups.hpp"
 #include "traffic/traffic_info.hpp"
+
+#include "routing_common/num_mwm_id.hpp"
+
+#include "platform/country_file.hpp"
 
 #include "platform/duration.hpp"
 
@@ -52,7 +57,7 @@ vector<double> const kTestTimes = {5.0, 10.0, 15.0};
 auto const kRouteBuildingMaxDuration = seconds(30);
 
 void FillSubroutesInfo(Route & route, vector<turns::TurnItem> const & turns = kTestTurnsReachOnly,
-                       vector<double> const & times = kTestTimes);
+                       vector<double> const & times = kTestTimes, vector<Segment> const & segments = kTestSegments);
 
 // Simple router. It returns route given to him on creation.
 class DummyRouter : public IRouter
@@ -366,7 +371,8 @@ private:
 };
 
 void FillSubroutesInfo(Route & route, vector<turns::TurnItem> const & turns /* = kTestTurnsReachOnly */,
-                       vector<double> const & times /* = kTestTimes */)
+                       vector<double> const & times /* = kTestTimes */,
+                       vector<Segment> const & segments /* = kTestSegments */)
 {
   // Promoting RouteBase to Route reconstructs the followed polyline from the subroute start and
   // segment junctions, so the segments must use this route's geometry.
@@ -377,11 +383,11 @@ void FillSubroutesInfo(Route & route, vector<turns::TurnItem> const & turns /* =
     junctions.emplace_back(point, geometry::kDefaultAltitudeMeters);
 
   vector<RouteSegment> segmentInfo;
-  RouteSegmentsFrom(kTestSegments, polyPts, turns, {}, segmentInfo);
+  RouteSegmentsFrom(segments, polyPts, turns, {}, segmentInfo);
   FillSegmentInfo(times, segmentInfo);
   route.SetRouteSegments(std::move(segmentInfo));
-  route.SetSubroutes(vector<Route::SubrouteAttrs>(
-      {Route::SubrouteAttrs(junctions.front(), junctions.back(), 0, kTestSegments.size())}));
+  route.SetSubroutes(
+      vector<Route::SubrouteAttrs>({Route::SubrouteAttrs(junctions.front(), junctions.back(), 0, segments.size())}));
 }
 
 void TestMovingByUpdatingLat(SessionStateTest const & sessionState, vector<double> const & lats,
@@ -1147,5 +1153,278 @@ UNIT_CLASS_TEST(AsyncGuiThreadTestWithRoutingSession, TestTrafficUpdateCancelsSu
   TEST_EQUAL(result.GetActive().GetRouteSegments()[1].GetJunction().GetPoint(), kTestAltRoute[2], ());
   TEST(cancelled.get(), ("The superseded delegate must be cancelled."));
   TEST_EQUAL(supersededCallbacks->load(), 0, ());
+}
+
+UNIT_TEST(ShouldReplaceRouteOnTraffic_Rule)
+{
+  // A short route: 3 minutes.
+  TEST(!ShouldReplaceRouteOnTraffic(600.0, 600.0 - 179.0, false, false), ());
+  TEST(ShouldReplaceRouteOnTraffic(600.0, 600.0 - 180.0, false, false), ());
+  // Two hours left: 10 %.
+  TEST(!ShouldReplaceRouteOnTraffic(7200.0, 7200.0 - 719.0, false, false), ());
+  TEST(ShouldReplaceRouteOnTraffic(7200.0, 7200.0 - 720.0, false, false), ());
+  // A closed route gives way to an open one whatever the times, an open one never to a closed one.
+  TEST(ShouldReplaceRouteOnTraffic(600.0, 6000.0, true, false), ());
+  TEST(ShouldReplaceRouteOnTraffic(600.0, 600.0, true, false), ());
+  TEST(!ShouldReplaceRouteOnTraffic(6000.0, 600.0, false, true), ());
+  // Both closed: the times.
+  TEST(!ShouldReplaceRouteOnTraffic(600.0, 600.0 - 179.0, true, true), ());
+  TEST(ShouldReplaceRouteOnTraffic(600.0, 600.0 - 180.0, true, true), ());
+  // A slower new route.
+  TEST(!ShouldReplaceRouteOnTraffic(600.0, 600.0, false, false), ());
+  TEST(!ShouldReplaceRouteOnTraffic(600.0, 900.0, false, false), ());
+}
+
+struct TestRouteSpec
+{
+  vector<double> m_times;
+  vector<Segment> m_segments = kTestSegments;
+};
+
+// Router returning the test geometry with the times and the segments of |routes|: one of them a calculation, the
+// last one from then on.
+class ScriptedRouter : public DummyRouter
+{
+public:
+  ScriptedRouter(size_t & buildCounter, vector<TestRouteSpec> routes)
+    : DummyRouter(buildCounter)
+    , m_routes(std::move(routes))
+    , m_calls(buildCounter)
+  {}
+
+  RouterResultCode CalculateRoute(Checkpoints const & /* checkpoints */, m2::PointD const & /* startDirection */,
+                                  bool /* adjust */, bool /* needAlternatives */, RouterDelegate const & /* delegate */,
+                                  RoutesResult & result) override
+  {
+    auto const & spec = m_routes[min(m_calls++, m_routes.size() - 1)];
+    Route route;
+    route.SetGeometry(kTestRoute.begin(), kTestRoute.end());
+    FillSubroutesInfo(route, kTestTurnsReachOnly, spec.m_times, spec.m_segments);
+    result.MakeFrom(GetName(), std::move(route));
+    return RouterResultCode::NoError;
+  }
+
+private:
+  vector<TestRouteSpec> m_routes;
+  size_t & m_calls;
+};
+
+// A route of 3 x 600 s is followed to the middle of its second segment: 900 s are left. Then the traffic changes.
+class TrafficDampingTest : public AsyncGuiThreadTestWithRoutingSession
+{
+public:
+  static inline vector<double> const kTimes = {600.0, 1200.0, 1800.0};
+  static inline vector<Segment> const kOtherSegments = {{0, 1, 0, true}, {0, 1, 1, true}, {0, 1, 2, true}};
+  static inline string const kRecalculating = "Recalculating route.";
+
+  struct Outcome
+  {
+    bool m_rebuilt = false;
+    bool m_trafficChanged = false;
+    bool m_sameRoute = false;
+    vector<SessionState> m_states;
+    vector<string> m_notifications;
+    double m_timeToEndSec = 0.0;
+    double m_completionPercent = 0.0;
+    // The last segment of the followed route and of its copy for the drawing.
+    traffic::SpeedGroup m_lastTraffic = traffic::SpeedGroup::Unknown;
+    traffic::SpeedGroup m_lastTrafficDrawn = traffic::SpeedGroup::Unknown;
+    double m_totalSecDrawn = 0.0;
+  };
+
+  // |newRoute| is what the router calculates for the traffic update, |getter| the traffic after it.
+  Outcome UpdateTraffic(TestRouteSpec const & newRoute, RouteBase::TrafficGetter getter)
+  {
+    RunOnGuiAndWait([&]
+    {
+      InitRoutingSession();
+      m_session->SetRouter(make_unique<ScriptedRouter>(m_buildCount, vector<TestRouteSpec>{{kTimes}, newRoute}),
+                           nullptr);
+      m_session->SetLocaleWithJsonForTesting(R"({"route_recalculating":"Recalculating route."})", "en");
+      m_session->SetTrafficGetterForTesting(getter);
+    });
+    WaitForRoute(*m_session, [this]
+    { m_session->BuildRoute(Checkpoints(kTestRoute.front(), kTestRoute.back()), RouterDelegate::kNoTimeout); });
+
+    Outcome outcome;
+    Route const * followed = nullptr;
+    auto handled = make_shared<promise<void>>();
+    auto future = handled->get_future();
+    RunOnGuiAndWait([&]
+    {
+      TEST(m_session->EnableFollowMode(), ());
+      location::GpsInfo info;
+      info.m_horizontalAccuracy = 0.01;
+      info.m_verticalAccuracy = 0.01;
+      info.m_longitude = 0.0;
+      for (double const lat : {1.0, 2.0})
+      {
+        info.m_latitude = lat;
+        TEST_EQUAL(m_session->OnLocationPositionChanged(info), SessionState::OnRoute, ());
+      }
+      followed = m_session->GetRoute();
+      TEST_ALMOST_EQUAL_ABS(followed->GetCurrentTimeToEndSec(), 900.0, 1.0, ());
+      vector<string> notifications;
+      m_session->GenerateNotifications(notifications, false /* announceStreets */);
+      TEST(notifications.empty(), (notifications));
+
+      m_session->SetChangeSessionStateCallback([&outcome](SessionState, SessionState state)
+      { outcome.m_states.push_back(state); });
+      m_session->SetRoutingCallbacks(nullptr, [&outcome, handled](RoutesResult const &, RouterResultCode code)
+      {
+        TEST_EQUAL(code, RouterResultCode::NoError, ());
+        outcome.m_rebuilt = true;
+        handled->set_value();
+      }, nullptr, nullptr);
+      m_session->SetRouteTrafficChangedCallback([&outcome, handled]
+      {
+        outcome.m_trafficChanged = true;
+        handled->set_value();
+      });
+      m_session->OnTrafficInfoClear();
+    });
+    TEST(future.wait_for(kRouteBuildingMaxDuration) == future_status::ready, ("The traffic update was not handled."));
+
+    RunOnGuiAndWait([&]
+    {
+      m_session->SetChangeSessionStateCallback(nullptr);
+      auto const * route = m_session->GetRoute();
+      outcome.m_sameRoute = route == followed;
+      m_session->GenerateNotifications(outcome.m_notifications, false /* announceStreets */);
+      outcome.m_timeToEndSec = route->GetCurrentTimeToEndSec();
+      outcome.m_completionPercent = m_session->GetCompletionPercent();
+      outcome.m_lastTraffic = route->GetTraffic(2);
+      m_session->RouteCall([&outcome](RoutesResult const & result)
+      {
+        outcome.m_lastTrafficDrawn = result.GetActive().GetTraffic(2);
+        outcome.m_totalSecDrawn = result.GetActive().GetTotalTimeSec();
+      });
+    });
+    return outcome;
+  }
+
+  void TestKept(Outcome const & outcome)
+  {
+    TEST(outcome.m_trafficChanged, ());
+    TEST(!outcome.m_rebuilt, ("The rebuild callback must not be called."));
+    TEST(outcome.m_sameRoute, ());
+    TEST(outcome.m_states.empty(), (outcome.m_states));
+    TEST(outcome.m_notifications.empty(), (outcome.m_notifications));
+    TEST_ALMOST_EQUAL_ABS(outcome.m_completionPercent, 33.3, 0.5, ());
+    TEST_EQUAL(m_buildCount, 2, ("A route is calculated for the update."));
+  }
+
+  void TestReplaced(Outcome const & outcome)
+  {
+    TEST(outcome.m_rebuilt, ());
+    TEST(!outcome.m_trafficChanged, ());
+    TEST(!outcome.m_sameRoute, ());
+    TEST_EQUAL(outcome.m_states, vector<SessionState>({SessionState::RouteRebuilding, SessionState::RouteNotStarted}),
+               ());
+    TEST_EQUAL(outcome.m_notifications, vector<string>({kRecalculating}), ());
+    // A third of the old route is passed, the new one is as long as the old: 1/3 of 4/3.
+    TEST_ALMOST_EQUAL_ABS(outcome.m_completionPercent, 25.0, 0.5, ("The passed distance is carried over."));
+  }
+
+  // The last segment of the followed route gets |group|; the roads of kOtherSegments have no traffic.
+  static RouteBase::TrafficGetter LastSegmentIn(traffic::SpeedGroup group)
+  {
+    return [group](Segment const & segment)
+    {
+      bool const isLast = segment.GetFeatureId() == 0 && segment.GetSegmentIdx() == 2;
+      return isLast ? group : traffic::SpeedGroup::Unknown;
+    };
+  }
+
+  size_t m_buildCount = 0;
+};
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateKeepsRoute)
+{
+  // The new route is 60 s faster than what is left. G5 has the time of no traffic, but another colour.
+  auto const outcome = UpdateTraffic({{280.0, 560.0, 840.0}}, LastSegmentIn(traffic::SpeedGroup::G5));
+  TestKept(outcome);
+  TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::G5, ());
+  TEST_EQUAL(outcome.m_lastTrafficDrawn, traffic::SpeedGroup::G5, ());
+  TEST_ALMOST_EQUAL_ABS(outcome.m_timeToEndSec, 900.0, 1.0, ());
+  TEST_ALMOST_EQUAL_ABS(outcome.m_totalSecDrawn, 1800.0, 1e-6, ());
+}
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateKeepsRouteWithNewTimes)
+{
+  // The last 600 s take 2.17 times longer in G4: 1601 s are left, and the new route takes 1500 s.
+  double const lastSec = 600.0 * 1.8 / 0.83;
+  auto const outcome = UpdateTraffic({{500.0, 1000.0, 1500.0}, kOtherSegments}, LastSegmentIn(traffic::SpeedGroup::G4));
+  TestKept(outcome);
+  TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::G4, ());
+  TEST_EQUAL(outcome.m_lastTrafficDrawn, traffic::SpeedGroup::G4, ());
+  TEST_ALMOST_EQUAL_ABS(outcome.m_timeToEndSec, 300.0 + lastSec, 1.0, ());
+  TEST_ALMOST_EQUAL_ABS(outcome.m_totalSecDrawn, 1200.0 + lastSec, 1e-6, ());
+}
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateKeepsOpenRouteAgainstClosedOne)
+{
+  // The new route is 600 s faster, but closed.
+  auto const getter = [](Segment const & segment)
+  {
+    if (segment.GetFeatureId() == 1)
+      return segment.GetSegmentIdx() == 1 ? traffic::SpeedGroup::TempBlock : traffic::SpeedGroup::Unknown;
+    return segment.GetSegmentIdx() == 2 ? traffic::SpeedGroup::G5 : traffic::SpeedGroup::Unknown;
+  };
+  TestKept(UpdateTraffic({{100.0, 200.0, 300.0}, kOtherSegments}, getter));
+}
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateReplacesRouteByFasterOne)
+{
+  // 600 s faster than what is left.
+  auto const outcome = UpdateTraffic({{100.0, 200.0, 300.0}}, LastSegmentIn(traffic::SpeedGroup::G5));
+  TestReplaced(outcome);
+  TEST_EQUAL(outcome.m_lastTraffic, traffic::SpeedGroup::Unknown, ("The new route has its own traffic."));
+}
+
+UNIT_CLASS_TEST(TrafficDampingTest, TrafficUpdateReplacesClosedRoute)
+{
+  // The closed segment counts as a standing one, 300 + 22.5 * 600 s are left: by the times the route would stay.
+  auto const outcome =
+      UpdateTraffic({{6000.0, 12000.0, 20000.0}, kOtherSegments}, LastSegmentIn(traffic::SpeedGroup::TempBlock));
+  TestReplaced(outcome);
+  TEST_ALMOST_EQUAL_ABS(outcome.m_totalSecDrawn, 20000.0, 1e-6, ());
+}
+
+// The map ids are what the session looks a route segment up in its own traffic with: they turn the damping on.
+UNIT_CLASS_TEST(AsyncGuiThreadTestWithRoutingSession, TrafficUpdateIsDampedWithNumMwmIds)
+{
+  size_t counter = 0;
+  RunOnGuiAndWait([&]
+  {
+    InitRoutingSession();
+    m_session->SetRouter(
+        make_unique<ScriptedRouter>(counter, vector<TestRouteSpec>{{{600.0, 1200.0, 1800.0}}, {{100.0, 200.0, 300.0}}}),
+        nullptr);
+    auto numMwmIds = make_shared<NumMwmIds>();
+    numMwmIds->RegisterFile(platform::CountryFile("TestCountry"));
+    m_session->SetNumMwmIds(std::move(numMwmIds));
+  });
+  WaitForRoute(*m_session, [this]
+  { m_session->BuildRoute(Checkpoints(kTestRoute.front(), kTestRoute.back()), RouterDelegate::kNoTimeout); });
+
+  vector<SessionState> states;
+  RunOnGuiAndWait([&]
+  {
+    TEST(m_session->EnableFollowMode(), ());
+    m_session->SetChangeSessionStateCallback([&states](SessionState, SessionState state) { states.push_back(state); });
+  });
+  auto const result = WaitForRoute(*m_session, [&]
+  {
+    m_session->OnTrafficInfoClear();
+    TEST(states.empty(), ("The request is not a rebuild yet.", states));
+    TEST(!m_session->IsRebuildingOnly(), ());
+  });
+  TEST_EQUAL(result.GetActive().GetTotalTimeSec(), 300.0, ());
+  RunOnGuiAndWait([&]
+  {
+    m_session->SetChangeSessionStateCallback(nullptr);
+    TEST_EQUAL(states, vector<SessionState>({SessionState::RouteRebuilding, SessionState::RouteNotStarted}), ());
+  });
 }
 }  // namespace routing_session_test

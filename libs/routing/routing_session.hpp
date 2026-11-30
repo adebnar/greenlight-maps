@@ -8,6 +8,7 @@
 #include "routing/router.hpp"
 #include "routing/routing_callbacks.hpp"
 #include "routing/speed_camera_manager.hpp"
+#include "routing/traffic_stash.hpp"
 #include "routing/turns_notification_manager.hpp"
 
 #include "traffic/incidents.hpp"
@@ -35,6 +36,13 @@ class RouteMatchingInfo;
 
 namespace routing
 {
+/// \returns true if a traffic update is to replace the followed route by the one just calculated, which stops the
+/// route from flapping. A route with a closed segment gives way to an open one; otherwise the new route has to save
+/// 3 minutes or 10 % of the time left, whichever is larger.
+/// \param oldRemainingSec is the time left on the followed route under the new traffic.
+/// \param newTotalSec is the time of the route just calculated.
+bool ShouldReplaceRouteOnTraffic(double oldRemainingSec, double newTotalSec, bool oldClosed, bool newClosed);
+
 /// Owns the active route and its following state.
 /// All methods must be called from the GUI thread unless documented otherwise.
 class RoutingSession
@@ -59,7 +67,8 @@ public:
   void BuildRoute(Checkpoints const & checkpoints, uint32_t timeoutSec);
   void RebuildRoute(m2::PointD const & startPoint, ReadyCallback const & readyCallback,
                     NeedMoreMapsCallback const & needMoreMapsCallback, RemoveRouteCallback const & removeRouteCallback,
-                    uint32_t timeoutSec, SessionState routeRebuildingState, bool adjustToPrevRoute);
+                    uint32_t timeoutSec, SessionState routeRebuildingState, bool adjustToPrevRoute,
+                    bool dampTraffic = false);
 
   m2::PointD GetEndPoint() const;
 
@@ -124,6 +133,7 @@ public:
   /// \brief Sets a callback which is called every time when RoutingSession::m_state is changed.
   void SetChangeSessionStateCallback(ChangeSessionStateCallback const & changeSessionStateCallback);
   void SetOnNewTurnCallback(OnNewTurn const & onNewTurn);
+  void SetRouteTrafficChangedCallback(RouteTrafficChangedCallback const & callback);
 
   void SetSpeedCamShowCallback(SpeedCameraShowCallback && callback);
   void SetSpeedCamClearCallback(SpeedCameraClearCallback && callback);
@@ -159,6 +169,11 @@ public:
   /// Replaces the traffic incidents of |mwmId|; empty |incidents| remove them. They stay across routes.
   void SetTrafficIncidents(NumMwmId mwmId, std::vector<traffic::Incident> const & incidents);
 
+  /// Lets the session look a route segment up in its traffic. Without it a traffic update always replaces the route.
+  void SetNumMwmIds(std::shared_ptr<NumMwmIds> numMwmIds);
+  /// Stands for the traffic of the session where a followed route is compared with a new one.
+  void SetTrafficGetterForTesting(RouteBase::TrafficGetter getter) { m_trafficGetterForTesting = std::move(getter); }
+
   void AssignRouteForTesting(Route && route, RouterResultCode e);
 
   /// \brief Swap the currently active route to alternative |idx| inside m_lastResult.
@@ -181,6 +196,11 @@ private:
   /// Retains track reach observations and pending speech across rebuilds.
   void RemoveRoute();
   void RebuildRouteOnTrafficUpdate();
+  /// Decides what a traffic update does with the route calculated for it while a route is followed.
+  /// \returns true if it is to replace the route of the session, which the caller does. If not, a route still
+  /// followed has taken the new traffic.
+  bool OnTrafficRebuildResult(std::shared_ptr<RoutesResult> const & result, RouterResultCode code,
+                              SessionState routeRebuildingState);
   bool IsTrackRoute() const;
   bool IsOffTrack() const;
   void ResetTrackGuidance();
@@ -240,6 +260,11 @@ private:
   CheckpointCallback m_checkpointCallback;
   ChangeSessionStateCallback m_changeSessionStateCallback;
   OnNewTurn m_onNewTurn;
+  RouteTrafficChangedCallback m_routeTrafficChangedCallback;
+
+  // The traffic of this session by route segment; filled while a decision on a traffic update is made.
+  std::shared_ptr<TrafficStash> m_trafficStash;
+  RouteBase::TrafficGetter m_trafficGetterForTesting;
 
   // Statistics parameters
   // Passed distance on route including reroutes

@@ -80,6 +80,8 @@ using ReadyCallback = std::function<void(RoutesResult const &, RouterResultCode)
 using ReadyCallbackOwnership = std::function<void(std::shared_ptr<RoutesResult>, RouterResultCode)>;
 using RemoveRouteCallback = std::function<void(RouterResultCode)>;
 using RouteCallback = std::function<void(RoutesResult const &)>;
+/// The followed route was kept through a traffic update, and the colour of a segment ahead changed.
+using RouteTrafficChangedCallback = std::function<void()>;
 using ChangeSessionStateCallback = std::function<void(SessionState previous, SessionState current)>;
 using SpeedCameraShowCallback = std::function<void(m2::PointD const & point, double cameraSpeedKmPH)>;
 using SpeedCameraClearCallback = std::function<void()>;

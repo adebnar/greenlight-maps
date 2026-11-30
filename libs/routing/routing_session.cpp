@@ -10,6 +10,7 @@
 
 #include "base/checked_cast.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace
@@ -36,6 +37,13 @@ void FormatDistance(double dist, std::string & value, std::string & suffix)
   platform::Distance d = platform::Distance::CreateFormatted(dist);
   value = d.GetDistanceString();
   suffix = d.GetUnitsString();
+}
+
+bool ShouldReplaceRouteOnTraffic(double oldRemainingSec, double newTotalSec, bool oldClosed, bool newClosed)
+{
+  if (oldClosed != newClosed)
+    return oldClosed;
+  return oldRemainingSec - newTotalSec >= std::max(180.0, 0.1 * oldRemainingSec);
 }
 
 RoutingSession::RoutingSession()
@@ -80,7 +88,7 @@ void RoutingSession::BuildRoute(Checkpoints const & checkpoints, uint32_t timeou
 void RoutingSession::RebuildRoute(m2::PointD const & startPoint, ReadyCallback const & readyCallback,
                                   NeedMoreMapsCallback const & needMoreMapsCallback,
                                   RemoveRouteCallback const & removeRouteCallback, uint32_t timeoutSec,
-                                  SessionState routeRebuildingState, bool adjustToPrevRoute)
+                                  SessionState routeRebuildingState, bool adjustToPrevRoute, bool dampTraffic)
 {
   CHECK_THREAD_CHECKER(m_threadChecker, ());
   CHECK(m_router, ());
@@ -93,9 +101,12 @@ void RoutingSession::RebuildRoute(m2::PointD const & startPoint, ReadyCallback c
     m_lastResult->m_routes.resize(1);
     m_lastResult->m_activeIdx = 0;
   }
-  SetState(routeRebuildingState);
-
-  ++m_routingRebuildCount;
+  // A damped traffic update is not a rebuild the driver notices until its route replaces the followed one.
+  if (!dampTraffic)
+  {
+    SetState(routeRebuildingState);
+    ++m_routingRebuildCount;
+  }
   auto const & direction =
       m_routingSettings.m_useDirectionForRouteBuilding ? m_positionAccumulator.GetDirection() : m2::PointD::Zero();
 
@@ -105,8 +116,11 @@ void RoutingSession::RebuildRoute(m2::PointD const & startPoint, ReadyCallback c
   auto const options = m_isFollowing ? std::nullopt : m_routePlanningOptions;
   // RoutingManager::InsertRoute draws alternatives only outside navigation, don't pay for them.
   m_router->CalculateRoute(checkpoints, direction, adjustToPrevRoute, !m_isFollowing /* needAlternatives */,
-                           [this, readyCallback](std::shared_ptr<RoutesResult> const & result, RouterResultCode code)
+                           [=, this](std::shared_ptr<RoutesResult> const & result, RouterResultCode code)
   {
+    // |dampTraffic| by value: an off-route rebuild that supersedes this request is not damped.
+    if (dampTraffic && !OnTrafficRebuildResult(result, code, routeRebuildingState))
+      return;
     AssignRoute(result, code);
     readyCallback(result ? *result : RoutesResult{}, code);
   }, needMoreMapsCallback, removeRouteCallback, m_progressCallback, timeoutSec, options);
@@ -161,9 +175,66 @@ void RoutingSession::RebuildRouteOnTrafficUpdate()
     // CalculateRoute cancels the previous request; ClearState would also reset that strategy.
   }
 
+  // While a route is followed it is kept unless the new one is clearly better. Preview, a route not started and an
+  // off-route position rebuild as before.
+  bool const dampTraffic =
+      m_isFollowing && m_state == SessionState::OnRoute && (m_trafficStash || m_trafficGetterForTesting);
   RebuildRoute(startPoint, m_rebuildReadyCallback, nullptr /* needMoreMapsCallback */,
                nullptr /* removeRouteCallback */, RouterDelegate::kNoTimeout, SessionState::RouteRebuilding,
-               false /* adjustToPrevRoute */);
+               false /* adjustToPrevRoute */, dampTraffic);
+}
+
+bool RoutingSession::OnTrafficRebuildResult(std::shared_ptr<RoutesResult> const & result, RouterResultCode code,
+                                            SessionState routeRebuildingState)
+{
+  CHECK_THREAD_CHECKER(m_threadChecker, ());
+
+  bool const hasNewRoute = code == RouterResultCode::NoError && result && result->IsValid();
+  bool const canCompare = m_isFollowing && m_state == SessionState::OnRoute && IsRouteValid() &&
+                          (m_trafficStash || m_trafficGetterForTesting);
+  // The session has moved on since the request: the new route is used as it was before the damping.
+  if (!canCompare)
+  {
+    if (!hasNewRoute)
+      return false;
+    SetState(routeRebuildingState);
+    ++m_routingRebuildCount;
+    return true;
+  }
+
+  TrafficStash::Guard const guard(m_trafficStash);
+  RouteBase::TrafficGetter getter = m_trafficGetterForTesting;
+  if (!getter)
+    getter = [this](Segment const & segment) { return m_trafficStash->GetSpeedGroup(segment); };
+
+  // Both routes are looked up in the same traffic, not in the one a route was calculated with.
+  auto const ahead = m_route->EstimateTrafficAhead(getter);
+  if (hasNewRoute)
+  {
+    auto const & newRoute = result->GetActive();
+    bool const newClosed = newRoute.EstimateTraffic(0 /* fromIdx */, getter).m_closed;
+    if (ShouldReplaceRouteOnTraffic(ahead.m_timeSec, newRoute.GetTotalTimeSec(), ahead.m_closed, newClosed))
+    {
+      LOG(LINFO, ("Traffic update replaces the route:", ahead.m_timeSec, "s left, closed:", ahead.m_closed,
+                  "; new route:", newRoute.GetTotalTimeSec(), "s, closed:", newClosed));
+      // As where the route is left (OnLocationPositionChanged): the passed part stays in the completion percent.
+      if (!IsTrackRoute())
+        m_passedDistanceOnRouteMeters += m_route->GetCurrentDistanceFromBeginMeters();
+      SetState(routeRebuildingState);
+      ++m_routingRebuildCount;
+      return true;
+    }
+  }
+
+  // The route stays and takes the new traffic: the colours and the times of what is ahead.
+  size_t const fromIdx = m_route->GetCurrentIter().m_ind;
+  bool const changed = m_route->UpdateTraffic(fromIdx, getter);
+  // The copy that is drawn.
+  if (m_lastResult && m_lastResult->IsValid())
+    m_lastResult->GetActive().UpdateTraffic(fromIdx, getter);
+  if (changed && m_routeTrafficChangedCallback)
+    m_routeTrafficChangedCallback();
+  return false;
 }
 
 bool RoutingSession::IsActive() const
@@ -993,6 +1064,18 @@ void RoutingSession::OnTrafficInfoRemoved(MwmSet::MwmId const & mwmId)
     Remove(mwmId);
     RebuildRouteOnTrafficUpdate();
   });
+}
+
+void RoutingSession::SetNumMwmIds(std::shared_ptr<NumMwmIds> numMwmIds)
+{
+  CHECK_THREAD_CHECKER(m_threadChecker, ());
+  m_trafficStash = numMwmIds ? std::make_shared<TrafficStash>(*this, std::move(numMwmIds)) : nullptr;
+}
+
+void RoutingSession::SetRouteTrafficChangedCallback(RouteTrafficChangedCallback const & callback)
+{
+  CHECK_THREAD_CHECKER(m_threadChecker, ());
+  m_routeTrafficChangedCallback = callback;
 }
 
 void RoutingSession::CopyTraffic(traffic::AllMwmTrafficInfo & trafficColoring) const
