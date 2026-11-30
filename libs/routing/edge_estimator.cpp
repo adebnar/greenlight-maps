@@ -48,6 +48,18 @@ double CalcTrafficFactor(SpeedGroup speedGroup, EdgeEstimator::Purpose purpose)
   return 1.0 / percentage;
 }
 
+double CalcCarTrafficFactor(SpeedGroup speedGroup, EdgeEstimator::Purpose purpose)
+{
+  double factor = CalcTrafficFactor(speedGroup, purpose);
+  // Current time estimation are too optimistic.
+  // Need more accurate tuning: traffic lights, traffic jams, road models and so on.
+  // Add some penalty to make estimation more realistic.
+  /// @todo Make accurate tuning, remove penalty.
+  if (speedGroup != SpeedGroup::Unknown && speedGroup != SpeedGroup::G5)
+    factor *= 1.8;
+  return factor;
+}
+
 double GetSpeedMpS(EdgeEstimator::Purpose purpose, Segment const & segment, RoadGeometry const & road,
                    time_t arrivalTime = 0)
 {
@@ -480,19 +492,16 @@ double CarEstimator::CalcSegmentWeight(Segment const & segment, RoadGeometry con
   {
     SpeedGroup const speedGroup = m_trafficStash->GetSpeedGroup(segment);
     ASSERT_LESS(speedGroup, SpeedGroup::Count, ());
-    double const trafficFactor = CalcTrafficFactor(speedGroup, purpose);
-    result *= trafficFactor;
-    if (speedGroup != SpeedGroup::Unknown && speedGroup != SpeedGroup::G5)
-    {
-      // Current time estimation are too optimistic.
-      // Need more accurate tuning: traffic lights, traffic jams, road models and so on.
-      // Add some penalty to make estimation more realistic.
-      /// @todo Make accurate tuning, remove penalty.
-      result *= 1.8;
-    }
+    // The arrival time of a route is rescaled with this factor (GetCarTrafficEtaFactor) when its traffic changes.
+    result *= CalcCarTrafficFactor(speedGroup, purpose);
   }
 
   return ApplyStrategy(purpose, result, distanceM);
+}
+
+double GetCarTrafficEtaFactor(SpeedGroup group)
+{
+  return CalcCarTrafficFactor(group, EdgeEstimator::Purpose::ETA);
 }
 
 // EdgeEstimator -----------------------------------------------------------------------------------

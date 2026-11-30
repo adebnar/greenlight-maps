@@ -4,6 +4,8 @@
 #include "routing/geometry.hpp"
 #include "routing/segment.hpp"
 
+#include "traffic/speed_groups.hpp"
+
 #include "routing_common/maxspeed_conversion.hpp"
 #include "routing_common/vehicle_model.hpp"
 
@@ -165,5 +167,16 @@ UNIT_TEST(DistanceBiasedStrategy_CapsFastRoadsKeepsSlowRoads)
     TEST_ALMOST_EQUAL_ABS(estimator->CalcHeuristic(fromLL, toLL, true /* tightAllowed */), looseHeuristic, kAccuracyEps,
                           (c.m_type));
   }
+}
+
+// The factor a route's times are rescaled with when its traffic changes: it must be the estimator's own.
+UNIT_TEST(CarTrafficEtaFactor)
+{
+  using traffic::SpeedGroup;
+  TEST_ALMOST_EQUAL_ABS(GetCarTrafficEtaFactor(SpeedGroup::G0), 22.5, kAccuracyEps, ());
+  TEST_EQUAL(GetCarTrafficEtaFactor(SpeedGroup::TempBlock), GetCarTrafficEtaFactor(SpeedGroup::G0), ());
+  TEST_EQUAL(GetCarTrafficEtaFactor(SpeedGroup::G5), 1.0, ());
+  TEST_EQUAL(GetCarTrafficEtaFactor(SpeedGroup::Unknown), 1.0, ());
+  TEST_ALMOST_EQUAL_ABS(GetCarTrafficEtaFactor(SpeedGroup::G4), 1.8 / 0.83, kAccuracyEps, ());
 }
 }  // namespace

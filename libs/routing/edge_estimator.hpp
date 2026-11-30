@@ -4,6 +4,8 @@
 #include "routing/segment.hpp"
 #include "routing/vehicle_mask.hpp"
 
+#include "traffic/speed_groups.hpp"
+
 #include "routing_common/num_mwm_id.hpp"
 #include "routing_common/vehicle_model.hpp"
 
@@ -136,6 +138,9 @@ private:
   double GetLeapWeightSpeed(NumMwmId mwmId);
   // double LoadLeapWeightSpeed(NumMwmId mwmId);
 };
+
+/// How many times longer than on a free road the car estimator takes a segment of |group| for the arrival time.
+double GetCarTrafficEtaFactor(traffic::SpeedGroup group);
 
 /// The car routing penalizes the turns onto and off these roads, see EdgeEstimator::GetTurnPenalty().
 bool IsServiceOrLivingStreet(HighwayType type);
