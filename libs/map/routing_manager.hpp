@@ -421,6 +421,9 @@ private:
   /// \returns true if any displayed car route has an avoidable warning (toll/ferry/dirty),
   /// which triggers RouterResultCode::HasWarnings.
   bool InsertRoute(routing::RoutesResult const & result);
+  /// Draws the line of the active route again and leaves its marks alone.
+  void RedrawRouteLine(routing::RoutesResult const & result);
+  void RemoveDrapeSubroutes();
 
   // Helper: build drape subroutes for a single route. |isActive| controls styling
   // (alternatives are dimmed). |roadWarnings| is appended for every route (active and alternatives)

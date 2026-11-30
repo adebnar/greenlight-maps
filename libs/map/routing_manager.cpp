@@ -98,6 +98,9 @@ namespace
 std::string_view constexpr kRouterTypeKey = "router";
 
 double constexpr kRouteScaleMultiplier = 1.5;
+// Lifts the active route above alternative subroutes even when polylines overlap. It must exceed the per-route
+// subroute count (typically 1).
+double constexpr kActiveRouteDepthOffset = 10.0;
 
 std::string const kRoutePointsFile = "route_points.dat";
 
@@ -384,10 +387,10 @@ RoutingManager::RoutingManager(Callbacks && callbacks, Delegate & delegate)
 #endif
   });
 
-  // The followed route was kept through a traffic update and a colour ahead of the car changed: the line is drawn
-  // again as it is for a new engine. Nobody is told of a new route, the crowd reporter included.
+  // The followed route was kept through a traffic update and a colour ahead of the car changed. Nobody is told of a
+  // new route, the crowd reporter included.
   m_routingSession.SetRouteTrafficChangedCallback([this]
-  { m_routingSession.RouteCall([this](RoutesResult const & result) { InsertRoute(result); }); });
+  { m_routingSession.RouteCall([this](RoutesResult const & result) { RedrawRouteLine(result); }); });
 
   m_routingSession.SetCheckpointCallback([this](size_t passedCheckpointIdx)
   {
@@ -660,13 +663,7 @@ void RoutingManager::RemoveRoute(bool deactivateFollowing)
   }
   else
   {
-    df::DrapeEngineLockGuard lock(m_drapeEngine);
-    if (lock)
-    {
-      std::lock_guard<std::mutex> lockSubroutes(m_drapeSubroutesMutex);
-      for (auto const & subrouteId : m_drapeSubroutes)
-        lock.Get()->RemoveSubroute(subrouteId, false /* deactivateFollowing */);
-    }
+    RemoveDrapeSubroutes();
   }
 
   {
@@ -674,6 +671,31 @@ void RoutingManager::RemoveRoute(bool deactivateFollowing)
     m_drapeSubroutes.clear();
     m_transitRouteInfo = TransitRouteInfo();
   }
+}
+
+void RoutingManager::RemoveDrapeSubroutes()
+{
+  df::DrapeEngineLockGuard lock(m_drapeEngine);
+  std::lock_guard<std::mutex> lockSubroutes(m_drapeSubroutesMutex);
+  if (lock)
+    for (auto const & subrouteId : m_drapeSubroutes)
+      lock.Get()->RemoveSubroute(subrouteId, false /* deactivateFollowing */);
+  m_drapeSubroutes.clear();
+}
+
+void RoutingManager::RedrawRouteLine(RoutesResult const & result)
+{
+  if (!m_drapeEngine || !result.IsValid())
+    return;
+  // Only car routes have traffic.
+  ASSERT_EQUAL(GetRenderRouterType(), RouterType::Vehicle, ());
+
+  // Not RemoveRoute() and InsertRoute(): they clear the marks of the route, and the one of a speed camera is made
+  // only once (SpeedCameraManager). The route is the same, so its marks stay as they are.
+  RemoveDrapeSubroutes();
+  RoadWarningsCollection unusedWarnings;
+  InsertSingleRoute(result.GetActive(), true /* isActive */, kActiveRouteDepthOffset, nullptr /* transitRouteDisplay */,
+                    unusedWarnings);
 }
 
 void RoutingManager::ClearAlternativeRoutes()
@@ -878,9 +900,8 @@ bool RoutingManager::InsertRoute(RoutesResult const & result)
       InsertSingleRoute(result.m_routes[i], false /* isActive */, 0.0 /* depthOffset */, altDisplay, roadWarnings);
     }
   }
-  // Lift the active route by 10 so it stays above alternative subroutes even when polylines overlap.
-  // The offset must exceed the per-route subroute count (count is typically 1, so 10 is plenty).
-  InsertSingleRoute(result.GetActive(), true /* isActive */, 10.0 /* depthOffset */, transitRouteDisplay, roadWarnings);
+  InsertSingleRoute(result.GetActive(), true /* isActive */, kActiveRouteDepthOffset, transitRouteDisplay,
+                    roadWarnings);
 
   if (!isFollowing && GetRenderRouterType() != RouterType::Ruler && result.m_routes.size() >= 2)
     CreateRouteAltMarks(result);
